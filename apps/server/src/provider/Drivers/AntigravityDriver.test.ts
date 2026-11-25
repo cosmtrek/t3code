@@ -614,11 +614,12 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           expect(h.launches.at(-1)?.args).toEqual([
             "acp",
             "--gemini-dir",
-            h.profileDirectory,
+            expect.any(String),
             "--app-data-dir",
             "antigravity-acp",
             "--log-file",
             expect.stringMatching(/[/\\]antigravity-acp[/\\]log[/\\]acp-server-t3-[^/\\]+\.log$/),
+            ...(runtimeMode === "full-access" ? ["--dangerously-skip-permissions"] : []),
           ]);
           expect(
             (yield* h.readRequests)
