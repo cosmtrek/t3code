@@ -5396,4 +5396,60 @@ describe("AcpAdapter", () => {
       );
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect("restarts the runtime before a turn whose policy changes the process key", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-test-process-policy");
+      const threadId = ThreadId.make("thread-acp-process-policy");
+      const promptRuntimes: Array<number> = [];
+      const spawnedModes: Array<string> = [];
+      const opened = yield* openAcpHarness({
+        instanceId,
+        threadId,
+        runtimeMode: "full-access",
+        flavor: {
+          runtimeProcessPolicyKey: (policy) => String(policy.runtimeMode === "full-access"),
+        },
+        runtime: (index, runtimeInput) => {
+          spawnedModes.push(runtimeInput.runtimePolicy.runtimeMode);
+          return {
+            onPrompt: () =>
+              Effect.sync(() => {
+                promptRuntimes.push(index + 1);
+                return END_TURN;
+              }),
+          };
+        },
+      });
+      const policy = (runtimeMode: "full-access" | "auto-accept-edits" | "approval-required") =>
+        ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          runtimeMode,
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+      const runTurn = (ordinal: number, runtimePolicy: ReturnType<typeof policy>) =>
+        Effect.gen(function* () {
+          yield* opened.harness.session.startTurn(
+            makeTurnInput({
+              threadId,
+              providerThread: opened.thread!,
+              instanceId,
+              modelSelection: { instanceId, model: "default" },
+              runtimePolicy,
+              now: yield* DateTime.now,
+              ordinal,
+            }),
+          );
+          yield* opened.harness.drainUntilTerminal();
+        });
+
+      yield* runTurn(1, policy("full-access"));
+      yield* runTurn(2, policy("full-access"));
+      yield* runTurn(3, policy("approval-required"));
+      yield* runTurn(4, policy("auto-accept-edits"));
+      yield* runTurn(5, policy("full-access"));
+      assert.deepEqual(promptRuntimes, [1, 1, 2, 2, 3]);
+      assert.deepEqual(spawnedModes, ["full-access", "approval-required", "full-access"]);
+    }).pipe(Effect.provide(layerTest)),
+  );
 });

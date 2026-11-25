@@ -86,6 +86,8 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   readonly authMethod?: AntigravityAuthMethod;
   /** Servers the profile's own config already loads; agy keeps a session copy as `<name>_<hash>`. */
   readonly profileMcpNames?: ReadonlyArray<string>;
+  /** Launch agy auto-approving every tool call, its subagents' included. */
+  readonly skipPermissions?: boolean;
 }
 
 // `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
@@ -235,7 +237,8 @@ export function antigravityPermissionMode(runtimeMode: RuntimeMode): string {
 /**
  * The agy CLI rejects `yolo` and `auto_edit`, and sessions without native Auto reject `auto`.
  * Those stay in `default`, where it asks before acting and T3 answers from the live runtime
- * policy, so permission changes apply on the next turn without a restart.
+ * policy. Subagents' prompts never reach T3, so `auto_edit` uses agy's own `accept-edits` and
+ * full access is a launch flag (`skipPermissions`).
  */
 // Only calls that name T3's server: before agy 1.5.8 "Running <tool>" names no server, so another
 // MCP server's tool of the same name would pass.
@@ -300,6 +303,7 @@ export function antigravityRuntimeModeForSessionMode(modeId: string): RuntimeMod
     case "yolo":
       return "full-access";
     case "auto_edit":
+    case "accept-edits":
       return "auto-accept-edits";
     case "auto":
       return "auto";

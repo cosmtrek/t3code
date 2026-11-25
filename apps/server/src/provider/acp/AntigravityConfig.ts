@@ -41,7 +41,9 @@ export function antigravitySessionMode(
       ? "auto"
       : "default";
   }
-  return modeId === "yolo" || modeId === "auto_edit" ? "default" : modeId;
+  const offered = (id: string) => modeState?.availableModes.some((mode) => mode.id === id) === true;
+  if (modeId === "auto_edit") return offered("accept-edits") ? "accept-edits" : "default";
+  return modeId === "yolo" ? "default" : modeId;
 }
 
 export function antigravityModelOptions(
