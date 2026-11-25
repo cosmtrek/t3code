@@ -2,7 +2,13 @@ import { useAtomValue } from "@effect/atom-react";
 import { ProjectId, ThreadId, type EnvironmentId, type ModelSelection } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
-import { ChevronDownIcon, FolderGit2Icon, FolderGitIcon, FolderIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  FolderGit2Icon,
+  FolderGitIcon,
+  FolderIcon,
+  MessageSquareTextIcon,
+} from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { ComposerControl, ComposerSelectControl } from "../../components/chat/ComposerControl";
@@ -41,7 +47,9 @@ import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { vcsEnvironment } from "../../state/vcs";
-import { ForkApiError, forkRequest } from "../forkApiAccess";
+import { ForkApiError } from "@t3tools/fork-client/http";
+import { BotAvatar } from "../bot/BotAvatar";
+import { forkRequest } from "../forkApiAccess";
 import type {
   ConversationKind,
   DelegateOptions,
@@ -68,6 +76,43 @@ const SCOPE_LABELS: Readonly<Record<DelegationScope, string>> = {
 
 const LATEST = "";
 
+/** The handler choice that means an Agent thread rather than a bot. */
+const AGENT = "agent";
+const HANDLER_STORAGE_KEY = "t3code:fork-inbox-handler";
+
+export interface BotHandlerChoice {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface BotHandlers {
+  readonly default: BotHandlerChoice | null;
+  readonly bots: ReadonlyArray<BotHandlerChoice & { readonly paused: boolean }>;
+}
+
+function readStoredHandler(): string | null {
+  try {
+    return localStorage.getItem(HANDLER_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function storeHandler(handler: string) {
+  try {
+    localStorage.setItem(HANDLER_STORAGE_KEY, handler);
+  } catch {
+    // Private windows may refuse storage; the choice then lasts for this visit.
+  }
+}
+
+/** The last handler while it is still offered, else the first running bot, else an Agent. */
+function initialHandler(bots: BotHandlers["bots"]): string {
+  const stored = readStoredHandler();
+  if (stored === AGENT || bots.some((bot) => bot.id === stored)) return stored!;
+  return (bots.find((bot) => !bot.paused) ?? bots[0])?.id ?? AGENT;
+}
+
 export interface DelegateTarget {
   readonly channelId: string;
   readonly conversation: {
@@ -78,26 +123,28 @@ export interface DelegateTarget {
   readonly message: InboxMessage;
   /** What the chat shows after the message, for where a range ends. */
   readonly later: ReadonlyArray<InboxMessage>;
-  /** The scope it was delegated with before. */
-  readonly scope?: DelegationScope | null;
 }
 
+/** Hands messages to a bot or an Agent thread, with optional instructions. */
 export function DelegateDialog({
   environmentId,
   target,
+  bots,
   onClose,
   onDelegated,
 }: {
   readonly environmentId: EnvironmentId;
   readonly target: DelegateTarget;
+  /** The channel's bots, offered beside an Agent thread. */
+  readonly bots: BotHandlers["bots"];
   readonly onClose: () => void;
-  /** A new thread started; the delegation it belongs to. */
-  readonly onDelegated: (delegationId: string) => void;
+  /** A new follow-up started, with a bot or a new thread. */
+  readonly onDelegated: () => void;
 }) {
   const navigate = useNavigate();
-  const [scope, setScope] = useState<DelegationScope>(
-    target.scope ?? defaultScope(target.conversation.kind),
-  );
+  const [handler, setHandler] = useState(() => initialHandler(bots));
+  const bot = bots.find((candidate) => candidate.id === handler) ?? null;
+  const [scope, setScope] = useState<DelegationScope>(defaultScope(target.conversation.kind));
   const [untilMessageId, setUntilMessageId] = useState(LATEST);
   const anchorMessageId = anchorOf(target.message, scope);
   const query = new URLSearchParams({
@@ -189,6 +236,32 @@ export function DelegateDialog({
     });
   };
 
+  const handOff = async (chosen: BotHandlerChoice) => {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const instructions = note.trim();
+      await forkRequest(environmentId, "/bots/follow-up", {
+        method: "POST",
+        body: {
+          channelId: target.channelId,
+          conversationId: target.conversation.id,
+          anchorMessageId,
+          pickedMessageId: target.message.id,
+          scope,
+          ...(scope === "range" && untilMessageId !== LATEST ? { untilMessageId } : {}),
+          botId: chosen.id,
+          ...(instructions ? { note: instructions } : {}),
+        },
+      });
+      setSubmitting(false);
+      onDelegated();
+    } catch (cause) {
+      setSubmitting(false);
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
   const submit = async () => {
     if (chosenProject === null || workspaceStrategy === null) return;
     setSubmitting(true);
@@ -216,7 +289,7 @@ export function DelegateDialog({
       });
       setSubmitting(false);
       if (result.existing) openThread(result.threadId);
-      else onDelegated(result.delegationId);
+      else onDelegated();
     } catch (cause) {
       setSubmitting(false);
       setError(
@@ -230,13 +303,14 @@ export function DelegateDialog({
   };
 
   const existing = data?.existing ?? null;
-  const askAboutExisting = existing !== null && !forceNew;
+  const askAboutExisting = bot === null && existing !== null && !forceNew;
   const canDelegate =
     !submitting &&
-    data !== null &&
-    chosenProject !== null &&
-    chosenModel !== null &&
-    workspaceStrategy !== null;
+    (bot !== null ||
+      (data !== null &&
+        chosenProject !== null &&
+        chosenModel !== null &&
+        workspaceStrategy !== null));
 
   const quote = (
     <div className="min-w-0 border-s-2 border-border ps-3 text-sm">
@@ -250,7 +324,7 @@ export function DelegateDialog({
         )}
       </p>
       <p className="truncate">{gistOf(target.message)}</p>
-      {data !== null && !askAboutExisting ? (
+      {bot !== null || (data !== null && !askAboutExisting) ? (
         <div className="-ms-1.75 mt-1 flex min-w-0 flex-wrap items-center gap-0.5">
           <Select value={scope} onValueChange={(value) => value && setScope(value)}>
             <ComposerSelectControl size="xs" aria-label="Messages">
@@ -293,8 +367,91 @@ export function DelegateDialog({
     </div>
   );
 
+  const chooseHandler = (value: unknown) => {
+    setHandler(value as string);
+    setError(null);
+    storeHandler(value as string);
+  };
+  // Boxed so the control's and menu's icon margins keep it in line with the bot avatars.
+  const agentIcon = (
+    <span aria-hidden className="flex size-4 shrink-0 text-muted-foreground">
+      <MessageSquareTextIcon className="size-4" />
+    </span>
+  );
+  const handlerPicker = (
+    <Menu>
+      <MenuTrigger
+        render={<ComposerControl size="sm" className="ms-1.5 min-w-0 shrink self-start" />}
+        aria-label="Handler"
+      >
+        {bot ? <BotAvatar name={bot.name} size="sm" /> : agentIcon}
+        <ComposerContextLabel>{bot ? bot.name : "Agent thread"}</ComposerContextLabel>
+        <ChevronDownIcon data-composer-control-chevron className="opacity-60" />
+      </MenuTrigger>
+      <MenuPopup align="start" side="bottom" className="w-[min(18rem,calc(100vw-2rem))]">
+        {bots.length > 0 ? (
+          <>
+            <MenuGroup>
+              <MenuGroupLabel>Bots</MenuGroupLabel>
+              <MenuRadioGroup value={handler} onValueChange={chooseHandler}>
+                {bots.map((candidate) => (
+                  <MenuRadioItem key={candidate.id} value={candidate.id} closeOnClick>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <BotAvatar name={candidate.name} size="sm" />
+                      <span className="truncate">{candidate.name}</span>
+                      {candidate.paused ? (
+                        <span className="shrink-0 text-muted-foreground">Paused</span>
+                      ) : null}
+                    </span>
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
+            </MenuGroup>
+            <MenuSeparator />
+          </>
+        ) : null}
+        <MenuRadioGroup value={handler} onValueChange={chooseHandler}>
+          <MenuRadioItem value={AGENT} closeOnClick>
+            <span className="flex min-w-0 items-center gap-2">
+              {agentIcon}
+              <span className="truncate">Agent thread</span>
+            </span>
+          </MenuRadioItem>
+        </MenuRadioGroup>
+      </MenuPopup>
+    </Menu>
+  );
+
+  const replyBox = (actions: ReactNode) => (
+    <ReplyBox
+      aria-label="Request"
+      value={note}
+      autoFocus
+      {...(bot ? { maxLength: 1000 } : {})}
+      placeholder={
+        bot
+          ? `Add instructions for ${bot.name}, or leave blank.`
+          : "What should the agent do? Leave blank to have it read and report back."
+      }
+      onChange={(event) => setNote(event.target.value)}
+      onKeyDown={(event) => {
+        if (sendKey.isSend(event)) {
+          event.preventDefault();
+          event.currentTarget.form?.requestSubmit();
+        }
+      }}
+      status={error ? <span className="text-destructive-foreground">{error}</span> : null}
+      actions={actions}
+      sending={submitting}
+      canSend={canDelegate}
+      sendLabel={bot ? `Hand to ${bot.name}` : "Delegate"}
+    />
+  );
+
   let body: ReactNode;
-  if (options.error) {
+  if (bot) {
+    body = replyBox(null);
+  } else if (options.error) {
     body = <p className="text-sm text-destructive-foreground">{options.error.message}</p>;
   } else if (data === null) {
     body = <p className="text-sm text-muted-foreground">Loading…</p>;
@@ -396,31 +553,14 @@ export function DelegateDialog({
     );
     body = (
       <div className="flex flex-col gap-1.5">
-        <ReplyBox
-          aria-label="Request"
-          value={note}
-          autoFocus
-          placeholder="What should the agent do? Leave blank to have it read and report back."
-          onChange={(event) => setNote(event.target.value)}
-          onKeyDown={(event) => {
-            if (sendKey.isSend(event)) {
-              event.preventDefault();
-              event.currentTarget.form?.requestSubmit();
-            }
-          }}
-          status={error ? <span className="text-destructive-foreground">{error}</span> : null}
-          actions={
-            <DelegateModelPicker
-              environmentId={environmentId}
-              projectId={chosenProject}
-              selection={chosenModel}
-              onChange={setModel}
-            />
-          }
-          sending={submitting}
-          canSend={canDelegate}
-          sendLabel="Delegate"
-        />
+        {replyBox(
+          <DelegateModelPicker
+            environmentId={environmentId}
+            projectId={chosenProject}
+            selection={chosenModel}
+            onChange={setModel}
+          />,
+        )}
         <div className="flex min-w-0 items-center gap-0.5 px-1.5">
           {place}
           {chosenMode === "worktree" && project ? (
@@ -452,7 +592,8 @@ export function DelegateDialog({
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
-            if (canDelegate) void submit();
+            if (!canDelegate) return;
+            void (bot ? handOff(bot) : submit());
           }}
         >
           <DialogHeader>
@@ -461,6 +602,7 @@ export function DelegateDialog({
           <DialogPanel>
             <div className="flex flex-col gap-3">
               {quote}
+              {handlerPicker}
               {body}
             </div>
           </DialogPanel>
@@ -485,11 +627,13 @@ export function DelegateModelPicker({
   environmentId,
   projectId,
   selection,
+  triggerClassName,
   onChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: string | null;
   readonly selection: ModelSelection | null;
+  readonly triggerClassName?: string;
   readonly onChange: (selection: ModelSelection) => void;
 }) {
   const settings = useEnvironmentSettings(environmentId);
@@ -535,6 +679,7 @@ export function DelegateModelPicker({
       )}
       isComposerOwned={false}
       popupAlign="end"
+      {...(triggerClassName === undefined ? {} : { triggerClassName })}
       triggerSuffix={effort.suffix}
       triggerDetail={effort.detail}
       effortColumn={<ComposerEffortColumn traits={traits} />}

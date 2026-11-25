@@ -1,0 +1,1094 @@
+import { parseMarkdownFileLink } from "@t3tools/shared/markdownLinks";
+import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
+import { useAtomValue } from "@effect/atom-react";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { toServerClock } from "@t3tools/client-runtime/clock";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
+import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  BOT_WORKSPACE_ITEM_LABELS,
+  botWorkspaceThreadState,
+  BOT_MEMORY_INDEX,
+  botMemoryEntryName,
+  botMemoryIndexBody,
+  botWorkspaceFilePath,
+  canReopenBotItem,
+  botScheduleLabel,
+  formatBotWorkspaceRunDuration,
+  groupBotWorkspaceDone,
+  isBotWorkspaceThreadWorking,
+  type BotWorkspaceCard,
+  type BotWorkspaceThreadLiveState,
+  type BotWorkspaceThreadStatus,
+  type BotWorkspaceFileKind,
+  type BotWorkspace,
+  type BotWorkspaceTab,
+} from "@t3tools/fork-client/bots";
+import { invalidatesBot } from "@t3tools/fork-client/sse";
+import { Atom } from "effect/reactivity";
+import { useRef, useState, type ReactNode } from "react";
+import { Alert, Platform, Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { AppBar } from "../../components/ui/AppBar";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { Menu } from "../../components/ui/Menu";
+import { ScreenContent } from "../../components/ui/ScreenContent";
+import { ScreenScrollView, ScreenScrollViewSurface } from "../../components/ui/ScreenScrollView";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
+import { Inspector } from "../../features/layout/AdaptiveWorkspaceLayout";
+import { SettingsSection } from "../../features/settings/components/SettingsSection";
+import { resolveThreadListV2RowStatus } from "../../features/threads/threadListV2";
+import { STATUS_LABEL_BY_STATUS } from "../../features/threads/thread-list-v2-items";
+import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
+import { cn } from "../../lib/cn";
+import { useNowMinuteMs } from "../../lib/clock";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
+import { relativeTime } from "../../lib/time";
+import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { environmentThreadShells } from "../../state/threads";
+import { forkRequest } from "../forkApi";
+import { useForkResource } from "../useForkResource";
+import { useListedBotName } from "./botListings";
+import {
+  botWorkspaceErrorInSection,
+  botWorkspaceNextTime,
+  botWorkspaceView,
+  invalidatesBotWorkspace,
+  runBotWorkspaceAction,
+  type BotWorkspaceAction,
+} from "./botWorkspace";
+import type { BotWorkspaceParams } from "./botWorkspaceNavigation";
+
+type WorkspaceIdentity = { readonly environmentId: EnvironmentId; readonly botId: string };
+
+type WorkspaceFile = {
+  readonly kind: BotWorkspaceFileKind;
+  readonly name: string;
+  readonly title: string;
+};
+
+type BotWorkspaceFileParams = BotWorkspaceParams & WorkspaceFile;
+type WorkspaceThread = BotWorkspace["threads"][number];
+
+export function BotWorkspaceRouteScreen({ route }: StaticScreenProps<BotWorkspaceParams>) {
+  const navigation = useNavigation();
+  const { botId } = route.params;
+  const environmentId = EnvironmentId.make(route.params.environmentId);
+  const botName = useListedBotName(environmentId, botId);
+  return (
+    <BotWorkspaceScreen
+      key={`${environmentId}:${botId}`}
+      environmentId={environmentId}
+      botId={botId}
+      botName={botName}
+      onBack={() => navigation.goBack()}
+    />
+  );
+}
+
+export function BotWorkspaceInspector(props: WorkspaceIdentity & { readonly botName?: string }) {
+  return (
+    <Inspector
+      content={{
+        active: "bot-workspace",
+        resetKeys: [props.environmentId, props.botId],
+        panes: [
+          {
+            key: "bot-workspace",
+            render: () => (
+              <BotWorkspaceScreen key={`${props.environmentId}:${props.botId}`} {...props} />
+            ),
+          },
+        ],
+      }}
+    />
+  );
+}
+
+function BotWorkspaceScreen({
+  environmentId,
+  botId,
+  botName,
+  onBack,
+}: WorkspaceIdentity & { readonly botName?: string; readonly onBack?: () => void }) {
+  const navigation = useNavigation();
+  const openThreadLink = useOpenThreadLink(environmentId);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const lock = useRef({ pending: false });
+  const [pending, setPending] = useState(false);
+  const [actionError, setActionError] = useState<WorkspaceActionError | null>(null);
+  const profile = useForkResource<BotWorkspace>(
+    environmentId,
+    `/bots/profile?botId=${encodeURIComponent(botId)}`,
+    (event) => invalidatesBotWorkspace(event, botId),
+  );
+  const run = (action: BotWorkspaceAction) => {
+    void runBotWorkspaceAction({
+      lock: lock.current,
+      botId,
+      action,
+      canOperate: () => readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
+      post: (path, body) => forkRequest(environmentId, path, { method: "POST", body }),
+      onPending: setPending,
+      onError: (message) =>
+        setActionError(message === null ? null : { type: action.type, message }),
+    });
+  };
+  const openThread = (threadId: string) =>
+    openThreadLink(scopeThreadRef(environmentId, ThreadId.make(threadId)));
+  const openFile = (file: WorkspaceFile) =>
+    navigation.dispatch(StackActions.push("BotWorkspaceFile", { environmentId, botId, ...file }));
+
+  return (
+    <WorkspaceScreen title="Workspace" subtitle={botName} onBack={onBack}>
+      {profile.error ? (
+        <WorkspaceLoadError message={profile.error.message} onRetry={profile.refresh} />
+      ) : null}
+      {profile.data ? (
+        <WorkspaceSections
+          environmentId={environmentId}
+          profile={profile.data}
+          disabled={pending || !canOperate}
+          error={actionError}
+          onAction={run}
+          onOpenThread={openThread}
+          onOpenFile={openFile}
+        />
+      ) : !profile.error ? (
+        <AppActivityIndicator className="my-8" colorClassName="accent-icon" />
+      ) : null}
+    </WorkspaceScreen>
+  );
+}
+
+export function BotWorkspaceFileRouteScreen({ route }: StaticScreenProps<BotWorkspaceFileParams>) {
+  const navigation = useNavigation();
+  const { botId, kind, name, title } = route.params;
+  const environmentId = EnvironmentId.make(route.params.environmentId);
+  const resource = useForkResource<{ readonly name: string; readonly text: string }>(
+    environmentId,
+    botWorkspaceFilePath(botId, kind, name),
+    (event) => invalidatesBot(event, botId, "profile"),
+  );
+  const { nativeTextStyle } = useMarkdownPreviewStyles();
+  return (
+    <WorkspaceScreen title={title} onBack={() => navigation.goBack()}>
+      {resource.data ? (
+        kind !== "memory" || /\.md$/i.test(name) ? (
+          <SelectableMarkdownText
+            markdown={
+              kind === "memory" && name === BOT_MEMORY_INDEX
+                ? botMemoryIndexBody(resource.data.text)
+                : maskMarkdownFrontmatter(resource.data.text)
+            }
+            textStyle={nativeTextStyle}
+            onLinkPress={(href) => {
+              if (kind === "memory" && name === BOT_MEMORY_INDEX) {
+                const entry = botMemoryEntryName(parseMarkdownFileLink(href)?.path ?? null);
+                if (entry !== null) {
+                  navigation.dispatch(
+                    StackActions.push("BotWorkspaceFile", {
+                      ...route.params,
+                      name: entry,
+                      title: entry,
+                    }),
+                  );
+                  return;
+                }
+              }
+              openWebLink(href);
+            }}
+          />
+        ) : (
+          <Text selectable className="font-mono text-sm text-foreground">
+            {resource.data.text}
+          </Text>
+        )
+      ) : resource.error ? (
+        <WorkspaceLoadError message={resource.error.message} onRetry={resource.refresh} />
+      ) : (
+        <AppActivityIndicator className="my-8" colorClassName="accent-icon" />
+      )}
+    </WorkspaceScreen>
+  );
+}
+
+function WorkspaceScreen(props: {
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly onBack?: () => void;
+  readonly children: ReactNode;
+}) {
+  const insets = useSafeAreaInsets();
+  return (
+    <View className="flex-1 bg-sheet">
+      <AppBar
+        title={props.title}
+        subtitle={props.subtitle}
+        onBack={props.onBack}
+        hideBottomBorder
+      />
+      <ScreenContent>
+        <ScreenScrollViewSurface value="bg-sheet">
+          <ScreenScrollView
+            className="flex-1"
+            contentInsetAdjustmentBehavior="automatic"
+            showsVerticalScrollIndicator={false}
+            contentContainerClassName="gap-6 px-5 pt-4"
+            contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+          >
+            {props.children}
+          </ScreenScrollView>
+        </ScreenScrollViewSurface>
+      </ScreenContent>
+    </View>
+  );
+}
+
+function WorkspaceLoadError(props: { readonly message: string; readonly onRetry: () => void }) {
+  return (
+    <View className="gap-1 px-2">
+      <WorkspaceError message={props.message} />
+      <Button label="Retry" tone="text" size="compact" onPress={props.onRetry} />
+    </View>
+  );
+}
+
+function WorkspaceError({ message }: { readonly message: string }) {
+  return (
+    <Text accessibilityLiveRegion="polite" selectable className="text-sm text-danger-foreground">
+      {message}
+    </Text>
+  );
+}
+
+function WorkspaceRow({ children }: { readonly children: ReactNode }) {
+  return <View className="gap-1 px-4 py-3">{children}</View>;
+}
+
+function ShowMoreButton({
+  expanded,
+  onPress,
+  className,
+}: {
+  readonly expanded: boolean;
+  readonly onPress: () => void;
+  readonly className?: string;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded }}
+      onPress={onPress}
+      className={cn("min-h-9 items-center justify-center active:opacity-70", className)}
+    >
+      <Text className="text-xs text-foreground-muted">{expanded ? "Show less" : "Show more"}</Text>
+    </Pressable>
+  );
+}
+
+function useShownRows<Row>(rows: ReadonlyArray<Row>, limit: number) {
+  const [expanded, setExpanded] = useState(false);
+  return {
+    shown: expanded ? rows : rows.slice(0, limit),
+    expanded,
+    canExpand: rows.length > limit,
+    toggle: () => setExpanded(!expanded),
+  };
+}
+
+function openWebLink(href: string) {
+  void tryOpenWebLink(href, "markdown-link");
+}
+
+function InstructionsSection({ instructions }: { readonly instructions: string }) {
+  const { nativeTextStyle } = useMarkdownPreviewStyles();
+  const [expanded, setExpanded] = useState(false);
+  const [height, setHeight] = useState(0);
+  const collapsedHeight = Math.ceil(nativeTextStyle.lineHeight * 4);
+  const canCollapse = height > collapsedHeight;
+  const collapsed = canCollapse && !expanded;
+  return (
+    <SettingsSection title="Instructions">
+      <WorkspaceRow>
+        <View style={collapsed ? { maxHeight: collapsedHeight, overflow: "hidden" } : undefined}>
+          <View
+            onLayout={(event) => {
+              // Yoga can report the clipped height while collapsed.
+              if (!collapsed) setHeight(event.nativeEvent.layout.height);
+            }}
+          >
+            <SelectableMarkdownText
+              markdown={instructions}
+              textStyle={nativeTextStyle}
+              onLinkPress={openWebLink}
+            />
+          </View>
+        </View>
+        {canCollapse ? (
+          <ShowMoreButton
+            expanded={expanded}
+            onPress={() => setExpanded(!expanded)}
+            className="self-center"
+          />
+        ) : null}
+      </WorkspaceRow>
+    </SettingsSection>
+  );
+}
+
+const CONNECTOR_STATUS = {
+  ok: { label: "OK", color: "text-adaptive-emerald-700-300" },
+  degraded: { label: "Degraded", color: "text-warning-foreground" },
+  down: { label: "Down", color: "text-danger-foreground" },
+} as const;
+
+const WORKSPACE_TABS = [
+  { value: "work", label: "Work" },
+  { value: "profile", label: "Profile" },
+] as const satisfies ReadonlyArray<{ value: BotWorkspaceTab; label: string }>;
+
+type WorkspaceActionError = {
+  readonly type: BotWorkspaceAction["type"];
+  readonly message: string;
+};
+
+const emptyWorkspaceThreadStates = Atom.make(new Map<string, BotWorkspaceThreadLiveState>());
+const workspaceThreadStates = Atom.family((key: string) => {
+  const [environmentId, threadIds] = JSON.parse(key) as [EnvironmentId, string[]];
+  return Atom.make((get) => {
+    const states = new Map<string, BotWorkspaceThreadLiveState>();
+    for (const id of threadIds) {
+      const shell = get(
+        environmentThreadShells.quietThreadShellAtom(
+          scopeThreadRef(environmentId, ThreadId.make(id)),
+        ),
+      );
+      const status = shell ? resolveThreadListV2RowStatus(shell) : undefined;
+      // A connection state says nothing about the work; the server's item state stands.
+      if (
+        shell &&
+        status !== undefined &&
+        status !== "connecting" &&
+        status !== "reconnecting" &&
+        status !== "offline"
+      ) {
+        states.set(id, {
+          status,
+          startedAt: resolveThreadWorkingStartedAt(shell),
+          updatedAt: shell.updatedAt,
+        });
+      }
+    }
+    return states;
+  });
+});
+
+function WorkspaceSections({
+  environmentId,
+  profile,
+  disabled,
+  error,
+  onAction,
+  onOpenThread,
+  onOpenFile,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly profile: BotWorkspace;
+  readonly disabled: boolean;
+  readonly error: WorkspaceActionError | null;
+  readonly onAction: (action: BotWorkspaceAction) => void;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenFile: (file: WorkspaceFile) => void;
+}) {
+  const [tab, setTab] = useState<BotWorkspaceTab>("work");
+  const [doneExpanded, setDoneExpanded] = useState(false);
+  const liveStates = useAtomValue(
+    tab === "work" && profile.threads.length > 0
+      ? workspaceThreadStates(
+          JSON.stringify([environmentId, profile.threads.map((thread) => thread.threadId)]),
+        )
+      : emptyWorkspaceThreadStates,
+  );
+  const view = botWorkspaceView(profile, liveStates);
+  const errorInSection = error !== null && botWorkspaceErrorInSection(view, tab, error.type);
+  const sectionError = (type: BotWorkspaceAction["type"]) =>
+    errorInSection && error.type === type ? error.message : null;
+  const props = { view, disabled, onAction, onOpenThread, sectionError };
+  return (
+    <>
+      <SegmentedControl options={WORKSPACE_TABS} selected={tab} onSelect={setTab} role="tab" />
+      {error && !errorInSection ? <WorkspaceError message={error.message} /> : null}
+      {tab === "work" ? (
+        <WorkTab
+          {...props}
+          environmentId={environmentId}
+          liveStates={liveStates}
+          doneExpanded={doneExpanded}
+          onDoneExpandedChange={setDoneExpanded}
+        />
+      ) : (
+        <ProfileTab
+          connectors={view.connectors}
+          profile={profile}
+          onOpenFile={onOpenFile}
+          onOpenThread={onOpenThread}
+        />
+      )}
+    </>
+  );
+}
+
+type TabProps = {
+  readonly view: ReturnType<typeof botWorkspaceView>;
+  readonly disabled: boolean;
+  readonly onAction: (action: BotWorkspaceAction) => void;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly sectionError: (type: BotWorkspaceAction["type"]) => string | null;
+};
+
+function WorkTab({
+  environmentId,
+  liveStates,
+  view,
+  disabled,
+  onAction,
+  onOpenThread,
+  sectionError,
+  doneExpanded,
+  onDoneExpandedChange,
+}: TabProps & {
+  readonly environmentId: EnvironmentId;
+  readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
+  readonly doneExpanded: boolean;
+  readonly onDoneExpandedChange: (expanded: boolean) => void;
+}) {
+  const handbackError = sectionError("handback");
+  const handbackNotice = handbackError ? (
+    <View className={SECTION_INSET}>
+      <WorkspaceError message={handbackError} />
+    </View>
+  ) : null;
+  const reopenError = sectionError("reopen");
+  const cardProps = {
+    environmentId,
+    liveStates,
+    disabled,
+    onOpenThread,
+    onHandBack: (threadId: string) => onAction({ type: "handback", threadId }),
+    onReopen: (itemId: number) => onAction({ type: "reopen", itemId }),
+  };
+  return (
+    <>
+      <View className="gap-2">
+        <SectionTitle title="Active" />
+        {handbackNotice}
+        {view.active.length > 0 ? (
+          <View className="gap-2.5">
+            {view.active.map((card) => (
+              <WorkCard key={cardKey(card)} card={card} {...cardProps} />
+            ))}
+          </View>
+        ) : (
+          <SettingsSection>
+            <WorkspaceRow>
+              <Text className="text-sm text-foreground-muted">Nothing active.</Text>
+            </WorkspaceRow>
+          </SettingsSection>
+        )}
+      </View>
+      <RoutinesSection
+        routines={view.routines}
+        environmentId={environmentId}
+        liveStates={liveStates}
+        disabled={disabled}
+        runError={sectionError("run") ?? sectionError("remove")}
+        onAction={onAction}
+        onOpenThread={onOpenThread}
+        onHandBack={cardProps.onHandBack}
+      />
+      {view.done.length > 0 ? (
+        <View className="gap-2">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: doneExpanded }}
+            onPress={() => onDoneExpandedChange(!doneExpanded)}
+            className="active:opacity-70"
+          >
+            <SectionTitle title="Done" count={view.done.length} />
+          </Pressable>
+          {reopenError ? (
+            <View className={SECTION_INSET}>
+              <WorkspaceError message={reopenError} />
+            </View>
+          ) : null}
+          {doneExpanded ? <DoneGroups cards={view.done} actions={cardProps} /> : null}
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+const SECTION_INSET = Platform.OS === "android" ? "px-4" : "px-2";
+
+/** Like a settings section title; a count sits on the right of one that folds. */
+function SectionTitle({ title, count }: { readonly title: string; readonly count?: number }) {
+  return (
+    <View className={cn("min-h-8 flex-row items-center gap-2", SECTION_INSET)}>
+      <Text textRole="footnote" className="flex-1 font-t3-medium text-foreground-muted">
+        {title}
+      </Text>
+      {count === undefined ? null : (
+        <Text textRole="footnote" className="text-foreground-muted tabular-nums opacity-70">
+          {count}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+function RoutinesSection({
+  routines,
+  environmentId,
+  liveStates,
+  disabled,
+  runError,
+  onAction,
+  onOpenThread,
+  onHandBack,
+}: Pick<TabProps, "disabled" | "onAction" | "onOpenThread"> & {
+  readonly routines: ReturnType<typeof botWorkspaceView>["routines"];
+  readonly environmentId: EnvironmentId;
+  readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
+  readonly runError: string | null;
+  readonly onHandBack: (threadId: string) => void;
+}) {
+  const confirmRemove = (routineId: number, title: string) =>
+    Alert.alert(`Delete "${title}"?`, "The routine will stop running.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: () => onAction({ type: "remove", routineId }),
+      },
+    ]);
+  return (
+    <SettingsSection title="Routines">
+      {routines.length === 0 ? (
+        <WorkspaceRow>
+          <Text className="text-sm text-foreground-muted">Ask in chat to set a routine.</Text>
+        </WorkspaceRow>
+      ) : null}
+      {runError ? (
+        <WorkspaceRow>
+          <WorkspaceError message={runError} />
+        </WorkspaceRow>
+      ) : null}
+      {routines.map(({ routine, threads }) => {
+        const next = routine.nextDueAt ? botWorkspaceNextTime(routine.nextDueAt) : "";
+        return (
+          <WorkspaceRow key={routine.id}>
+            <View className="flex-row items-center gap-1">
+              <View className="min-w-0 flex-1 gap-1">
+                <Text numberOfLines={1} className="text-base text-foreground">
+                  {routine.title}
+                </Text>
+                <Text numberOfLines={2} className="text-sm text-foreground-muted">
+                  {botScheduleLabel(routine.schedule)}
+                  {next ? ` · next ${next}` : ""}
+                </Text>
+              </View>
+              <Menu
+                actions={[
+                  { id: "run", title: "Run now", attributes: { disabled } },
+                  { id: "remove", title: "Delete", attributes: { disabled, destructive: true } },
+                ]}
+                onPressAction={({ nativeEvent }) => {
+                  if (nativeEvent.event === "run") onAction({ type: "run", routineId: routine.id });
+                  if (nativeEvent.event === "remove") confirmRemove(routine.id, routine.title);
+                }}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Actions for ${routine.title}`}
+                  className="h-11 w-11 items-center justify-center"
+                >
+                  <SymbolView name="ellipsis" size={18} tintColorClassName="accent-icon" />
+                </Pressable>
+              </Menu>
+            </View>
+            {threads.map((thread) => (
+              <ThreadRow
+                key={thread.threadId}
+                thread={thread}
+                environmentId={environmentId}
+                liveState={liveStates.get(thread.threadId)}
+                disabled={disabled}
+                onOpen={onOpenThread}
+                onHandBack={onHandBack}
+              />
+            ))}
+          </WorkspaceRow>
+        );
+      })}
+    </SettingsSection>
+  );
+}
+
+function DoneGroups({
+  cards,
+  actions,
+}: {
+  readonly cards: ReadonlyArray<BotWorkspaceCard>;
+  readonly actions: WorkCardActions;
+}) {
+  const now = useNowMinuteMs();
+  return (
+    <View className="gap-4">
+      {groupBotWorkspaceDone(cards, now).map((group) => (
+        <DoneGroup key={group.title} group={group} actions={actions} />
+      ))}
+    </View>
+  );
+}
+
+function DoneGroup({
+  group,
+  actions,
+}: {
+  readonly group: ReturnType<typeof groupBotWorkspaceDone>[number];
+  readonly actions: WorkCardActions;
+}) {
+  const { shown, expanded, canExpand, toggle } = useShownRows(group.cards, 10);
+  return (
+    <View className="gap-2">
+      <SectionTitle title={group.title} />
+      <View className="gap-2.5">
+        {shown.map((card) => (
+          <WorkCard key={cardKey(card)} card={card} {...actions} />
+        ))}
+      </View>
+      {canExpand ? <ShowMoreButton expanded={expanded} onPress={toggle} /> : null}
+    </View>
+  );
+}
+
+const cardKey = (card: BotWorkspaceCard) =>
+  card.kind === "item" ? `item:${card.item.id}` : `thread:${card.thread.threadId}`;
+
+type WorkCardActions = {
+  readonly environmentId: EnvironmentId;
+  readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
+  readonly disabled: boolean;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onHandBack: (threadId: string) => void;
+  readonly onReopen: (itemId: number) => void;
+};
+
+/** As on desktop: an item with the threads it ran, or a thread of no item, on one card. */
+function WorkCard({
+  card,
+  environmentId,
+  liveStates,
+  disabled,
+  onOpenThread,
+  onHandBack,
+  onReopen,
+}: WorkCardActions & { readonly card: BotWorkspaceCard }) {
+  const renderThread = (thread: WorkspaceThread) => (
+    <ThreadRow
+      key={thread.threadId}
+      thread={thread}
+      environmentId={environmentId}
+      liveState={liveStates.get(thread.threadId)}
+      disabled={disabled}
+      onOpen={onOpenThread}
+      onHandBack={onHandBack}
+    />
+  );
+  if (card.kind === "thread") {
+    return (
+      <SettingsSection>
+        <View className="px-4 py-1.5">
+          {card.routineTitle === undefined ? null : (
+            <Text numberOfLines={1} className="text-xs text-foreground-muted">
+              {card.routineTitle}
+            </Text>
+          )}
+          {renderThread(card.thread)}
+        </View>
+      </SettingsSection>
+    );
+  }
+  const { item, status, threads } = card;
+  const settled = item.status === "done" || item.setAside;
+  return (
+    <SettingsSection>
+      <View className="gap-1 px-4 py-2.5">
+        <View className="min-h-8 flex-row items-center gap-2">
+          <Text
+            numberOfLines={1}
+            className={cn(
+              "min-w-0 flex-1 text-base",
+              settled ? "text-foreground-muted" : "text-foreground",
+            )}
+          >
+            {item.title}
+          </Text>
+          {status ? (
+            <Text
+              className={cn(
+                "text-xs",
+                status === "needs-you"
+                  ? "rounded-md bg-warning px-1.5 py-0.5 font-t3-medium text-warning-foreground"
+                  : status === "in-progress"
+                    ? "text-adaptive-sky-600-400"
+                    : "text-foreground-muted",
+              )}
+            >
+              {BOT_WORKSPACE_ITEM_LABELS[status]}
+            </Text>
+          ) : null}
+          {item.setAside && item.status !== "done" ? (
+            <Text className="text-xs text-foreground-muted">Set aside</Text>
+          ) : (
+            <Age at={item.updatedAt} />
+          )}
+          {settled && canReopenBotItem(item) ? (
+            <RowAction
+              label="Reopen"
+              accessibilityLabel={`Reopen ${item.title}`}
+              disabled={disabled}
+              onPress={() => onReopen(item.id)}
+            />
+          ) : null}
+        </View>
+        {settled ? (
+          item.note.trim() ? (
+            <Text numberOfLines={1} className="text-xs text-foreground-muted opacity-70">
+              {item.note.trim().replace(/\s+/g, " ")}
+            </Text>
+          ) : null
+        ) : item.note ? (
+          <ClampedNote key={item.note} text={`Next: ${item.note}`} />
+        ) : null}
+        {threads.length > 0 ? <View>{threads.map(renderThread)}</View> : null}
+      </View>
+    </SettingsSection>
+  );
+}
+
+function ProfileTab({
+  connectors,
+  profile,
+  onOpenFile,
+  onOpenThread,
+}: {
+  readonly connectors: ReturnType<typeof botWorkspaceView>["connectors"];
+  readonly profile: BotWorkspace;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenFile: (file: WorkspaceFile) => void;
+}) {
+  const { memory, skills } = profile;
+  const { threadId, lastRun } = memory;
+  return (
+    <>
+      {profile.instructions.trim() ? (
+        <InstructionsSection key={profile.instructions} instructions={profile.instructions} />
+      ) : (
+        <SettingsSection title="Instructions">
+          <WorkspaceRow>
+            <Text className="text-sm text-foreground-muted">
+              Give this bot instructions in chat.
+            </Text>
+          </WorkspaceRow>
+        </SettingsSection>
+      )}
+      {memory.fileCount > 0 || threadId != null ? (
+        <SettingsSection title="Memory">
+          {memory.fileCount > 0 ? (
+            <WorkspaceRow>
+              <FileRow
+                title="Memory"
+                detail={`${memory.fileCount} ${memory.fileCount === 1 ? "file" : "files"}${memory.updatedAt === null ? "" : ` · updated ${relativeTime(memory.updatedAt)}`}`}
+                onPress={() =>
+                  onOpenFile({ kind: "memory", name: BOT_MEMORY_INDEX, title: "Memory" })
+                }
+              />
+            </WorkspaceRow>
+          ) : null}
+          {threadId != null ? (
+            <WorkspaceRow>
+              <FileRow
+                title="Memory thread"
+                icon="bubble.left"
+                detail={
+                  lastRun == null
+                    ? "First run in progress"
+                    : lastRun.failed
+                      ? "Last run failed"
+                      : `Last run ${relativeTime(lastRun.at)} · changed ${lastRun.changed} ${lastRun.changed === 1 ? "file" : "files"}`
+                }
+                onPress={() => onOpenThread(threadId)}
+              />
+            </WorkspaceRow>
+          ) : null}
+        </SettingsSection>
+      ) : null}
+      {skills.length > 0 ? (
+        <SettingsSection title="Skills">
+          {skills.map((skill) => (
+            <WorkspaceRow key={skill.path}>
+              <FileRow
+                title={skill.name}
+                detail={skill.description}
+                trailing={
+                  skill.shared ? (
+                    <Text className="text-xs text-foreground-muted opacity-70">shared</Text>
+                  ) : null
+                }
+                onPress={() =>
+                  onOpenFile({
+                    kind: skill.shared ? "shared-skill" : "skill",
+                    name: skill.folder,
+                    title: skill.name,
+                  })
+                }
+              />
+            </WorkspaceRow>
+          ))}
+        </SettingsSection>
+      ) : null}
+      <SettingsSection title="Connectors">
+        {connectors.length === 0 ? (
+          <WorkspaceRow>
+            <Text className="text-sm text-foreground-muted">Ask in chat to connect a service.</Text>
+          </WorkspaceRow>
+        ) : (
+          connectors.map((connector) => {
+            const status = CONNECTOR_STATUS[connector.status];
+            return (
+              <WorkspaceRow key={connector.id}>
+                <View className="flex-row items-center gap-2">
+                  <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
+                    {connector.name}
+                  </Text>
+                  <Text className={cn("font-t3-medium text-xs", status.color)}>{status.label}</Text>
+                </View>
+              </WorkspaceRow>
+            );
+          })
+        )}
+      </SettingsSection>
+    </>
+  );
+}
+
+function Age({ at }: { readonly at: string }) {
+  return (
+    <Text className="text-xs text-foreground-muted tabular-nums opacity-70">
+      {relativeTime(at)}
+    </Text>
+  );
+}
+
+const THREAD_STATUS = {
+  takenOver: { symbol: "person.crop.circle", tint: "accent-warning-foreground", label: "yours" },
+  active: { symbol: "circle.inset.filled", tint: "accent-adaptive-blue-600-400", label: "working" },
+  stopped: { symbol: "exclamationmark.circle", tint: "accent-danger-foreground", label: "stopped" },
+  finished: { symbol: "checkmark.circle", tint: "accent-icon-subtle", label: "finished" },
+  ready: { symbol: "checkmark.circle", tint: "accent-adaptive-emerald-700-300", label: "Done" },
+} as const;
+
+const LIVE_THREAD_STATUS_LABELS = {
+  approval: "Approval",
+  input: "Input",
+  request: "Request",
+  working: "Working",
+  waiting: "Waiting",
+  failed: "Failed",
+  limited: "Limited",
+} as const;
+
+function threadPresentation(state: BotWorkspaceThreadStatus | "takenOver") {
+  if (
+    state === "active" ||
+    state === "stopped" ||
+    state === "finished" ||
+    state === "ready" ||
+    state === "takenOver"
+  ) {
+    return THREAD_STATUS[state];
+  }
+  const nativeState = state === "preparing" ? "working" : state;
+  const appearance = STATUS_LABEL_BY_STATUS[nativeState];
+  return appearance === undefined
+    ? THREAD_STATUS.ready
+    : {
+        symbol: appearance.icon,
+        tint: appearance.iconTintClassName,
+        label: LIVE_THREAD_STATUS_LABELS[nativeState],
+      };
+}
+
+function ThreadRunDuration({
+  startedAt,
+  environmentId,
+}: {
+  readonly startedAt: string;
+  readonly environmentId: EnvironmentId;
+}) {
+  const now = toServerClock(environmentId, useNowMinuteMs());
+  return (
+    <Text className="text-xs text-foreground-muted tabular-nums opacity-70">
+      {formatBotWorkspaceRunDuration(startedAt, now)}
+    </Text>
+  );
+}
+
+function ThreadRow({
+  thread,
+  environmentId,
+  liveState,
+  disabled,
+  onOpen,
+  onHandBack,
+}: {
+  readonly thread: WorkspaceThread;
+  readonly environmentId: EnvironmentId;
+  readonly liveState: BotWorkspaceThreadLiveState | undefined;
+  readonly disabled: boolean;
+  readonly onOpen: (threadId: string) => void;
+  readonly onHandBack: (threadId: string) => void;
+}) {
+  const state = liveState?.status ?? botWorkspaceThreadState(thread.status);
+  const working = isBotWorkspaceThreadWorking(state);
+  const status = threadPresentation(thread.takenOver ? "takenOver" : state);
+  const startedAt = working ? liveState?.startedAt : null;
+  const title = thread.title ?? "Untitled thread";
+  return (
+    <View className="flex-row items-center gap-2">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${title}, ${status.label}`}
+        onPress={() => onOpen(thread.threadId)}
+        className="min-h-9 min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
+      >
+        <SymbolView name={status.symbol} size={14} tintColorClassName={status.tint} />
+        <Text
+          numberOfLines={1}
+          className={cn(
+            "min-w-0 flex-1 text-sm",
+            working ? "text-foreground" : "text-foreground-muted",
+          )}
+        >
+          {title}
+        </Text>
+        {thread.takenOver ? null : startedAt ? (
+          <ThreadRunDuration startedAt={startedAt} environmentId={environmentId} />
+        ) : (
+          <Age at={thread.createdAt} />
+        )}
+      </Pressable>
+      {thread.takenOver ? (
+        <RowAction
+          label="Hand back"
+          accessibilityLabel={`Hand back ${title}`}
+          disabled={disabled}
+          onPress={() => onHandBack(thread.threadId)}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+/** A row's one secondary action: a small pill, as on web, so it never crowds the title. */
+function RowAction({
+  label,
+  accessibilityLabel,
+  disabled,
+  onPress,
+}: {
+  readonly label: string;
+  readonly accessibilityLabel: string;
+  readonly disabled: boolean;
+  readonly onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+      onPress={onPress}
+      className="rounded-full bg-foreground/8 px-2.5 py-1 active:bg-foreground/12"
+    >
+      <Text
+        className={cn(
+          "font-t3-medium text-xs",
+          disabled ? "text-foreground-muted" : "text-foreground",
+        )}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+/** Two lines, as on desktop; a tap shows the rest. */
+function ClampedNote({ text }: { readonly text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <Pressable accessibilityRole="button" onPress={() => setExpanded(!expanded)}>
+      <Text numberOfLines={expanded ? undefined : 2} className="text-sm text-foreground-muted">
+        {text}
+      </Text>
+    </Pressable>
+  );
+}
+
+function FileRow(props: {
+  readonly title: string;
+  readonly icon?: "doc.text" | "bubble.left";
+  readonly detail?: string;
+  readonly trailing?: ReactNode;
+  readonly onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={props.onPress}
+      className="gap-1 active:opacity-70"
+    >
+      <View className="flex-row items-center gap-2">
+        <SymbolView
+          name={props.icon ?? "doc.text"}
+          size={15}
+          tintColorClassName="accent-icon-muted"
+        />
+        <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
+          {props.title}
+        </Text>
+        {props.trailing}
+        <Chevron />
+      </View>
+      {props.detail ? (
+        <Text numberOfLines={2} className="text-sm text-foreground-muted">
+          {props.detail}
+        </Text>
+      ) : null}
+    </Pressable>
+  );
+}
+
+function Chevron() {
+  return <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />;
+}

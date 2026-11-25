@@ -203,7 +203,7 @@ export function HtmlRenderWebView(props: {
 
 export function ThreadHtmlRender(props: {
   readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
+  readonly threadId: ThreadId | undefined;
   readonly render: HtmlRenderReference;
   readonly frameWidth: number;
   readonly iconColor: ColorValue;
@@ -253,7 +253,7 @@ export function ThreadHtmlRender(props: {
             onPress={() =>
               navigation.navigate("ThreadAttachment", {
                 environmentId: String(props.environmentId),
-                threadId: String(props.threadId),
+                ...(props.threadId === undefined ? {} : { threadId: String(props.threadId) }),
                 attachmentId,
                 name: fileName,
                 mimeType: "text/html",

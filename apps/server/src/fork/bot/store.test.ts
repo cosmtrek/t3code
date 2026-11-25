@@ -1,0 +1,656 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Independent SQLite fixtures verify disk compatibility and handle cleanup.
+import { ProviderInstanceId } from "@t3tools/contracts";
+import * as NodeSqlite from "node:sqlite";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+import { vi } from "vite-plus/test";
+import { buildPacket } from "./packet.ts";
+import * as BotStore from "./store.ts";
+
+const MODEL = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+const AT = "2026-11-01T00:00:00.000Z";
+const legacy = `
+  CREATE TABLE bots (id TEXT PRIMARY KEY, name TEXT NOT NULL, model_selection TEXT NOT NULL,
+    created_at TEXT NOT NULL, work_thread_id TEXT, work_project_id TEXT);
+  CREATE TABLE chat (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, seq INTEGER NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user', 'bot', 'error')), text TEXT NOT NULL,
+    created_at TEXT NOT NULL, turn_run_id TEXT);
+  CREATE UNIQUE INDEX chat_by_bot ON chat (bot_id, seq);
+  CREATE TABLE turns (bot_id TEXT PRIMARY KEY, run_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL, started_at TEXT NOT NULL);
+  PRAGMA user_version = 1;
+`;
+
+const filePath = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-store-" });
+  return path.join(dir, "nested", "bots.sqlite");
+});
+
+const seedLegacy = (file: string) => {
+  const db = new NodeSqlite.DatabaseSync(file);
+  try {
+    db.exec(legacy);
+    db.prepare("INSERT INTO bots VALUES (?, ?, ?, ?, ?, ?)").run(
+      "old",
+      "Old bot",
+      JSON.stringify(MODEL),
+      AT,
+      "work",
+      "project",
+    );
+    db.prepare("INSERT INTO chat VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+      "old-message",
+      "old",
+      1,
+      "user",
+      "Keep this",
+      AT,
+      "run",
+    );
+    db.prepare("INSERT INTO turns VALUES (?, ?, ?, ?)").run("old", "run", "work", AT);
+  } finally {
+    db.close();
+  }
+};
+
+describe("BotStore", () => {
+  it.effect("stores sparse positions and leaves omitted bots in their previous order", () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(":memory:");
+      for (const [offset, id] of ["first", "second", "third", "fourth", "fifth"].entries()) {
+        yield* store.createBot(
+          {
+            id,
+            name: id,
+            modelSelection: MODEL,
+            createdAt: `2026-11-01T00:00:00.00${offset}Z`,
+          },
+          "auto",
+        );
+      }
+      expect(yield* store.reorderBots([{ botId: "third", index: 8 }])).toBe("third");
+      expect(
+        yield* store.reorderBots([
+          { botId: "missing", index: 0 },
+          { botId: "fifth", index: 3 },
+          { botId: "second", index: 8 },
+        ]),
+      ).toBe("fifth");
+      expect(yield* store.reorderBots([{ botId: "fifth", index: 3 }])).toBeNull();
+      const expected = [
+        ["fifth", 3],
+        ["second", 8],
+        ["third", 8],
+        ["first", null],
+        ["fourth", null],
+      ];
+      expect((yield* store.listBots()).map(({ id }) => id)).toEqual(expected.map(([id]) => id));
+      expect((yield* store.listBotSummaries()).map(({ id, sortIndex }) => [id, sortIndex])).toEqual(
+        expected,
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("sets missing memory cursors to the upgrade boundary only", () =>
+    Effect.gen(function* () {
+      const file = yield* filePath;
+      const addChat = (store: BotStore.BotStore["Service"], botId: string, body: string) =>
+        store.addChat({ id: `${botId}-${body}`, botId, role: "user", text: body, createdAt: AT });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* BotStore.make(file);
+          for (const id of ["no-cursor", "has-cursor"]) {
+            yield* store.createBot({ id, name: id, modelSelection: MODEL, createdAt: AT }, "auto");
+            yield* addChat(store, id, "Before upgrade");
+            yield* store.addMemoryInput(id, "worker", "Old report", "worker:old");
+            yield* store.addMemoryInput(id, "flush", "Old flush");
+          }
+          yield* store.writeMemoryState("has-cursor", { chatSeq: 0 });
+        }),
+      );
+      {
+        using db = new NodeSqlite.DatabaseSync(file);
+        db.exec(`ALTER TABLE questions DROP COLUMN can_settle;
+          ALTER TABLE questions ADD COLUMN follow_up_key TEXT;
+          ALTER TABLE questions ADD COLUMN draft_version TEXT;
+          PRAGMA user_version = 21;`);
+      }
+      const store = yield* BotStore.make(file);
+      yield* addChat(store, "no-cursor", "After upgrade");
+      yield* store.addMemoryInput("no-cursor", "worker", "Replayed old report", "worker:old");
+      yield* store.addMemoryInput("no-cursor", "flush", "New flush");
+      const upgraded = (yield* store.getMemoryState("no-cursor"))!;
+      expect(upgraded.state.chatSeq).toBe(1);
+      const batch = yield* store.memoryBatch("no-cursor", upgraded.state.chatSeq!);
+      expect(batch.chat.map(({ text }) => text)).toEqual(["After upgrade"]);
+      expect(batch.inputs.map(({ text }) => text)).toEqual(["New flush"]);
+      expect((yield* store.getMemoryState("has-cursor"))?.state.chatSeq).toBe(0);
+      expect((yield* store.memoryBatch("has-cursor", 0)).inputs.map(({ text }) => text)).toEqual([
+        "Old report",
+        "Old flush",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps one open item and one assigned wake per follow-up key", () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(":memory:");
+      const followUp = {
+        channelId: "chat",
+        delegationId: "delegation",
+        conversationId: "conversation",
+        anchorMessageId: "message",
+        scope: "chain" as const,
+        untilMessageId: null,
+        untilAt: null,
+        linkedThreadIds: ["agent"],
+      };
+      const assign = (botId: string) =>
+        store.assignFollowUp(botId, followUp, "Title", "", AT, (id) => `assigned ${id}`);
+      const first = yield* assign("bot");
+      expect(yield* assign("other")).toEqual({ ...first, created: false });
+      expect(yield* store.listFollowUps("chat")).toMatchObject([
+        { item: { followUp }, botId: "bot" },
+      ]);
+      expect(yield* store.queued("bot")).toHaveLength(1);
+      expect(yield* store.queued("other")).toHaveLength(0);
+      expect(yield* store.reconcileFollowUp(first.itemId, AT, AT)).toBe(true);
+      expect(yield* store.reconcileFollowUp(first.itemId, AT, AT)).toBe(false);
+      expect((yield* store.listItems("bot"))[0]?.status).toBe("done");
+      expect(yield* store.reconcileFollowUp(first.itemId, null, AT)).toBe(true);
+      expect((yield* store.listItems("bot"))[0]?.status).toBe("open");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("gives a failed turn's events back, and drops one that keeps failing", () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(":memory:");
+      yield* store.enqueue("bot", "worker stopped", true, AT);
+      const fail = (runId: string) =>
+        Effect.gen(function* () {
+          const held = yield* store.queued("bot");
+          yield* store.startTurn(
+            { botId: "bot", runId, threadId: "work", startedAt: AT },
+            [],
+            held.map((event) => event.id),
+          );
+          expect(yield* store.queued("bot")).toEqual([]);
+          return yield* store.endTurn("bot", runId, [], AT, true);
+        });
+      expect(yield* fail("run-1")).toEqual([]);
+      // Back, but waiting for the next wake, so a failure does not start another turn by itself.
+      expect(yield* store.queued("bot")).toMatchObject([{ text: "worker stopped", wakes: false }]);
+      expect(yield* fail("run-2")).toEqual([]);
+      expect(yield* fail("run-3")).toEqual(["worker stopped"]);
+      expect(yield* store.queued("bot")).toEqual([]);
+
+      yield* store.enqueue("bot", "routine due", true, AT);
+      const held = yield* store.queued("bot");
+      yield* store.startTurn(
+        { botId: "bot", runId: "run-4", threadId: "work", startedAt: AT },
+        [],
+        held.map((event) => event.id),
+      );
+      yield* store.enqueue("bot", "arrived meanwhile", false, AT);
+      expect(yield* store.endTurn("bot", "run-4", [], AT)).toEqual([]);
+      expect((yield* store.queued("bot")).map((event) => event.text)).toEqual([
+        "arrived meanwhile",
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("persists the first handoff on the worker even after the bot turn ends", () =>
+    Effect.gen(function* () {
+      const file = yield* filePath;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+      const thread = {
+        botId: "old",
+        threadId: "worker",
+        projectId: "project",
+        itemId: null,
+        follow: "now" as const,
+        createdAt: AT,
+      };
+      const write = Effect.gen(function* () {
+        yield* Effect.sync(() => seedLegacy(file));
+        const store = yield* BotStore.make(file);
+        yield* store.addThread({ ...thread, threadId: "without-words" });
+        yield* store.addChat({
+          id: "steered",
+          botId: "old",
+          role: "user",
+          createdAt: AT,
+          text: "Stable, please.",
+        });
+        yield* store.markAnswered("old", "run", ["steered"]);
+        const words = yield* store.turnUserWords("old", "run");
+        expect(words).toEqual({
+          messages: [
+            { id: "old-message", text: "Keep this", createdAt: AT },
+            { id: "steered", text: "Stable, please.", createdAt: AT },
+          ],
+        });
+        yield* store.addThread({
+          ...thread,
+          firstUserWords: { messages: words!.messages.map(({ id, text }) => ({ id, text })) },
+        });
+        yield* store.addThread({ ...thread, threadId: "tracked" }, words);
+        yield* store.recordForwardedUserWords("tracked", words!);
+        yield* store.endTurn("old", "run", [], AT);
+      });
+      yield* Effect.scoped(write);
+      yield* Effect.sync(() => {
+        const db = new NodeSqlite.DatabaseSync(file);
+        try {
+          db.prepare(
+            "UPDATE threads SET first_user_words = json_set(first_user_words, '$.precedingReply', ?) WHERE thread_id = ?",
+          ).run("Which release?", "worker");
+          db.prepare("UPDATE bots SET seen_packet = ? WHERE id = ?").run(
+            JSON.stringify({
+              model: JSON.stringify(MODEL),
+              sections: { brief: "old brief", notebook: "old notebook", questions: "" },
+            }),
+            "old",
+          );
+        } finally {
+          db.close();
+        }
+      });
+      const reopened = yield* BotStore.make(file);
+      expect(yield* reopened.seenModel("old")).toEqual(MODEL);
+      const seen = yield* reopened.seenPacket("old", MODEL);
+      expect(seen).not.toBeNull();
+      const packet = buildPacket(
+        {
+          name: "Old bot",
+          instructions: "",
+          tool: "t3bot",
+          workspace: { items: [], routines: [], threads: [] },
+          memoryPath: "/memory",
+          memoryIndex: "# Memory",
+          skillsPath: "/skills",
+          sharedSkillsPath: "/shared",
+          skills: [],
+          recentChat: [],
+          newMessages: [],
+          questions: [],
+          events: [],
+          now: DateTime.toDateUtc(DateTime.makeUnsafe(AT)),
+          firstTurnToday: false,
+          connectors: [],
+          threadModel: "codex",
+          attachmentsDir: "/attachments",
+        },
+        seen,
+      );
+      expect(packet.text.match(/^## .+$/gm)).toEqual([
+        "## Instructions",
+        "## How to act",
+        "## Items",
+        "## Routines",
+        "## Memory",
+        "## Reference files",
+      ]);
+      expect(yield* reopened.forwardedUserWords("worker")).toEqual([]);
+      expect(yield* reopened.forwardedUserWords("tracked")).toEqual([
+        { id: "old-message", text: "Keep this", createdAt: AT },
+        { id: "steered", text: "Stable, please.", createdAt: AT },
+      ]);
+      expect(yield* reopened.firstUserWords("without-words")).toBeNull();
+      expect(yield* reopened.firstUserWords("worker")).toEqual({
+        messages: [
+          { id: "old-message", text: "Keep this" },
+          { id: "steered", text: "Stable, please." },
+        ],
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps one Sent receipt when a confirmed message is recorded again", () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(":memory:");
+      const receipt = {
+        id: "sent",
+        botId: "bot",
+        role: "event",
+        text: "Sent text",
+        createdAt: AT,
+        event: { kind: "sent", channelId: "chat", conversationId: "room", messageId: "out" },
+      } as const;
+      expect(yield* store.addChat(receipt, true)).toBe(true);
+      expect(yield* store.addChat({ ...receipt, text: "Duplicate" }, true)).toBe(false);
+      expect((yield* store.chatPage("bot", 2)).chat).toMatchObject([receipt]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps a scan's newer mention watermark when a due read finishes later", () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(":memory:");
+      const older = "2026-11-01T08:00:00.1239+08:00";
+      const newer = "2026-11-01T00:00:00.124Z";
+      yield* store.markMentionPending("chat", "conversation", older, AT, AT);
+      const read = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      const due = yield* Effect.forkChild(
+        Effect.gen(function* () {
+          const [mark] = yield* store.dueMentions(AT);
+          yield* Deferred.succeed(read, undefined);
+          yield* Deferred.await(finish);
+          yield* store.markMentionHandled(mark!.channelId, mark!.conversationId, mark!.pendingAt!);
+        }),
+      );
+      yield* Deferred.await(read);
+      yield* store.markMentionHandled("chat", "conversation", newer);
+      yield* Deferred.succeed(finish, undefined);
+      yield* Fiber.join(due);
+      expect(yield* store.listMentions("chat")).toMatchObject([
+        { handledThrough: newer, pendingAt: null, dueAt: null },
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("returns empty and exact-sized pages scoped to one bot", () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(yield* filePath);
+      const empty = { chat: [], hasOlder: false, beforeSeq: null };
+      expect(yield* store.chatPage("bot", 2)).toEqual(empty);
+      for (const id of ["bot", "other"]) {
+        yield* store.addChat({
+          id: `${id}-first`,
+          botId: id,
+          role: "event",
+          text: "Event",
+          createdAt: AT,
+        });
+        yield* store.addChat({
+          id: `${id}-second`,
+          botId: id,
+          role: "bot",
+          text: "Reply",
+          createdAt: AT,
+        });
+      }
+      const exact = yield* store.chatPage("bot", 2, 3);
+      expect(exact.chat.map(({ id, seq }) => [id, seq])).toEqual([
+        ["bot-first", 1],
+        ["bot-second", 2],
+      ]);
+      expect(exact).toMatchObject({ hasOlder: false, beforeSeq: null });
+      const newest = yield* store.chatPage("bot", 1);
+      expect(newest).toMatchObject({ chat: [{ seq: 2 }], hasOlder: true, beforeSeq: 2 });
+      expect(yield* store.chatPage("bot", 1, 2)).toMatchObject({
+        chat: [{ seq: 1, role: "event" }],
+        hasOlder: false,
+        beforeSeq: null,
+      });
+      expect(yield* store.chatPage("bot", 2, 1)).toEqual(empty);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+  it.effect(
+    "upgrades a v1 database, writes through the service, and preserves encodings on reopen",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const file = yield* filePath;
+        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+        seedLegacy(file);
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const store = yield* BotStore.make(file).pipe(Scope.provide(scope));
+        expect(yield* store.getBot("old")).toMatchObject({
+          id: "old",
+          name: "Old bot",
+          modelSelection: MODEL,
+          workThreadId: "work",
+          workProjectId: "project",
+          turnsToday: 0,
+          paused: false,
+        });
+        expect(yield* store.recentChat("old", 10)).toEqual([
+          {
+            id: "old-message",
+            botId: "old",
+            role: "user",
+            text: "Keep this",
+            createdAt: AT,
+            turnRunId: "run",
+          },
+        ]);
+        expect(yield* store.getTurn("old")).toMatchObject({
+          runId: "run",
+          answersUser: true,
+          said: false,
+        });
+        expect(yield* store.workingSince("old")).toBe(AT);
+        expect(yield* store.unseenCount("old")).toBe(0);
+        const settings = {
+          ...(yield* store.getBot("old"))!.settings,
+          runtimeMode: "full-access" as const,
+          turnsPerDay: 42,
+        };
+        yield* store.setSettings("old", settings);
+        const schedule = { type: "daily", time: "09:00" } as const;
+        const routine = yield* store.addRoutine("old", {
+          title: "Check",
+          prompt: "Check CI",
+          schedule,
+          nextDueAt: AT,
+        });
+        yield* store.addThread({
+          threadId: "routine-worker",
+          botId: "old",
+          projectId: "project",
+          itemId: null,
+          routineId: routine,
+          follow: "attention",
+          createdAt: AT,
+        });
+        using legacy = new NodeSqlite.DatabaseSync(file);
+        legacy
+          .prepare("INSERT INTO memory (bot_id, text) VALUES (?, ?)")
+          .run("old", "Keep releases safe");
+        yield* store.endTurn(
+          "old",
+          "run",
+          [
+            {
+              id: "reply",
+              botId: "old",
+              role: "bot",
+              text: "Done",
+              createdAt: AT,
+              renders: [{ attachmentId: "page", title: "Report", height: 400 }],
+            },
+          ],
+          AT,
+        );
+        yield* store.recordSent("old", "chat", "sent", AT);
+        yield* store.recordSent("old", "chat", "sent", AT);
+        yield* store.markMentionPending("chat", "conversation", AT, "2026-11-02", "2026-10-01");
+        yield* store.markMentionPending(
+          "chat",
+          "conversation",
+          "2026-11-03",
+          "2026-11-04",
+          "ignored",
+        );
+        expect(yield* store.listBotSummaries()).toMatchObject([{ id: "old", sortIndex: null }]);
+        yield* store.reorderBots([{ botId: "old", index: 4 }]);
+        yield* Scope.close(scope, Exit.void);
+        const closed = yield* Effect.flip(store.listBots());
+        expect(closed).toMatchObject({ _tag: "BotStoreError", operation: "listBots", path: file });
+        const reopened = yield* BotStore.make(file);
+        expect(yield* reopened.listBotSummaries()).toMatchObject([{ id: "old", sortIndex: 4 }]);
+        expect(yield* reopened.getBot("old")).toMatchObject({
+          settings: { runtimeMode: "full-access", turnsPerDay: 42 },
+        });
+        expect(yield* reopened.getTurn("old")).toBeNull();
+        expect(yield* reopened.workingSince("old")).toBeNull();
+        expect(yield* reopened.listLegacyMemory("old")).toEqual([
+          { id: 1, text: "Keep releases safe" },
+        ]);
+        expect(yield* reopened.listRoutines("old")).toEqual([
+          {
+            id: routine,
+            botId: "old",
+            title: "Check",
+            prompt: "Check CI",
+            schedule,
+            nextDueAt: AT,
+          },
+        ]);
+        expect(yield* reopened.getThread("routine-worker")).toMatchObject({
+          itemId: null,
+          routineId: routine,
+        });
+        expect((yield* reopened.recentChat("old", 10)).at(-1)).toMatchObject({
+          renders: [{ attachmentId: "page", title: "Report", height: 400 }],
+        });
+        expect(yield* reopened.sentByBots("chat", ["sent", "user"])).toEqual(new Set(["sent"]));
+        expect(yield* reopened.dueMentions("2026-11-02")).toEqual([
+          {
+            channelId: "chat",
+            conversationId: "conversation",
+            handledThrough: "2026-10-01",
+            pendingAt: "2026-11-03",
+            dueAt: "2026-11-02",
+          },
+        ]);
+        yield* reopened.markMentionHandled("chat", "conversation", "2026-11-03");
+        expect(yield* reopened.dueMentions("2026-12-01")).toEqual([]);
+        // The rebuilt chat table takes the service's event lines and keeps the old rows.
+        yield* reopened.addChat({
+          id: "routine",
+          botId: "old",
+          role: "event",
+          text: "Routine ran",
+          createdAt: "2026-11-02",
+        });
+        expect((yield* reopened.recentChat("old", 10)).at(-1)?.role).toBe("event");
+        expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
+        const raw = new NodeSqlite.DatabaseSync(file);
+        try {
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(23);
+          expect(
+            raw.prepare("SELECT attachments FROM chat WHERE id = 'reply'").get()?.attachments,
+          ).toBeNull();
+          expect(
+            raw.prepare("SELECT model_selection, settings FROM bots WHERE id = 'old'").get(),
+          ).toEqual({
+            model_selection: JSON.stringify(MODEL),
+            settings: JSON.stringify(settings),
+          });
+          expect(
+            raw.prepare("SELECT schedule FROM routines WHERE id = ?").get(routine)?.schedule,
+          ).toBe(JSON.stringify(schedule));
+        } finally {
+          raw.close();
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(["future", "migration"])(
+    "closes after %s failure without committing migration changes",
+    (failure) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const file = yield* filePath;
+        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+        seedLegacy(file);
+        const seed = new NodeSqlite.DatabaseSync(file);
+        seed.exec(
+          failure === "future"
+            ? "PRAGMA user_version = 999"
+            : "CREATE TABLE goals (sentinel TEXT); INSERT INTO goals VALUES ('preserved')",
+        );
+        seed.close();
+        const originalExec = NodeSqlite.DatabaseSync.prototype.exec;
+        let acquired: NodeSqlite.DatabaseSync | undefined;
+        using exec = vi
+          .spyOn(NodeSqlite.DatabaseSync.prototype, "exec")
+          .mockImplementation(function (this: NodeSqlite.DatabaseSync, sql) {
+            acquired = this;
+            return originalExec.call(this, sql);
+          });
+        using close = vi.spyOn(NodeSqlite.DatabaseSync.prototype, "close");
+        try {
+          const error = yield* Effect.flip(BotStore.make(file));
+          expect(error).toMatchObject({ _tag: "BotStoreError", operation: "open", path: file });
+          expect(error.cause).toBeInstanceOf(Error);
+          expect(close).toHaveBeenCalledTimes(1);
+          expect(acquired?.isOpen).toBe(false);
+        } finally {
+          exec.mockRestore();
+          close.mockRestore();
+          if (acquired?.isOpen) acquired.close();
+        }
+        const raw = new NodeSqlite.DatabaseSync(file);
+        try {
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(
+            failure === "future" ? 999 : 1,
+          );
+          expect(raw.prepare("SELECT text FROM chat").get()?.text).toBe("Keep this");
+          if (failure === "migration") {
+            expect(raw.prepare("SELECT * FROM goals").all()).toEqual([{ sentinel: "preserved" }]);
+            expect(
+              raw
+                .prepare("PRAGMA table_info(bots)")
+                .all()
+                .map((row) => row.name),
+            ).not.toContain("last_turn_day");
+            expect(
+              raw
+                .prepare("PRAGMA table_info(turns)")
+                .all()
+                .map((row) => row.name),
+            ).not.toContain("answers_user");
+          }
+        } finally {
+          raw.close();
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("rolls back a failed bot transaction and closes the handle with its scope", () =>
+    Effect.gen(function* () {
+      const file = yield* filePath;
+      const scope = yield* Scope.make();
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+      const store = yield* BotStore.make(file).pipe(Scope.provide(scope));
+      yield* store.createBot(
+        { id: "first", name: "First", modelSelection: MODEL, createdAt: AT },
+        "auto",
+        { id: "message", text: "First" },
+      );
+      const error = yield* Effect.flip(
+        store.createBot(
+          { id: "second", name: "Second", modelSelection: MODEL, createdAt: AT },
+          "auto",
+          { id: "message", text: "Duplicate" },
+        ),
+      );
+      expect(error.operation).toBe("createBot");
+      expect(yield* store.getBot("second")).toBeNull();
+      expect(yield* store.recentChat("second", 10)).toEqual([]);
+      expect(yield* store.recentChat("first", 10)).toMatchObject([{ text: "First" }]);
+      using close = vi.spyOn(NodeSqlite.DatabaseSync.prototype, "close");
+      yield* Scope.close(scope, Exit.void);
+      yield* store.close();
+      expect(close).toHaveBeenCalledTimes(1);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
