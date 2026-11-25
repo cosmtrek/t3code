@@ -1,51 +1,51 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { type BotWorkspace } from "@t3tools/fork-client/bots";
+import { invalidatesBot } from "@t3tools/fork-client/sse";
+import { Link } from "@tanstack/react-router";
 import { ThreadId, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
 import {
-  ArchiveIcon,
   CheckIcon,
   CircleAlertIcon,
   CircleDashedIcon,
   CircleDotDashedIcon,
   MessageCircleQuestionIcon,
+  MessageSquareTextIcon,
+  PencilLineIcon,
   ShieldQuestionIcon,
-  Trash2Icon,
   UserRoundIcon,
   type LucideIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import ChatView from "../../components/ChatView";
-import { BackgroundThreadContext } from "../../components/chat/backgroundThread";
-import { resolveSidebarRowStatus, type SidebarThreadStatus } from "../../components/Sidebar.logic";
+import { resolveForkThreadStatus, type ForkThreadStatus } from "../threadStatus";
+import ChatMarkdown from "../../components/ChatMarkdown";
 import { Button } from "../../components/ui/button";
-import { ComposerHandleContext } from "../../composerHandleContext";
-import { useDiffPanelStore } from "../../diffPanelStore";
-import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { cn } from "../../lib/utils";
-import { useRightPanelStore } from "../../rightPanelStore";
-import { useQuietThreadShells, useThreadShell } from "../../state/entities";
-import type { DelegationDetail, LinkedThread } from "../types";
-import { skippedNotice } from "./inboxView";
+import { Collapsed } from "../ui/disclosure";
+import { BotCard } from "../bot/BotCard";
+import { useFormatTimestamp } from "../presentation";
+import {
+  useQuietThreadShell,
+  useQuietThreadShells,
+  useThreadShell,
+  useThreadVisibleTurnItems,
+} from "../../state/entities";
+import { useForkResource } from "../useForkResource";
+import type { DelegationDetail, InboxDelegation, InboxMessage, LinkedThread } from "../types";
+import {
+  followUpMarkerState,
+  followUpNeedsYou,
+  gistOf,
+  nameOrUnknown,
+  NEEDS_YOU_STATUSES,
+  skippedNotice,
+  type FollowUpMarkerState,
+} from "./inboxView";
 import { ReplyBox, useSendKey } from "./ReplyBox";
 
-/** The sidebar's words, for when the thread is not in this client's sidebar state. */
-const THREAD_STATUS_LABELS: Readonly<
-  Record<LinkedThread["status"], { label: string; icon: LucideIcon } | null>
-> = {
-  running: null,
-  idle: null,
-  archived: { label: "Archived", icon: ArchiveIcon },
-  deleted: { label: "Thread deleted", icon: Trash2Icon },
-  unknown: null,
-};
-
 /** The sidebar row's status words, icons and colors, so a thread reads the same in both places. */
-const SIDEBAR_STATUS: Readonly<
-  Record<
-    Exclude<SidebarThreadStatus, "ready">,
-    { label: string; icon: LucideIcon; className: string }
-  >
+export const SIDEBAR_STATUS: Readonly<
+  Record<Exclude<ForkThreadStatus, "ready">, { label: string; icon: LucideIcon; className: string }>
 > = {
   preparing: { label: "Setting up", icon: CircleDashedIcon, className: "text-info-foreground" },
   working: { label: "Working", icon: CircleDashedIcon, className: "text-info-foreground" },
@@ -61,15 +61,6 @@ const SIDEBAR_STATUS: Readonly<
   failed: { label: "Failed", icon: CircleAlertIcon, className: "text-error-foreground" },
 };
 
-/** Thread states that wait on the user: the list ranks them as Needs you and shows only these. */
-const NEEDS_YOU_STATUSES: ReadonlySet<SidebarThreadStatus> = new Set([
-  "approval",
-  "input",
-  "request",
-  "limited",
-  "failed",
-]);
-
 /** The environment's threads that wait on the user, by thread ID. */
 export function useBlockedThreadIds(environmentId: EnvironmentId): ReadonlySet<string> {
   const shells = useQuietThreadShells();
@@ -78,38 +69,119 @@ export function useBlockedThreadIds(environmentId: EnvironmentId): ReadonlySet<s
       .filter(
         (shell) =>
           shell.environmentId === environmentId &&
-          NEEDS_YOU_STATUSES.has(resolveSidebarRowStatus(shell)),
+          NEEDS_YOU_STATUSES.has(resolveForkThreadStatus(shell)),
       )
       .map((shell) => shell.id as string),
   );
 }
 
-/**
- * A delegation: the reply the thread drafted, over the thread itself. The delegated messages are
- * in the conversation beside it, and the conversation with the agent is the thread's own chat, so
- * its findings, requests, approvals and launched threads show as they do everywhere else.
- */
+export function useFollowUpThreadStatus(
+  environmentId: EnvironmentId,
+  delegation: Pick<InboxDelegation, "handler" | "thread">,
+) {
+  const { handler, thread } = delegation;
+  const current = !handler && thread?.detachedAt === null && thread.status !== "deleted";
+  const shell = useQuietThreadShell(
+    current ? scopeThreadRef(environmentId, ThreadId.make(thread.threadId)) : null,
+  );
+  if (shell) return resolveForkThreadStatus(shell);
+  return current && thread.status === "running" ? "working" : null;
+}
+
+/** A done Agent follow-up's result: the thread's last reply, read only while the drawer shows it. */
+function useAgentResult(
+  environmentId: EnvironmentId,
+  delegation: Pick<InboxDelegation, "handler" | "thread">,
+  done: boolean,
+) {
+  const { handler, thread } = delegation;
+  const current = done && !handler && thread?.detachedAt === null && thread.status !== "deleted";
+  const items = useThreadVisibleTurnItems(
+    current ? scopeThreadRef(environmentId, ThreadId.make(thread.threadId)) : null,
+  );
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]!.item;
+    if (item.type === "assistant_message" && item.text.trim()) return item.text.trim();
+  }
+  return null;
+}
+
+const THREAD_ACTIONS = {
+  approval: "Review approval",
+  input: "Answer in thread",
+  request: "Review request",
+} as const;
+
 export function DelegationPane({
   environmentId,
   detail,
   draftReply,
   sendingOff,
+  onShowMessage,
   onSendDraft,
   onDiscardDraft,
 }: {
   readonly environmentId: EnvironmentId;
   readonly detail: DelegationDetail;
-  /** The draft as it would go out, and where; null without one. */
   readonly draftReply: { readonly text: string; readonly target: string | null } | null;
   readonly sendingOff: boolean;
-  /** Sends the reply, then settles the follow-up when asked; resolves with the error to show. */
+  readonly onShowMessage?: (() => void) | undefined;
   readonly onSendDraft: (text: string, settle: boolean) => Promise<string | null>;
   readonly onDiscardDraft: () => void;
 }) {
-  const thread = detail.delegation.thread;
-  const live = thread !== null && thread.status !== "deleted" ? thread : null;
-  const threadRef = live ? scopeThreadRef(environmentId, ThreadId.make(live.threadId)) : null;
-  const shell = useThreadShell(threadRef);
+  const { delegation } = detail;
+  const { handler, thread } = delegation;
+  const status = useFollowUpThreadStatus(environmentId, delegation);
+  const formatTimestamp = useFormatTimestamp();
+  const profile = useForkResource<BotWorkspace>(
+    handler ? environmentId : null,
+    handler ? `/bots/profile?botId=${encodeURIComponent(handler.id)}` : null,
+    (event) =>
+      handler !== null && handler !== undefined && invalidatesBot(event, handler.id, "profile"),
+  );
+  const item = profile.data?.items.findLast(
+    (entry) => entry.followUp?.delegationId === delegation.id,
+  );
+  const origin =
+    detail.messages.find((message) => message.id === delegation.anchorMessageId) ??
+    detail.messages[0];
+  const threadAction =
+    thread &&
+    followUpNeedsYou(delegation, status) &&
+    (status === "approval" || status === "input" || status === "request")
+      ? {
+          ...SIDEBAR_STATUS[status],
+          action: THREAD_ACTIONS[status],
+          threadId: thread.threadId,
+        }
+      : null;
+  const state = followUpMarkerState(delegation, status);
+  const note = item?.note.trim();
+  const instructions = item?.initialInstructions?.trim();
+  const agentResult = useAgentResult(environmentId, delegation, state === "done");
+  const result =
+    state !== "done" ? null : handler ? (note !== instructions ? note : null) : agentResult;
+  const progress =
+    (state === "done" ? result : note || instructions) ||
+    profile.error?.message ||
+    (thread?.status === "deleted" ? "The thread was deleted." : null);
+  const progressStatus =
+    state !== "done" && status && status !== "ready"
+      ? SIDEBAR_STATUS[status].label
+      : FOLLOW_UP_STATE_WORDS[state];
+  const activityAt =
+    item?.updatedAt ??
+    delegation.settledAt ??
+    delegation.lastSentAt ??
+    thread?.runCompletedAt ??
+    delegation.createdAt;
+  const metadata = (label: ReactNode) => (
+    <>
+      <time dateTime={activityAt}>{formatTimestamp(activityAt)}</time>
+      {" · "}
+      {label}
+    </>
+  );
   const notices = [
     detail.complete
       ? null
@@ -118,51 +190,222 @@ export function DelegationPane({
       ? "The message this reply thread started from is no longer available."
       : null,
     skippedNotice(detail.skipped),
-  ].filter((notice) => notice !== null);
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {notices.map((notice) => (
-        <p key={notice} className={cn(LANE, "shrink-0 pt-2 text-xs text-warning")}>
-          {notice}
-        </p>
-      ))}
+  ];
 
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
       {draftReply !== null ? (
-        // A draft the thread rewrites replaces what the user had changed.
-        <DraftReply
-          key={draftReply.text}
-          draft={draftReply.text}
-          target={draftReply.target}
-          canSend={!sendingOff && detail.canSend}
-          onSend={onSendDraft}
-          onDiscard={onDiscardDraft}
+        <div className="max-h-3/4 shrink-0 overflow-auto">
+          <DraftCard
+            key={detail.draftVersion ?? draftReply.text}
+            draft={draftReply.text}
+            target={draftReply.target}
+            meta={metadata(<span className="text-success">Draft</span>)}
+            canSend={!sendingOff && detail.canSend}
+            onSend={onSendDraft}
+            onDiscard={onDiscardDraft}
+          />
+        </div>
+      ) : threadAction !== null ? (
+        <BotCard
+          icon={<threadAction.icon className="size-3.5" />}
+          title={threadAction.label}
+          meta={metadata(threadAction.label)}
+          footerActions={
+            <Button
+              size="xs"
+              render={
+                <Link
+                  to="/$environmentId/$threadId"
+                  params={{ environmentId, threadId: ThreadId.make(threadAction.threadId) }}
+                />
+              }
+            >
+              {threadAction.action}
+            </Button>
+          }
         />
       ) : null}
-
-      {threadRef !== null && shell !== null ? (
-        <DelegatedThreadChat threadRef={threadRef} />
-      ) : (
-        <p className={cn(LANE, "py-3 text-sm text-muted-foreground")}>
-          {thread === null ? "No thread yet." : "The thread was deleted."}
-        </p>
-      )}
+      <div className="flex min-h-0 flex-col gap-2 overflow-y-auto [&>*]:shrink-0">
+        {origin ? (
+          <SourceCard message={origin} onShowMessage={onShowMessage} />
+        ) : (
+          <p className="px-1 text-xs text-muted-foreground">
+            The source message is no longer available.
+          </p>
+        )}
+        {progress || (draftReply === null && threadAction === null) ? (
+          <BotCard
+            icon={<MessageSquareTextIcon className="size-3.5" />}
+            title={result ? "Result" : "Follow-up"}
+            meta={metadata(progressStatus)}
+          >
+            {progress ? (
+              <Collapsed>
+                {result ? (
+                  <ChatMarkdown
+                    text={result}
+                    cwd={undefined}
+                    headingLevelOffset={3}
+                    // A reply's headings sit under the card title, so none outranks it.
+                    className="text-sm [&_:is(h1,h2,h3)]:text-sm!"
+                  />
+                ) : (
+                  <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
+                    {progress}
+                  </p>
+                )}
+              </Collapsed>
+            ) : null}
+          </BotCard>
+        ) : null}
+        {notices.map((notice) =>
+          notice ? (
+            <p key={notice} className="text-xs text-warning">
+              {notice}
+            </p>
+          ) : null,
+        )}
+      </div>
     </div>
   );
 }
 
-/** The chat's lanes, so the draft lines up with the messages and the timeline keeps its gutter. */
-const LANE = "px-3 sm:px-12";
+const SOURCE_CARD =
+  "flex min-w-0 flex-col gap-1 rounded-xl bg-foreground/5 px-3.5 py-2.5 text-left";
 
-/** The thread's draft, editable in place and sent from here. */
-function DraftReply({
+function SourceCard({
+  message,
+  onShowMessage,
+}: {
+  readonly message: InboxMessage;
+  readonly onShowMessage?: (() => void) | undefined;
+}) {
+  const formatTimestamp = useFormatTimestamp();
+  const author = nameOrUnknown(message.author.name);
+  const timestamp = formatTimestamp(message.createdAt);
+  const preview = gistOf(message);
+  const content = (
+    <>
+      <span className="block w-full truncate text-xs text-muted-foreground">
+        {author} · <time dateTime={message.createdAt}>{timestamp}</time>
+      </span>
+      <span className="line-clamp-2 text-sm wrap-anywhere">{preview}</span>
+    </>
+  );
+  return onShowMessage ? (
+    <button
+      type="button"
+      aria-label="Show source message"
+      aria-description={`${author} · ${timestamp} ${preview}`}
+      className={cn(
+        SOURCE_CARD,
+        "cursor-pointer outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+      )}
+      onClick={onShowMessage}
+    >
+      {content}
+    </button>
+  ) : (
+    <div className={SOURCE_CARD}>{content}</div>
+  );
+}
+
+function DraftCard({
   draft,
   target,
+  meta,
   canSend,
   onSend,
   onDiscard,
 }: {
   readonly draft: string;
   readonly target: string | null;
+  readonly meta: ReactNode;
+  readonly canSend: boolean;
+  readonly onSend: (text: string, settle: boolean) => Promise<string | null>;
+  readonly onDiscard: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (editing) {
+    return (
+      <DraftReply
+        draft={draft}
+        target={target}
+        meta={meta}
+        canSend={canSend}
+        onSend={onSend}
+        onDiscard={onDiscard}
+      />
+    );
+  }
+  const send = async () => {
+    setSending(true);
+    setError(null);
+    setError(await onSend(draft, false));
+    setSending(false);
+  };
+  return (
+    <BotCard
+      icon={<PencilLineIcon className="size-3.5" />}
+      title="Draft reply"
+      meta={meta}
+      footerActions={
+        <>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            disabled={sending}
+            onClick={onDiscard}
+          >
+            Discard
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            disabled={sending}
+            onClick={() => setEditing(true)}
+          >
+            Edit
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            disabled={!canSend || sending || draft.trim().length === 0}
+            onClick={() => void send()}
+          >
+            Send
+          </Button>
+        </>
+      }
+    >
+      {target !== null ? (
+        <p className="min-w-0 truncate text-xs text-muted-foreground">{target}</p>
+      ) : null}
+      <Collapsed>
+        <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">{draft}</p>
+      </Collapsed>
+      {error !== null ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
+    </BotCard>
+  );
+}
+
+/** The thread's draft, editable in place and sent from here. */
+function DraftReply({
+  draft,
+  target,
+  meta,
+  canSend,
+  onSend,
+  onDiscard,
+}: {
+  readonly draft: string;
+  readonly target: string | null;
+  readonly meta: ReactNode;
   readonly canSend: boolean;
   readonly onSend: (text: string, settle: boolean) => Promise<string | null>;
   readonly onDiscard: () => void;
@@ -180,132 +423,71 @@ function DraftReply({
   };
   const ready = canSend && !sending && text.trim().length > 0;
   return (
-    <form
-      className={cn(LANE, "shrink-0 border-b border-border/70 py-3")}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (ready) void send();
-      }}
-    >
-      <ReplyBox
-        aria-label="Draft reply"
-        value={text}
-        disabled={sending}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => {
-          if (sendKey.isSend(event)) {
-            event.preventDefault();
-            event.currentTarget.form?.requestSubmit();
-          }
+    <BotCard icon={<PencilLineIcon className="size-3.5" />} title="Draft reply" meta={meta}>
+      <form
+        aria-label="Draft"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (ready) void send();
         }}
-        above={
-          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-            <h3 className="shrink-0 font-medium">Draft reply</h3>
-            {target !== null ? <p className="min-w-0 truncate">{target}</p> : null}
-          </div>
-        }
-        status={
-          error !== null ? <span className="text-destructive-foreground">{error}</span> : null
-        }
-        actions={
-          <>
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost-muted"
-              disabled={sending}
-              onClick={onDiscard}
-            >
-              Discard
-            </Button>
-            {/* Sending alone keeps the follow-up open: "looking into it" ends nothing. */}
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={!ready}
-              onClick={() => void send(true)}
-            >
-              <CheckIcon />
-              Send and settle
-            </Button>
-          </>
-        }
-        sending={sending}
-        canSend={ready}
-      />
-    </form>
+      >
+        <ReplyBox
+          aria-label="Draft reply"
+          value={text}
+          disabled={sending}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            if (sendKey.isSend(event)) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
+          above={
+            target !== null ? (
+              <p className="truncate text-xs text-muted-foreground">{target}</p>
+            ) : null
+          }
+          status={
+            error !== null ? <span className="text-destructive-foreground">{error}</span> : null
+          }
+          actions={
+            <>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost-muted"
+                disabled={sending}
+                onClick={onDiscard}
+              >
+                Discard
+              </Button>
+              {/* Sending alone keeps the follow-up open: "looking into it" ends nothing. */}
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={!ready}
+                onClick={() => void send(true)}
+              >
+                <CheckIcon />
+                Send and settle
+              </Button>
+            </>
+          }
+          sending={sending}
+          canSend={ready}
+        />
+      </form>
+    </BotCard>
   );
 }
 
-/**
- * The thread's own chat, embedded as a side chat is. Diffs and shell commands need the thread's
- * panel and terminal, so they open the thread.
- */
-function DelegatedThreadChat({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
-  const navigate = useNavigate();
-  const openThread = () =>
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: { environmentId: threadRef.environmentId, threadId: threadRef.threadId },
-    });
-  const parentPanel: SideChatParentPanel = {
-    hostRef: threadRef,
-    openToolDiff: (target) => {
-      useDiffPanelStore.getState().selectToolCall(threadRef, target);
-      useRightPanelStore.getState().open(threadRef, "diff");
-      openThread();
-    },
-    runShellCommand: openThread,
-  };
-  return (
-    <div data-side-chat-pane={threadRef.threadId} className="flex min-h-0 flex-1 flex-col">
-      <BackgroundThreadContext value>
-        <ComposerHandleContext value={null}>
-          <ChatView
-            environmentId={threadRef.environmentId}
-            threadId={threadRef.threadId}
-            routeKind="server"
-            embedded={parentPanel}
-          />
-        </ComposerHandleContext>
-      </BackgroundThreadContext>
-    </div>
-  );
-}
-
-/**
- * The thread's status as the sidebar shows it, live from this client's thread state. A finished
- * thread shows `fallback` instead: the inbox marks unseen results itself, so "Done" is noise.
- */
-export function ThreadStatus({
-  environmentId,
-  thread,
-  fallback = null,
-  onlyNeedsYou = false,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly thread: LinkedThread;
-  readonly fallback?: ReactNode;
-  /** Show only a state that waits on the user, else the fallback. */
-  readonly onlyNeedsYou?: boolean;
-}) {
-  const shell = useThreadShell(scopeThreadRef(environmentId, ThreadId.make(thread.threadId)));
-  const status = shell
-    ? resolveSidebarRowStatus(shell)
-    : thread.status === "running"
-      ? "working"
-      : null;
-  if (onlyNeedsYou) {
-    if (status === null || !NEEDS_YOU_STATUSES.has(status)) return fallback;
-  }
-  if (status !== null && status !== "ready") {
-    const { label, icon, className } = SIDEBAR_STATUS[status];
-    return <StatusLabel icon={icon} label={label} className={className} />;
-  }
-  const known = THREAD_STATUS_LABELS[thread.status];
-  if (known === null) return fallback;
-  return <StatusLabel icon={known.icon} label={known.label} className="text-muted-foreground" />;
+export function useInboxThreadStatus(
+  threadRef: ScopedThreadRef,
+  fallback?: LinkedThread["status"],
+) {
+  const shell = useThreadShell(threadRef);
+  return shell ? resolveForkThreadStatus(shell) : fallback === "running" ? "working" : null;
 }
 
 /** Every delegation status draws as one icon and one word, so a column of them lines up. */
@@ -325,3 +507,10 @@ export function StatusLabel({
     </span>
   );
 }
+
+export const FOLLOW_UP_STATE_WORDS: Readonly<Record<FollowUpMarkerState, string>> = {
+  "needs-you": "Needs you",
+  working: "Working",
+  done: "Done",
+  delegated: "Delegated",
+};

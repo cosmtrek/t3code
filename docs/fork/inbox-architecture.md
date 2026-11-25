@@ -93,24 +93,26 @@ and mention summary. The other routes go through the same layers. `conversation`
 of a conversation's messages for the chat view. `delegation` reads what a delegation covers: a
 reply thread through `?root=`, or a range by paging the conversation back to its first message.
 `delegate` ends in `launchThread`, in the checkout the dialog chose; `send` ends in the adapter's
-`POST /messages`. The conversation with the agent has no inbox route: the delegation view embeds
-the thread's own chat, so requests, approvals, and launched threads read as they do in the thread.
+`POST /messages`. The delegation drawer links to the thread's own chat for Agent requests and
+approvals, or to the Bot chat for a Bot's worker threads.
 
 ## Change signals
 
-Nothing pushes data to the browser. Every source below only says that a channel changed, as
-`{ type: "inbox", channelId }` on `/api/fork/inbox/events`. The client waits 250 ms, then fetches
-again.
+The SSE stream at `/api/fork/inbox/events` sends invalidation signals. An `inbox` signal carries
+the channel ID and may carry a conversation ID from the adapter. The client waits 250 ms, then
+refreshes the channel's conversation list. Open conversation and delegation details refresh if
+the signal names their conversation or omits the conversation ID.
 
-| Source                                                                   | Raised by                    |
-| ------------------------------------------------------------------------ | ---------------------------- |
-| Adapter `/events` (any event, or a reconnect)                            | `ChannelHub.onEvent`         |
-| Channel status or health changed                                         | `ChannelHub.check`           |
-| Only `lastSyncAt` moved (sent as `{ type: "sync" }`)                     | `ChannelHub.check`           |
-| A listing the overview stopped waiting for landed (`{ type: "counts" }`) | `Inbox.overview`             |
-| A thread wrote to its context folder (300 ms debounce)                   | `fs.watch` in `InboxRuntime` |
-| A linked thread's run status changed, or it was archived or deleted      | `linkedThreads.ts`           |
-| Save, remove, delegate, send, read, seen, or read all                    | the operation itself         |
+| Source                                                                   | Raised by                        |
+| ------------------------------------------------------------------------ | -------------------------------- |
+| Adapter `/events` (any event, or a reconnect)                            | `ChannelHub.onEvent`             |
+| Channel status or health changed                                         | `ChannelHub.check`               |
+| Only `lastSyncAt` moved (sent as `{ type: "sync" }`)                     | `ChannelHub.check`               |
+| A listing the overview stopped waiting for landed (`{ type: "counts" }`) | `Inbox.overview`                 |
+| A thread wrote to its context folder (300 ms debounce)                   | `fs.watch` in `InboxRuntime`     |
+| A linked thread's run status changed, or it was archived or deleted      | `linkedThreads.ts`               |
+| A Bot workspace changes                                                  | Inbox follows Bot profile events |
+| Save, remove, delegate, send, read, seen, or read all                    | the operation itself             |
 
 State is derived on fetch. Requests for one channel share a derivation until the hub's
 `revision` for it moves (any signal above except `sync` and `counts`) or it is 10 s old, so a missed signal is
@@ -120,8 +122,8 @@ browser's revalidation gets a 304. `inbox.sqlite` stores only what cannot be der
 each conversation was read, the delegations, and links between delegations and threads.
 
 The overview waits 500 ms for each channel's listing. A slower one, such as a cold read from the
-adapter, answers with `unreadCount: null` so the sidebar entry does not wait on it; `counts`
-follows once the read lands, and the refetch reuses it.
+adapter, answers with `unreadCount: null` and `attention: null` so the sidebar does not wait on
+it; `counts` follows once the read lands, and the refetch reuses it.
 
 ## Two layers
 
@@ -161,8 +163,10 @@ last looked. Each mark moves forward only and compares with one kind of time:
 
 The client reports reads; fetching never does, since polls and background tabs fetch too. A
 message that arrives while a conversation is open stays unread until the user acts on it again.
-The sidebar badge counts unread DMs, groups with an unread mention, and unseen agent results;
-groups with only new messages show in Unread but are not counted. It means "waiting on me".
+The overview count includes unmuted unread DMs, unread mentions, and unsettled drafts, once per
+conversation. It also sends candidate conversations and their open follow-ups in `attention`.
+The sidebar applies the Inbox Needs you rule to those candidates and adds blocked Agent threads
+using live client state. It shows the first three, follow-ups first, then DMs, then mentions.
 
 The Unread view follows the chat app instead: a muted conversation shows there only when it
 mentions me, and the tab counts unread messages, using the adapter's `unreadCount` and 1 when it
