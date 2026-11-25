@@ -25,6 +25,8 @@ export const DesktopVariant = Schema.Struct({
   appId: Schema.String,
   productName: Schema.String,
   dataSlug: Schema.String,
+  // Where SSH hosts download this build's `t3` archive; forks publish their own releases.
+  releaseBaseUrl: Schema.optional(Schema.String),
 });
 export type DesktopVariant = typeof DesktopVariant.Type;
 
@@ -67,6 +69,7 @@ export class DesktopEnvironment extends Context.Service<
     readonly appDataDirectory: string;
     readonly userDataDirectoryOverride: string | undefined;
     readonly dataSlug: Option.Option<string>;
+    readonly releaseBaseUrl: Option.Option<string>;
     readonly baseDir: string;
     readonly configuredT3Home: Option.Option<string>;
     readonly stateDir: string;
@@ -231,6 +234,9 @@ const make = Effect.fn("desktop.environment.make")(function* (
       ? Option.getOrUndefined(config.userDataDirectoryOverride)
       : undefined,
     dataSlug,
+    releaseBaseUrl: Option.flatMap(variant, (value) =>
+      Option.fromUndefinedOr(value.releaseBaseUrl),
+    ),
     baseDir,
     configuredT3Home: config.t3Home,
     stateDir,
