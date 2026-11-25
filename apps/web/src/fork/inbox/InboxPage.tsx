@@ -1,23 +1,28 @@
-import { ThreadId } from "@t3tools/contracts";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { invalidatesInbox } from "@t3tools/fork-client/sse";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
-  ArrowLeftIcon,
   BotIcon,
+  CableIcon,
   CircleCheckIcon,
-  CopyIcon,
-  EllipsisIcon,
   ExternalLinkIcon,
-  InboxIcon,
   ListFilterIcon,
-  LocateFixedIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
-  Undo2Icon,
+  UnplugIcon,
   XIcon,
 } from "lucide-react";
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
 import { RightPanelResizeHandle } from "../../components/preview/RightPanelResizeHandle";
+import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import {
   Empty,
@@ -28,7 +33,6 @@ import {
 } from "../../components/ui/empty";
 import {
   Menu,
-  MenuItem,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
@@ -46,41 +50,27 @@ import { SidebarInset } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { RESIZABLE_WIDTH_PROPERTY, useResizableWidth } from "../../hooks/useResizableWidth";
 import { cn } from "../../lib/utils";
-import { ChannelStatusDot, formatSince } from "../presentation";
+import { BotAvatar } from "../bot/BotAvatar";
+import { CHANNEL_STATUS_LABELS, ChannelStatusDot, formatSince } from "../presentation";
 import type { DelegationDetail, InboxConversation, InboxDelegation, InboxResponse } from "../types";
 import { useForkResource } from "../useForkResource";
-import {
-  ConversationPane,
-  forgetPlace,
-  type FocusRequest,
-  namedInReply,
-  replyTargetOf,
-  type ReplyTarget,
-} from "./ConversationPane";
-import { DelegateDialog, type DelegateTarget } from "./DelegateDialog";
-import { DelegationPane, ThreadStatus, useBlockedThreadIds } from "./DelegationPane";
+import { ConversationPane, forgetPlace, type FocusRequest } from "./ConversationPane";
+import { DelegateDialog, type BotHandlers, type DelegateTarget } from "./DelegateDialog";
+import { DelegationPane } from "./DelegationPane";
 import { IconAction } from "./IconAction";
 import { PaneHeader } from "./PaneHeader";
 import { ConversationList, type ConversationListItem } from "./InboxList";
-import { readMentionable, sendReply } from "./sendReply";
 import {
   INBOX_FILTERS,
   channelBanner,
-  draftReplyMode,
   emptyListTitle,
-  followUpNeedsYou,
   matchesFilter,
   needsYou,
-  replyModes,
-  topFollowUp,
   skippedNotice,
   type InboxFilter,
 } from "./inboxView";
 import {
-  copyDelegationContext,
   delegationPath,
-  discardDraft,
-  discardDrafts,
   markDelegationSeen,
   setConversationRead,
   settleDelegation,
@@ -111,7 +101,6 @@ interface RememberedView {
   readonly conversationId: string | null;
   readonly opened: { readonly id: string; readonly newSince: string | null };
   readonly heldId: string | null;
-  readonly delegationId: string | null;
 }
 
 // Leaving the page unmounts it; coming back opens it where it was left, per environment.
@@ -122,17 +111,33 @@ function useRemembered(environmentId: string) {
   return <K extends keyof RememberedView>(key: K, initial: RememberedView[K]) =>
     [
       (key in state ? state[key] : initial) as RememberedView[K],
-      (value: RememberedView[K]) => {
-        const next = { ...rememberedViews.get(environmentId), [key]: value };
+      (value: RememberedView[K] | ((current: RememberedView[K]) => RememberedView[K])) => {
+        const previous = rememberedViews.get(environmentId) ?? {};
+        const current = (key in previous ? previous[key] : initial) as RememberedView[K];
+        const updated = typeof value === "function" ? value(current) : value;
+        if (Object.is(updated, current)) return;
+        const next = { ...previous, [key]: updated };
         rememberedViews.set(environmentId, next);
         setState(next);
       },
     ] as const;
 }
 
+/** A conversation to open, from a sidebar row. */
+export interface InboxSearch {
+  readonly environmentId?: EnvironmentId;
+  readonly channelId?: string;
+  readonly conversationId?: string;
+  readonly messageId?: string;
+}
+
 export function InboxPage() {
   const inboxes = useInboxOverviews({ followSync: true });
+  const search = useSearch({ from: "/_chat/inbox" });
   const [chosenEnvironment, setChosenEnvironment] = useState<string | null>(readStoredEnvironment);
+  if (search.environmentId !== undefined && search.environmentId !== chosenEnvironment) {
+    setChosenEnvironment(search.environmentId);
+  }
   const inbox =
     inboxes.find((candidate) => candidate.environmentId === chosenEnvironment) ??
     inboxes[0] ??
@@ -176,7 +181,7 @@ export function InboxPage() {
               <h1 className="truncate px-1 text-sm font-medium">Inbox</h1>
             </PaneHeader>
             <InboxEmpty
-              icon={<MessagesSquareIcon />}
+              icon={<CableIcon />}
               title="No channels"
               description="Enable a channel on a connected environment."
               settingsLink
@@ -237,15 +242,18 @@ function EnvironmentInboxView({
   });
   const delegationWidth = useResizableWidth({
     storageKey: "t3code:inbox-delegation-width",
-    defaultWidth: 448,
-    minWidth: 320,
-    maxWidth: 720,
+    defaultWidth: 320,
+    minWidth: 304,
+    maxWidth: 340,
     edge: "left",
   });
   const remember = useRemembered(environmentId);
   const [channelId, setChannelId] = remember("channelId", null);
+  // A sidebar row links here with its conversation, which opens once the listing has it.
+  const search = useSearch({ from: "/_chat/inbox" });
+  const requested = search.environmentId === environmentId ? search : null;
   const channel =
-    inbox.channels.find((candidate) => candidate.id === channelId) ??
+    inbox.channels.find((candidate) => candidate.id === (requested?.channelId ?? channelId)) ??
     inbox.channels.find((candidate) => candidate.access.read) ??
     inbox.channels[0]!;
   const [filter, setFilter] = remember("filter", "all");
@@ -254,19 +262,22 @@ function EnvironmentInboxView({
   const [opened, setOpened] = remember("opened", { id: "", newSince: null });
   // Opened from Needs you, it stays there while open, so reading it does not move it under the pointer.
   const [heldId, setHeldId] = remember("heldId", null);
-  const [delegationId, setDelegationId] = remember("delegationId", null);
+  const [delegationId, setDelegationId] = useState<string | null>(null);
   const [delegating, setDelegating] = useState<DelegateTarget | null>(null);
   const [focus, setFocus] = useState<FocusRequest | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   // Reads sent but not yet read back, shown at once so the list answers the click.
   const [pendingReads, setPendingReads] = useState<ReadonlySet<string>>(new Set());
 
-  const refreshChannel = (event: { type: string; channelId?: string }) =>
-    event.type === "channels" || (event.type === "inbox" && event.channelId === channel.id);
+  const handlers = useForkResource<BotHandlers>(
+    channel.access.read ? environmentId : null,
+    `/bots/handlers?channelId=${encodeURIComponent(channel.id)}`,
+    (event) => (event.type === "bots" && event.scope !== "chat") || event.type === "channels",
+  );
   const listing = useForkResource<InboxResponse>(
     channel.access.read ? environmentId : null,
     `/inbox/conversations?channelId=${encodeURIComponent(channel.id)}`,
-    refreshChannel,
+    (event) => invalidatesInbox(event, channel.id),
   );
   const conversations = (listing.data?.conversations ?? []).map((conversation) =>
     pendingReads.has(conversation.id)
@@ -274,28 +285,22 @@ function EnvironmentInboxView({
       : conversation,
   );
   const delegations = listing.data?.delegations ?? [];
-  const openFollowUps = new Map<string, InboxDelegation[]>();
-  for (const candidate of delegations) {
-    if (candidate.settledAt !== null) continue;
-    const list = openFollowUps.get(candidate.conversationId) ?? [];
-    list.push(candidate);
-    openFollowUps.set(candidate.conversationId, list);
-  }
-  const followUpsOf = (id: string) => openFollowUps.get(id) ?? [];
-  const blockedThreadIds = useBlockedThreadIds(environmentId);
+  const conversationDelegations = delegations.filter(
+    (candidate) => candidate.conversationId === conversationId,
+  );
   const delegation = delegations.find((candidate) => candidate.id === delegationId) ?? null;
   const conversation = conversations.find((candidate) => candidate.id === conversationId) ?? null;
   const detail = useForkResource<DelegationDetail>(
     delegation ? environmentId : null,
     delegation ? delegationPath(channel.id, delegation.id) : null,
-    refreshChannel,
+    (event) => invalidatesInbox(event, channel.id, delegation?.conversationId),
   );
   const visibleConversations = conversations.filter((candidate) =>
     matchesFilter(filter, candidate.kind),
   );
-  const listItems = listItemsFor(visibleConversations, followUpsOf, heldId, blockedThreadIds);
+  const listItems = listItemsFor(visibleConversations, heldId);
   const readOnly = listing.data?.access.stale ?? !channel.access.send;
-  const draftReply = draftReplyOf(detail.data, delegation, channel.capabilities);
+  const currentDetail = detail.data?.delegation.id === delegation?.id ? detail.data : null;
   const banner = channelBanner(channel);
   const syncedLabel = `${channel.selfName ? `${channel.selfName} · ` : ""}synced ${formatSince(channel.lastSyncAt)}`;
 
@@ -317,24 +322,29 @@ function EnvironmentInboxView({
       await listing.refresh();
     }
   };
-  // Opening lands at the reading place, and opens the follow-up waiting on you beside it.
-  const selectConversation = (target: InboxConversation) => {
+  const closeDelegation = () => setDelegationId(null);
+  const selectConversation = (target: InboxConversation, messageId?: string) => {
     setConversationId(target.id);
     setOpened({ id: target.id, newSince: target.unread ? target.readThroughAt : null });
     forgetPlace(environmentId, target);
-    setFocus(null);
-    // Without room for both, the chat comes first; the follow-up opens from its header.
-    const wide = (containerRef.current?.clientWidth ?? 0) >= WIDE_INBOX_PX;
-    const waiting = wide
-      ? (followUpsOf(target.id).find((candidate) =>
-          followUpNeedsYou(candidate, blockedThreadIds),
-        ) ?? null)
-      : null;
-    setDelegationId(waiting?.id ?? null);
-    if (waiting) void seeDelegation(waiting);
-    setHeldId(needsYou(target, followUpsOf(target.id), blockedThreadIds) ? target.id : null);
+    setFocus(messageId ? { messageId } : null);
+    setDelegationId(null);
+    setHeldId(needsYou(target) ? target.id : null);
     void readConversation(target);
   };
+  const openRequested = useEffectEvent(() => {
+    const target = conversations.find((candidate) => candidate.id === requested?.conversationId);
+    setChannelId(channel.id);
+    if (target) selectConversation(target, requested?.messageId);
+    storeEnvironment(environmentId);
+    void navigate({ to: "/inbox", search: {}, replace: true });
+  });
+  const requestReady = requested !== null && listing.data !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a link's conversation opens once the async listing has loaded it
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- opening reads the conversation on the server, as a click does
+    if (requestReady) openRequested();
+  }, [requestReady]);
   const selectDelegation = (target: InboxDelegation) => {
     setDelegationId(target.id);
     void seeDelegation(target);
@@ -344,26 +354,24 @@ function EnvironmentInboxView({
     // Without room for both, the chat takes the follow-up's place.
     if ((containerRef.current?.clientWidth ?? Infinity) < WIDE_INBOX_PX) setDelegationId(null);
   };
+  const closeSettled = (target: InboxDelegation) => {
+    setDelegationId((current) => (current === target.id ? null : current));
+  };
   const onSettle = async (target: InboxDelegation, settled: boolean) => {
-    if (await settleDelegation(environmentId, target, settled)) await listing.refresh();
+    if (!(await settleDelegation(environmentId, target, settled))) return;
+    if (settled) closeSettled(target);
+    await listing.refresh();
   };
-  const onDiscardDrafts = async (target: InboxConversation) => {
-    const drafted = delegations.filter(
-      (candidate) => candidate.conversationId === target.id && candidate.hasDraft,
-    );
-    if (await discardDrafts(environmentId, drafted)) await listing.refresh();
-  };
-
   let list: ReactNode;
   if (!channel.access.read) {
-    list = <InboxEmpty icon={<MessagesSquareIcon />} title="Channel unavailable" settingsLink />;
+    list = <InboxEmpty icon={<UnplugIcon />} title="Channel unavailable" settingsLink />;
   } else if (listing.data === null && listing.error) {
     list = <ReadError message={listing.error.message} onRetry={() => void listing.refresh()} />;
   } else if (listing.data === null) {
     list = <p className="px-4 py-6 text-sm text-muted-foreground">Loading…</p>;
   } else if (visibleConversations.length === 0) {
     list = (
-      <InboxEmpty icon={<InboxIcon />} title={emptyListTitle(filter)}>
+      <InboxEmpty icon={<MessagesSquareIcon />} title={emptyListTitle(filter)}>
         {filter === "all" ? null : (
           <Button size="sm" variant="outline" onClick={() => setFilter("all")}>
             Clear filter
@@ -374,7 +382,6 @@ function EnvironmentInboxView({
   } else {
     list = (
       <ConversationList
-        environmentId={environmentId}
         items={listItems}
         selectedId={conversationId}
         handlers={{ onSelect: selectConversation }}
@@ -384,6 +391,42 @@ function EnvironmentInboxView({
 
   const delegationOpen = delegation !== null;
   const conversationShown = conversation !== null;
+
+  const drawer = delegation ? (
+    <section
+      aria-label="Delegation"
+      className={cn(
+        "relative flex min-h-0 min-w-0 flex-1 flex-col",
+        conversation && "@5xl/inbox:w-(--resizable-width) @5xl/inbox:flex-none @5xl/inbox:border-l",
+      )}
+      style={{ [RESIZABLE_WIDTH_PROPERTY]: `${delegationWidth.width}px` } as CSSProperties}
+    >
+      {conversation ? (
+        <RightPanelResizeHandle
+          handlers={delegationWidth.handlers}
+          label="Resize the delegation"
+          className="hidden @5xl/inbox:block"
+        />
+      ) : null}
+      <DelegationHeader
+        environmentId={environmentId}
+        delegation={currentDetail?.delegation ?? delegation}
+        onSettle={(settled) => void onSettle(delegation, settled)}
+        onClose={closeDelegation}
+      />
+      {currentDetail ? (
+        <DelegationPane
+          environmentId={environmentId}
+          detail={currentDetail}
+          onShowMessage={conversation ? () => showMessage(delegation) : undefined}
+        />
+      ) : detail.error ? (
+        <ReadError message={detail.error.message} onRetry={() => void detail.refresh()} />
+      ) : (
+        <p className="p-4 text-sm text-muted-foreground">Loading…</p>
+      )}
+    </section>
+  ) : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -404,14 +447,6 @@ function EnvironmentInboxView({
           <PaneHeader edge="list">
             <h1 className="shrink-0 px-1 text-sm font-medium">Inbox</h1>
             {environmentPicker}
-            <Tooltip>
-              <TooltipTrigger
-                render={<span className="flex shrink-0 p-1" aria-label={syncedLabel} />}
-              >
-                <ChannelStatusDot status={channel.status} />
-              </TooltipTrigger>
-              <TooltipPopup>{syncedLabel}</TooltipPopup>
-            </Tooltip>
             {inbox.channels.length > 1 ? (
               <Select value={channel.id} onValueChange={(value) => value && setChannelId(value)}>
                 <SelectTrigger aria-label="Channel" size="xs" className="w-auto min-w-0">
@@ -420,13 +455,31 @@ function EnvironmentInboxView({
                 <SelectPopup>
                   {inbox.channels.map((candidate) => (
                     <SelectItem key={candidate.id} value={candidate.id}>
-                      {candidate.name}
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="truncate">{candidate.name}</span>
+                        {candidate.status === "online" ? null : (
+                          <ChannelStatusDot status={candidate.status} />
+                        )}
+                      </span>
                     </SelectItem>
                   ))}
                 </SelectPopup>
               </Select>
-            ) : (
-              <span className="min-w-0 truncate text-xs text-muted-foreground">{channel.name}</span>
+            ) : null}
+            {banner === null ? null : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Badge role="status" variant={banner.tone === "error" ? "error" : "warning"} />
+                  }
+                >
+                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
+                  {CHANNEL_STATUS_LABELS[channel.status]}
+                </TooltipTrigger>
+                <TooltipPopup className="max-w-xs">
+                  {banner.text} · {syncedLabel}
+                </TooltipPopup>
+              </Tooltip>
             )}
             <Menu>
               <MenuTrigger
@@ -461,17 +514,6 @@ function EnvironmentInboxView({
               </MenuPopup>
             </Menu>
           </PaneHeader>
-          {banner === null ? null : (
-            <p
-              role="status"
-              className={cn(
-                "shrink-0 border-b px-3 py-1.5 text-xs",
-                banner.tone === "error" ? "text-destructive-foreground" : "text-warning",
-              )}
-            >
-              {banner.text}
-            </p>
-          )}
           {listing.data?.truncatedAtPages ? (
             <p className="shrink-0 px-3 pb-1.5 text-xs text-muted-foreground">
               Showing the first {listing.data.truncatedAtPages} pages.
@@ -491,24 +533,22 @@ function EnvironmentInboxView({
           <ConversationPane
             environmentId={environmentId}
             conversation={conversation}
-            delegations={delegations.filter(
-              (candidate) => candidate.conversationId === conversation.id,
-            )}
-            selectedDelegationId={delegationId}
-            onCloseDelegation={() => setDelegationId(null)}
+            delegations={conversationDelegations}
+            selectedDelegationId={delegation?.id ?? null}
+            onCloseDelegation={closeDelegation}
             focus={focus}
             newSince={opened.id === conversation.id ? opened.newSince : null}
             readOnly={readOnly}
             capabilities={channel.capabilities}
-            refreshOn={refreshChannel}
+            refreshOn={(event) => invalidatesInbox(event, channel.id, conversation.id)}
             // With a delegation open, the chat shares the width only on a wide screen.
             className={delegationOpen ? "hidden @5xl/inbox:flex" : "flex"}
             handlers={{
               onBack: () => {
                 setConversationId(null);
-                setDelegationId(null);
+                setHeldId(null);
+                closeDelegation();
               },
-              onDiscardDrafts: (target) => void onDiscardDrafts(target),
               onSelectDelegation: selectDelegation,
               onDelegate: (message, later) =>
                 setDelegating({
@@ -530,140 +570,17 @@ function EnvironmentInboxView({
             <InboxEmpty icon={<MessageSquareIcon />} title="No conversation selected" />
           </section>
         )}
-
-        {delegation ? (
-          <section
-            aria-label="Delegation"
-            className={cn(
-              "relative flex min-h-0 min-w-0 flex-1 flex-col",
-              conversation &&
-                "@5xl/inbox:w-(--resizable-width) @5xl/inbox:flex-none @5xl/inbox:border-l",
-            )}
-            style={{ [RESIZABLE_WIDTH_PROPERTY]: `${delegationWidth.width}px` } as CSSProperties}
-          >
-            {conversation ? (
-              <RightPanelResizeHandle
-                handlers={delegationWidth.handlers}
-                label="Resize the delegation"
-                className="hidden @5xl/inbox:block"
-              />
-            ) : null}
-            <PaneHeader edge="detail">
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label={conversation ? "Back to the conversation" : "Back to the list"}
-                className="@5xl/inbox:hidden"
-                onClick={() => setDelegationId(null)}
-              >
-                <ArrowLeftIcon />
-              </Button>
-              <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium">
-                {delegation.conversationName ? (
-                  <span className="text-muted-foreground @5xl/inbox:hidden">
-                    {delegation.conversationName} ·{" "}
-                  </span>
-                ) : null}
-                {delegation.thread?.title ?? delegation.preview ?? "Delegation"}
-              </span>
-              {delegation.thread && delegation.thread.status !== "deleted" ? (
-                <ThreadStatus environmentId={environmentId} thread={delegation.thread} />
-              ) : null}
-              {conversation ? (
-                <IconAction label="Show the message" onClick={() => showMessage(delegation)}>
-                  <LocateFixedIcon />
-                </IconAction>
-              ) : null}
-              {detail.data && detail.data.delegation.id === delegation.id ? (
-                <DelegationActions
-                  detail={detail.data}
-                  settled={delegation.settledAt !== null}
-                  readOnly={readOnly}
-                  onOpenThread={(threadId) =>
-                    void navigate({
-                      to: "/$environmentId/$threadId",
-                      params: { environmentId, threadId: ThreadId.make(threadId) },
-                    })
-                  }
-                  onDelegateAgain={(target) => setDelegating(target)}
-                  onSettle={(settled) => void onSettle(delegation, settled)}
-                />
-              ) : null}
-              <span className="hidden @5xl/inbox:inline-flex">
-                <IconAction label="Close delegation" onClick={() => setDelegationId(null)}>
-                  <XIcon />
-                </IconAction>
-              </span>
-            </PaneHeader>
-            {detail.data && detail.data.delegation.id === delegation.id ? (
-              <DelegationPane
-                environmentId={environmentId}
-                detail={detail.data}
-                draftReply={
-                  draftReply === null
-                    ? null
-                    : {
-                        text: draftReply.text,
-                        target: draftReply.replyTo
-                          ? `${draftReply.replyTo.inThread === true ? "In thread to" : "Replying to"} ${draftReply.replyTo.quote}`
-                          : null,
-                      }
-                }
-                sendingOff={readOnly}
-                onDiscardDraft={() =>
-                  void discardDraft(environmentId, delegation, detail.data!.draft!.trim()).then(
-                    async (ok) => {
-                      if (ok) await Promise.all([detail.refresh(), listing.refresh()]);
-                    },
-                  )
-                }
-                onSendDraft={async (text, settle) => {
-                  const replyTo = draftReply?.replyTo ?? null;
-                  const conversation = {
-                    channelId: delegation.channelId,
-                    id: delegation.conversationId,
-                  };
-                  const people =
-                    channel.capabilities.includes("mentions") && text.includes("@")
-                      ? [
-                          ...((await readMentionable(environmentId, conversation)) ?? []),
-                          ...(replyTo?.mention ? [replyTo.mention] : []),
-                        ]
-                      : [];
-                  const failure = await sendReply(environmentId, {
-                    conversation,
-                    text,
-                    replyTo,
-                    // An edited draft still answers for its delegation; the copy records the edit.
-                    delegationId: delegation.id,
-                    markdown: channel.capabilities.includes("markdown"),
-                    people,
-                    attachments: [],
-                  });
-                  if (failure === null) {
-                    if (settle) await settleDelegation(environmentId, delegation, true);
-                    await Promise.all([detail.refresh(), listing.refresh()]);
-                  }
-                  return failure;
-                }}
-              />
-            ) : detail.error ? (
-              <ReadError message={detail.error.message} onRetry={() => void detail.refresh()} />
-            ) : (
-              <p className="p-4 text-sm text-muted-foreground">Loading…</p>
-            )}
-          </section>
-        ) : null}
+        {drawer}
       </div>
 
       {delegating ? (
         <DelegateDialog
           environmentId={environmentId}
           target={delegating}
+          bots={handlers.data?.bots ?? []}
           onClose={() => setDelegating(null)}
-          onDelegated={(id) => {
+          onDelegated={() => {
             setDelegating(null);
-            setDelegationId(id);
             void listing.refresh();
           }}
         />
@@ -681,20 +598,13 @@ const WIDE_INBOX_PX = 1024;
  */
 function listItemsFor(
   conversations: ReadonlyArray<InboxConversation>,
-  followUpsOf: (conversationId: string) => ReadonlyArray<InboxDelegation>,
   heldId: string | null,
-  blockedThreadIds: ReadonlySet<string>,
 ): ReadonlyArray<ConversationListItem> {
   const top: ConversationListItem[] = [];
   const rest: ConversationListItem[] = [];
   for (const conversation of conversations) {
-    const followUps = followUpsOf(conversation.id);
-    const item = {
-      type: "conversation" as const,
-      conversation,
-      followUp: topFollowUp(followUps, blockedThreadIds),
-    };
-    if (conversation.id === heldId || needsYou(conversation, followUps, blockedThreadIds)) {
+    const item = { type: "conversation" as const, conversation };
+    if (conversation.id === heldId || needsYou(conversation)) {
       top.push(item);
     } else rest.push(item);
   }
@@ -707,106 +617,58 @@ function listItemsFor(
   ];
 }
 
-/** The delegation's draft as it would go out, and the message it answers. */
-function draftReplyOf(
-  detail: DelegationDetail | null | undefined,
-  delegation: InboxDelegation | null,
-  capabilities: ReadonlyArray<string>,
-): { readonly text: string; readonly replyTo: ReplyTarget | null } | null {
-  const draft = detail?.draft?.trim() ?? "";
-  if (detail == null || delegation === null || detail.delegation.id !== delegation.id) return null;
-  if (draft.length === 0) return null;
-  const replyTo = draftReplyTarget(detail, delegation, capabilities);
-  return { text: namedInReply(capabilities.includes("mentions"), replyTo, draft), replyTo };
-}
-
-/** A message's draft answers that message; a range's or a DM's is a new message. */
-function draftReplyTarget(
-  detail: DelegationDetail,
-  delegation: InboxDelegation,
-  capabilities: ReadonlyArray<string>,
-): ReplyTarget | null {
-  const kind = detail.conversation.kind;
-  const answers =
-    kind !== "dm" && delegation.scope !== "range"
-      ? detail.messages.find((message) => message.id === delegation.anchorMessageId)
-      : undefined;
-  if (answers === undefined) return null;
-  const modes = replyModes(kind, answers, capabilities.includes("quotes"));
-  return replyTargetOf(
-    kind,
-    answers,
-    modes,
-    modes === null ? null : draftReplyMode(modes, answers, detail.messages),
-  );
-}
-
-function DelegationActions({
-  detail,
-  settled,
-  readOnly,
-  onOpenThread,
-  onDelegateAgain,
+export function DelegationHeader({
+  environmentId,
+  delegation,
   onSettle,
+  onClose,
 }: {
-  readonly detail: DelegationDetail;
-  readonly settled: boolean;
-  readonly readOnly: boolean;
-  readonly onOpenThread: (threadId: string) => void;
-  readonly onDelegateAgain: (target: DelegateTarget) => void;
+  readonly environmentId: EnvironmentId;
+  readonly delegation: InboxDelegation;
   readonly onSettle: (settled: boolean) => void;
+  readonly onClose: () => void;
 }) {
-  const anchor = detail.messages.find(
-    (message) => message.id === detail.delegation.anchorMessageId,
-  );
-  const thread = detail.delegation.thread;
+  const { handler, thread, settledAt } = delegation;
   return (
-    <>
-      {settled ? (
-        <IconAction label="Un-settle" onClick={() => onSettle(false)}>
-          <Undo2Icon />
-        </IconAction>
-      ) : (
-        <IconAction label="Settle" onClick={() => onSettle(true)}>
-          <CircleCheckIcon />
-        </IconAction>
-      )}
-      <Menu>
-        <MenuTrigger
-          render={<Button size="icon-xs" variant="ghost-muted" aria-label="Delegation actions" />}
+    <PaneHeader edge="detail">
+      <h3 className="flex min-w-0 flex-1 items-center gap-2 px-1 text-sm font-medium">
+        {handler ? (
+          <BotAvatar name={handler.name} />
+        ) : (
+          <BotIcon aria-hidden className="size-4 shrink-0" />
+        )}
+        <span className="truncate">{handler?.name ?? "Agent"}</span>
+      </h3>
+      {handler ? (
+        <IconAction
+          label="Open in Bot"
+          render={<Link to="/bots" search={{ environmentId, botId: handler.id }} />}
         >
-          <EllipsisIcon />
-        </MenuTrigger>
-        <MenuPopup align="end">
-          {thread && thread.status !== "deleted" ? (
-            <MenuItem onClick={() => onOpenThread(thread.threadId)}>
-              <ExternalLinkIcon />
-              Open thread
-            </MenuItem>
-          ) : null}
-          <MenuItem onClick={() => void copyDelegationContext(detail)}>
-            <CopyIcon />
-            Copy the messages
-          </MenuItem>
-          <MenuItem
-            disabled={readOnly || anchor === undefined}
-            onClick={() =>
-              anchor &&
-              onDelegateAgain({
-                channelId: detail.delegation.channelId,
-                conversation: detail.conversation,
-                message: anchor,
-                later: detail.messages.filter((message) => message.id !== anchor.id),
-                scope: detail.delegation.scope,
-              })
-            }
-          >
-            <BotIcon />
-            Delegate again…
-          </MenuItem>
-        </MenuPopup>
-      </Menu>
-    </>
+          <ExternalLinkIcon />
+        </IconAction>
+      ) : thread && thread.status !== "deleted" ? (
+        <IconAction
+          label="Open thread"
+          render={
+            <Link
+              to="/$environmentId/$threadId"
+              params={{ environmentId, threadId: ThreadId.make(thread.threadId) }}
+            />
+          }
+        >
+          <ExternalLinkIcon />
+        </IconAction>
+      ) : null}
+      <IconAction
+        label={settledAt === null ? "Settle" : "Reopen"}
+        onClick={() => onSettle(settledAt === null)}
+      >
+        <CircleCheckIcon />
+      </IconAction>
+      <IconAction label="Close delegation" onClick={onClose}>
+        <XIcon />
+      </IconAction>
+    </PaneHeader>
   );
 }
 

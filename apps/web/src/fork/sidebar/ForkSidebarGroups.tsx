@@ -1,16 +1,45 @@
+import {
+  DndContext,
+  MouseSensor,
+  TouchSensor,
+  pointerWithin,
+  useSensor,
+  useSensors,
+  type AutoScrollOptions,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
+import {
+  SortableContext,
+  arrayMove,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { useAtomValue } from "@effect/atom-react";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import {
   botAttention,
   botRowStatus,
   botWorkThreadKeys,
+  mergeBotListings,
   type BotRowStatus,
   type BotSummary,
+  type ReorderBotsInput,
 } from "@t3tools/fork-client/bots";
-import { plainPreview } from "@t3tools/fork-client/text";
+import { botMessagePreview } from "@t3tools/fork-client/text";
+import { replaceThreadLinks, threadLinkCandidates } from "@t3tools/shared/threadLinks";
 import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
+import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import {
+  ArrowUpRightIcon,
   BotMessageSquareIcon,
   ChevronDownIcon,
   MessagesSquareIcon,
@@ -19,22 +48,37 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
+import { ThreadContextChip } from "../../components/ThreadContextChip";
+import { ThreadHoverCard } from "../../components/ThreadHoverCard";
+import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
+import { BotAvatar } from "../bot/BotAvatar";
+import { getTriggerDisplayModelName } from "../../components/chat/providerIconUtils";
+import {
+  PreviewCard,
+  PreviewCardPopup,
+  PreviewCardTrigger,
+} from "../../components/ui/preview-card";
+import { deriveProviderInstanceEntries, shouldShowInstanceBadge } from "../../providerInstances";
+import { useEnvironmentMachines, useEnvironmentProviders } from "../../state/environments";
 import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { useSidebar } from "../../components/ui/sidebar";
+import { toastManager } from "../../components/ui/toast";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
-import { resolveSidebarRowStatus, type SidebarThreadStatus } from "../../components/Sidebar.logic";
+import { resolveForkThreadStatus, type ForkThreadStatus } from "../threadStatus";
 import { cn } from "../../lib/utils";
 import { useQuietThreadShells } from "../../state/entities";
+import { environmentThreadShells } from "../../state/threads";
+import { useEnvironmentsWithScope } from "../../state/session";
 import { CreateBotDialog, rememberBot } from "../bot/BotsPage";
-import { FollowUpStatus } from "../inbox/InboxList";
-import { NEEDS_YOU_STATUSES, SIDEBAR_STATUS, StatusLabel } from "../inbox/DelegationPane";
-import { agoLabel, lastMessageLine, minuteToMs } from "../inbox/inboxView";
+import { forkRequest } from "../forkApiAccess";
+import { SIDEBAR_STATUS, StatusLabel } from "../inbox/DelegationPane";
+import { NEEDS_YOU_STATUSES, agoLabel, lastMessageLine, minuteToMs } from "../inbox/inboxView";
 import { useInboxOverviews } from "../inbox/useInboxOverviews";
 import { UnreadCount } from "../presentation";
-import { useEnvironmentReads } from "../useEnvironmentReads";
-import type { ForkEvent } from "../useForkResource";
+import { refreshBotListing, useBotListings } from "../bot/botListings";
 import { attentionItems, SIDEBAR_INBOX_ROWS, type AttentionItem } from "./sidebarAttention";
 
 export interface EnvironmentBots {
@@ -42,12 +86,6 @@ export interface EnvironmentBots {
   readonly label: string;
   readonly bots: ReadonlyArray<BotSummary>;
 }
-
-const toBots = (
-  body: { readonly bots: ReadonlyArray<BotSummary> },
-  environment: { readonly environmentId: EnvironmentId; readonly label: string },
-): EnvironmentBots => ({ ...environment, bots: body.bots });
-const isBotEvent = (event: ForkEvent) => event.type === "bots";
 
 /**
  * Each connected environment's bots (one without bots, another build, is left out), and the
@@ -57,7 +95,7 @@ export function useBotSidebar(threads: ReadonlyArray<EnvironmentThreadShell>): {
   readonly botListings: ReadonlyArray<EnvironmentBots>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
 } {
-  const botListings = useEnvironmentReads("/bots", toBots, isBotEvent);
+  const botListings = useBotListings();
   const hidden = botWorkThreadKeys(botListings).join("\n");
   return { botListings, threads: withoutThreads(threads, hidden) };
 }
@@ -90,14 +128,63 @@ const DOT_ORDER: ReadonlyArray<GroupDot> = ["attention", "failed", "unread", "wo
 
 const BOTS_COLLAPSED_KEY = "t3code:fork-sidebar-bots-collapsed";
 const INBOX_COLLAPSED_KEY = "t3code:fork-sidebar-inbox-collapsed";
+const GROUP_PANEL_CLASS = "flex flex-col rounded-lg bg-sidebar-control-surface p-0.5";
+const BOT_DRAG_DISTANCE = 6;
+const BOT_AUTO_SCROLL: AutoScrollOptions = { threshold: { x: 0, y: 0.05 }, acceleration: 3 };
+const BOT_DRAG_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
 
-/** Bots and the inbox's waiting conversations, pinned above the projects. */
-export function ForkSidebarGroups({ bots }: { readonly bots: ReadonlyArray<EnvironmentBots> }) {
+/**
+ * Bots and the inbox's waiting conversations, pinned above the projects. Both belong to an
+ * environment, so a project scope narrows them to its projects' environments.
+ */
+export function ForkSidebarGroups({
+  bots,
+  projectScope,
+}: {
+  readonly bots: ReadonlyArray<EnvironmentBots>;
+  readonly projectScope: ReadonlyArray<{
+    readonly memberProjectRefs: ReadonlyArray<{ readonly environmentId: EnvironmentId }>;
+  }>;
+}) {
+  const inScope = scopeFilter(projectScope);
+  const shownBots = bots.filter((listing) => inScope(listing.environmentId));
   return (
     <ul role="presentation" className="mb-2 flex flex-col">
-      {bots.length > 0 ? <BotsGroup listings={bots} /> : null}
-      <InboxGroup />
+      {shownBots.length > 0 ? (
+        <BotsGroup
+          listings={shownBots}
+          // Positions are one order across every environment; reordering a subset would
+          // renumber it over the hidden bots' slots.
+          scoped={bots.some(
+            (listing) => listing.bots.length > 0 && !inScope(listing.environmentId),
+          )}
+        />
+      ) : null}
+      <InboxGroup inScope={inScope} />
     </ul>
+  );
+}
+
+function scopeFilter(
+  projectScope: ReadonlyArray<{
+    readonly memberProjectRefs: ReadonlyArray<{ readonly environmentId: EnvironmentId }>;
+  }>,
+): (environmentId: EnvironmentId) => boolean {
+  if (projectScope.length === 0) return () => true;
+  const environments = new Set(
+    projectScope.flatMap((project) => project.memberProjectRefs.map((ref) => ref.environmentId)),
+  );
+  return (environmentId) => environments.has(environmentId);
+}
+
+/** The group's rows on a raised panel, so the threads below do not read as part of it. */
+function GroupPanel({ children }: { readonly children: ReactNode }) {
+  return (
+    <li className="mt-0.5 list-none">
+      <ul role="presentation" className={GROUP_PANEL_CLASS}>
+        {children}
+      </ul>
+    </li>
   );
 }
 
@@ -114,7 +201,6 @@ function GroupHeader({
   collapsed,
   dot,
   count,
-  onOpen,
   onToggle,
   action,
 }: {
@@ -124,7 +210,6 @@ function GroupHeader({
   /** While collapsed, the most pressing hidden status and how many rows are hidden. */
   readonly dot: GroupDot | null;
   readonly count: number;
-  readonly onOpen: () => void;
   readonly onToggle: () => void;
   readonly action?: ReactNode;
 }) {
@@ -132,8 +217,9 @@ function GroupHeader({
     <li className="group/fork-group relative mt-2 flex list-none items-center first:mt-0">
       <button
         type="button"
-        onClick={onOpen}
-        className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-(--control-radius) ps-(--sidebar-row-content-inset) pe-8 text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        onClick={onToggle}
+        aria-expanded={!collapsed}
+        className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <span className="flex size-4 shrink-0 items-center justify-center text-sidebar-foreground/90 [&_svg]:size-4">
           {icon}
@@ -157,23 +243,17 @@ function GroupHeader({
             {count}
           </span>
         ) : null}
-      </button>
-      <span className="absolute inset-y-0 right-7 flex items-center opacity-0 focus-within:opacity-100 group-hover/fork-group:opacity-100 pointer-coarse:opacity-100">
-        {action}
-      </span>
-      <Button
-        size="icon-xs"
-        variant="ghost-muted"
-        aria-expanded={!collapsed}
-        aria-label={collapsed ? `Show ${label}` : `Hide ${label}`}
-        onClick={onToggle}
-        className="absolute right-1"
-      >
         <ChevronDownIcon
           aria-hidden
-          className={cn("size-3 transition-transform", collapsed && "-rotate-90")}
+          className={cn(
+            "size-3 shrink-0 text-sidebar-muted-foreground transition-transform",
+            collapsed && "-rotate-90",
+          )}
         />
-      </Button>
+      </button>
+      <span className="absolute inset-y-0 right-6 flex items-center opacity-0 group-focus-within/fork-group:opacity-100 group-hover/fork-group:opacity-100 pointer-coarse:opacity-100">
+        {action}
+      </span>
     </li>
   );
 }
@@ -185,43 +265,316 @@ function GroupRow({
   preview,
   active = false,
   onClick,
+  botStatus,
+  empty = false,
+  error = false,
+  provider,
+  avatar,
+  hoverCard,
+  sortable,
 }: {
+  readonly botStatus?: BotRowStatus<string>;
+  readonly empty?: boolean;
+  readonly error?: boolean;
+  readonly provider?: ReactNode;
+  readonly avatar?: ReactNode;
+  readonly hoverCard?: ReactNode;
   readonly title: string;
   readonly status: ReactNode;
   readonly preview: ReactNode;
   readonly active?: boolean;
   readonly onClick: () => void;
+  readonly sortable?: ReturnType<typeof useSortable> | undefined;
 }) {
-  return (
-    <li className="list-none">
-      <button
-        type="button"
-        aria-current={active ? "page" : undefined}
-        onClick={onClick}
-        className={cn(
-          "group/sidebar-row flex w-full cursor-pointer flex-col justify-center rounded-md px-2.5 py-1.5 ps-9 text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          active
-            ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
-            : "text-sidebar-foreground hover:bg-sidebar-row-hover",
-        )}
-      >
-        <span className="flex h-6 min-w-0 items-center gap-2.5">
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-            {title}
-          </span>
-          <span className="flex shrink-0 items-center tabular-nums text-xs text-secondary-label">
-            {status}
-          </span>
+  const row = (
+    <button
+      ref={sortable?.setActivatorNodeRef}
+      {...sortable?.attributes}
+      {...sortable?.listeners}
+      type="button"
+      aria-current={active ? "page" : undefined}
+      onClick={onClick}
+      className={cn(
+        "group/sidebar-row relative flex w-full cursor-pointer flex-col justify-center rounded-md px-2.5 py-1.5 ps-9 text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        botStatus?.kind === "paused" && "opacity-60",
+        active
+          ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+          : "text-sidebar-foreground hover:bg-sidebar-row-hover",
+      )}
+    >
+      {avatar ? <span className="absolute top-1.5 left-1 flex">{avatar}</span> : null}
+      <span className="flex h-6 min-w-0 items-center gap-2.5">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-sm font-medium",
+            botStatus?.kind === "working" ? "text-muted-foreground" : "text-foreground",
+          )}
+        >
+          {title}
         </span>
-        {preview === "" || preview === null ? null : (
-          <span className="mt-0.5 min-w-0 truncate text-xs text-secondary-label">{preview}</span>
-        )}
-      </button>
+        <span className="flex shrink-0 items-center tabular-nums text-xs text-secondary-label">
+          {status}
+        </span>
+      </span>
+      {!botStatus && (preview === "" || preview === null) ? null : (
+        <span className="mt-0.5 flex w-full min-w-0 items-center gap-2 text-xs">
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate",
+              empty
+                ? "text-secondary-label italic"
+                : error
+                  ? "text-error-foreground"
+                  : botStatus?.kind === "question" || botStatus?.kind === "unread"
+                    ? "text-foreground/85"
+                    : "text-secondary-label",
+            )}
+          >
+            {preview}
+          </span>
+          {provider}
+        </span>
+      )}
+    </button>
+  );
+  return (
+    <li
+      ref={sortable?.setNodeRef}
+      className={cn(
+        "list-none",
+        sortable?.isDragging && "relative z-10 bg-sidebar-control-surface",
+      )}
+      style={
+        sortable
+          ? {
+              transform: CSS.Translate.toString(sortable.transform),
+              transition: sortable.transition,
+            }
+          : undefined
+      }
+    >
+      {hoverCard ? (
+        <PreviewCard>
+          <PreviewCardTrigger render={row} />
+          <PreviewCardPopup side="right" align="start" sideOffset={4}>
+            <div className="px-2 py-1">{hoverCard}</div>
+          </PreviewCardPopup>
+        </PreviewCard>
+      ) : (
+        row
+      )}
     </li>
   );
 }
 
-function BotsGroup({ listings }: { readonly listings: ReadonlyArray<EnvironmentBots> }) {
+const BOT_PREVIEW_THREAD_LIMIT = 5;
+
+function botPreviewThreadPriority(status: ForkThreadStatus | null) {
+  if (status !== null && NEEDS_YOU_STATUSES.has(status)) return 0;
+  return status === "working" || status === "preparing" ? 1 : 2;
+}
+
+type PreviewThreadLinks = NonNullable<BotSummary["lastMessage"]>["threadLinks"];
+
+const botPreviewThreadsAtom = Atom.family((key: string) => {
+  const split = key.indexOf("\n");
+  const environmentId = key.slice(0, split) as EnvironmentId;
+  const { text, threadLinks } = JSON.parse(key.slice(split + 1)) as {
+    text: string;
+    threadLinks?: PreviewThreadLinks;
+  };
+  const links: Array<{ candidates: ReadonlyArray<ScopedThreadRef>; label: string | undefined }> =
+    [];
+  if (threadLinks) {
+    for (const link of threadLinks) {
+      links.push({ candidates: threadLinkCandidates(link, environmentId), label: link.label });
+    }
+  } else {
+    replaceThreadLinks(text, (link, label) => {
+      links.push({ candidates: threadLinkCandidates(link, environmentId), label: label?.trim() });
+      return undefined;
+    });
+  }
+
+  return Atom.make((get) => {
+    const rows = new Map<
+      string,
+      {
+        ref: ScopedThreadRef;
+        title: string | undefined;
+        projectId: EnvironmentThreadShell["projectId"] | null;
+        status: ForkThreadStatus | null;
+      }
+    >();
+    for (const { candidates, label } of links) {
+      let ref = candidates[0]!;
+      let shell: EnvironmentThreadShell | null = null;
+      for (const candidate of candidates) {
+        shell = get(environmentThreadShells.quietThreadShellAtom(candidate));
+        if (shell === null) continue;
+        ref = candidate;
+        break;
+      }
+      const key = threadKey(ref);
+      const previous = rows.get(key);
+      if (!previous?.title) {
+        rows.set(key, {
+          ref,
+          title: shell?.title.trim() || label,
+          projectId: shell?.projectId ?? null,
+          status: shell === null ? null : resolveForkThreadStatus(shell),
+        });
+      }
+    }
+    return [...rows.values()].sort(
+      (a, b) => botPreviewThreadPriority(a.status) - botPreviewThreadPriority(b.status),
+    );
+  });
+});
+
+function BotPreviewThreads({
+  message,
+  environmentId,
+}: {
+  message: NonNullable<BotSummary["lastMessage"]>;
+  environmentId: EnvironmentId;
+}) {
+  const { text, threadLinks } = message;
+  const key = `${environmentId}\n${JSON.stringify(threadLinks ? { text: "", threadLinks } : { text })}`;
+  const rows = useAtomValue(botPreviewThreadsAtom(key));
+  if (rows.length === 0) return null;
+
+  return (
+    <ul className="mb-2 grid gap-1">
+      {rows.slice(0, BOT_PREVIEW_THREAD_LIMIT).map(({ ref, title, projectId, status }) => (
+        <li key={threadKey(ref)} className="flex min-w-0 items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <ThreadContextChip
+              record={{ ...ref, title: title || "Thread" }}
+              projectId={projectId}
+            />
+          </div>
+          {status !== null && status !== "ready" ? (
+            <StatusLabel {...SIDEBAR_STATUS[status]} />
+          ) : null}
+        </li>
+      ))}
+      {rows.length > BOT_PREVIEW_THREAD_LIMIT ? (
+        <li>+{rows.length - BOT_PREVIEW_THREAD_LIMIT}</li>
+      ) : null}
+    </ul>
+  );
+}
+
+function BotRow({
+  id,
+  canReorder,
+  listing,
+  bot,
+  status,
+  now,
+  active,
+  onClick,
+}: {
+  readonly id: string;
+  readonly canReorder: boolean;
+  readonly listing: EnvironmentBots;
+  readonly bot: BotSummary;
+  readonly status: BotRowStatus<Exclude<ForkThreadStatus, "ready">>;
+  readonly now: number;
+  readonly active: boolean;
+  readonly onClick: () => void;
+}) {
+  const sortable = useSortable({ id, disabled: !canReorder });
+  const providers = useEnvironmentProviders();
+  const machines = useEnvironmentMachines();
+  const entries = deriveProviderInstanceEntries(providers.get(listing.environmentId) ?? []);
+  const entry = entries.find((candidate) => candidate.instanceId === bot.modelSelection.instanceId);
+  const badge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
+  const model = entry?.models.find((candidate) => candidate.slug === bot.modelSelection.model);
+  const modelLabel = model
+    ? getTriggerDisplayModelName(model, entry?.driverKind)
+    : bot.modelSelection.model;
+  const message = bot.lastMessage;
+  const preview = botMessagePreview(message);
+  return (
+    <GroupRow
+      title={bot.name}
+      avatar={<BotAvatar name={bot.name} />}
+      status={<BotStatus status={status} now={now} />}
+      botStatus={status}
+      empty={message === null}
+      error={message?.role === "error"}
+      preview={preview}
+      active={active}
+      onClick={onClick}
+      sortable={canReorder ? sortable : undefined}
+      provider={
+        entry ? (
+          <ProviderInstanceIcon
+            {...entry}
+            showBadge={badge}
+            size="compact"
+            iconClassName="opacity-60"
+          />
+        ) : null
+      }
+      hoverCard={
+        <ThreadHoverCard
+          title={bot.name}
+          footer={
+            message ? (
+              <div className="border-t border-border/60 pt-2 text-xs text-muted-foreground">
+                <BotPreviewThreads message={message} environmentId={listing.environmentId} />
+                <p className="line-clamp-3 whitespace-pre-wrap wrap-break-word">{preview}</p>
+                <div className="mt-1">{agoLabel(message.createdAt, now)}</div>
+              </div>
+            ) : null
+          }
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <EnvironmentMachineIcon
+              kind={machines.get(listing.environmentId) ?? "server"}
+              className="size-3 h-lh shrink-0 stroke-muted-foreground"
+            />
+            <span className="min-w-0 wrap-break-word">{listing.label}</span>
+          </div>
+          <div className="flex min-w-0 items-center gap-2">
+            {entry ? (
+              <ProviderInstanceIcon
+                {...entry}
+                showBadge={badge && entry.accentColor !== undefined}
+                badgeContent="none"
+                badgeClassName="h-2 min-w-2 px-0"
+                iconClassName="size-3 shrink-0 opacity-60"
+              />
+            ) : null}
+            <span className="min-w-0 wrap-break-word">
+              {badge && entry ? `${modelLabel} · ${entry.displayName}` : modelLabel}
+            </span>
+          </div>
+          {status.kind !== "none" && status.kind !== "age" ? (
+            <div className="flex items-center">
+              {status.kind === "unread" ? (
+                <UnreadCount count={status.count} showLabel />
+              ) : (
+                <BotStatus status={status} now={now} />
+              )}
+            </div>
+          ) : null}
+        </ThreadHoverCard>
+      }
+    />
+  );
+}
+
+function BotsGroup({
+  listings,
+  scoped,
+}: {
+  readonly listings: ReadonlyArray<EnvironmentBots>;
+  readonly scoped: boolean;
+}) {
   const navigate = useNavigate();
   const closeMobile = useCloseMobileSidebar();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -229,22 +582,69 @@ function BotsGroup({ listings }: { readonly listings: ReadonlyArray<EnvironmentB
   const now = minuteToMs(useNowMinute());
   const [collapsed, setCollapsed] = useLocalStorage(BOTS_COLLAPSED_KEY, false, Schema.Boolean);
   const [creatingIn, setCreatingIn] = useState<EnvironmentId | null>(null);
+  const [pendingOrder, setPendingOrder] = useState<ReadonlyMap<string, number> | null>(null);
+  const allowedEnvironments = useEnvironmentsWithScope(listings, AuthOrchestrationOperateScope);
   const threadStatus = useThreadStatuses();
-  const named = listings.length > 1;
-  const rows = listings.flatMap((listing) =>
-    listing.bots.map((bot) => ({
-      listing,
-      bot,
-      status: botRowStatus(
-        bot,
-        blockedStatus(
-          bot.workThreadId === null
-            ? null
-            : (threadStatus.get(`${listing.environmentId}:${bot.workThreadId}`) ?? null),
-        ),
-      ),
-    })),
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: BOT_DRAG_DISTANCE } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: BOT_DRAG_DISTANCE } }),
   );
+  const rows = mergeBotListings(listings).map(({ listing, bot }) => ({
+    id: `${listing.environmentId}:${bot.id}`,
+    listing,
+    bot,
+    status: botRowStatus(
+      bot,
+      blockedStatus(
+        bot.workThreadId === null
+          ? null
+          : (threadStatus.get(`${listing.environmentId}:${bot.workThreadId}`) ?? null),
+      ),
+    ),
+  }));
+  if (pendingOrder) {
+    rows.sort(
+      (left, right) =>
+        (pendingOrder.get(left.id) ?? Number.MAX_SAFE_INTEGER) -
+        (pendingOrder.get(right.id) ?? Number.MAX_SAFE_INTEGER),
+    );
+  }
+  const canReorder =
+    rows.length > 1 &&
+    pendingOrder === null &&
+    !scoped &&
+    listings.every(
+      ({ environmentId, bots }) => bots.length === 0 || allowedEnvironments.has(environmentId),
+    );
+
+  const reorder = async ({ active, over }: DragEndEvent) => {
+    if (!canReorder || over === null || active.id === over.id) return;
+    const from = rows.findIndex(({ id }) => id === active.id);
+    const to = rows.findIndex(({ id }) => id === over.id);
+    if (from === -1 || to === -1) return;
+
+    const order = arrayMove(rows, from, to);
+    const positions = new Map<EnvironmentId, ReorderBotsInput["positions"][number][]>();
+    order.forEach(({ listing, bot }, index) => {
+      const environmentPositions = positions.get(listing.environmentId) ?? [];
+      environmentPositions.push({ botId: bot.id, index });
+      positions.set(listing.environmentId, environmentPositions);
+    });
+    setPendingOrder(new Map(order.map(({ id }, index) => [id, index])));
+    const results = await Promise.allSettled(
+      Array.from(positions, ([environmentId, positions]) =>
+        forkRequest(environmentId, "/bots/reorder", {
+          method: "POST",
+          body: { positions } satisfies ReorderBotsInput,
+        }),
+      ),
+    );
+    if (results.some((result) => result.status === "rejected")) {
+      toastManager.add({ type: "error", title: "Could not reorder bots" });
+    }
+    await Promise.all(Array.from(positions.keys(), refreshBotListing));
+    setPendingOrder(null);
+  };
   const open = (environmentId: EnvironmentId | undefined, botId: string | undefined) => {
     closeMobile();
     if (environmentId && botId) rememberBot(environmentId, botId);
@@ -289,31 +689,46 @@ function BotsGroup({ listings }: { readonly listings: ReadonlyArray<EnvironmentB
         collapsed={collapsed}
         dot={mostPressing(rows.map(({ status }) => botAttention(status)))}
         count={rows.length}
-        onOpen={() => open(undefined, undefined)}
         onToggle={() => setCollapsed((value) => !value)}
         action={newBot}
       />
-      {collapsed
-        ? null
-        : rows.map(({ listing, bot, status }) => {
-            const preview = bot.lastMessage
-              ? plainPreview(bot.lastMessage.text)
-              : "No messages yet";
-            return (
-              <GroupRow
-                key={`${listing.environmentId}:${bot.id}`}
-                title={bot.name}
-                status={<BotStatus status={status} now={now} />}
-                preview={named ? `${listing.label} · ${preview}` : preview}
-                active={
-                  pathname === "/bots" &&
-                  search.environmentId === listing.environmentId &&
-                  search.botId === bot.id
-                }
-                onClick={() => open(listing.environmentId, bot.id)}
-              />
-            );
-          })}
+      {collapsed ? null : (
+        <li className="mt-0.5 list-none">
+          <DndContext
+            sensors={sensors}
+            modifiers={BOT_DRAG_MODIFIERS}
+            autoScroll={BOT_AUTO_SCROLL}
+            collisionDetection={pointerWithin}
+            onDragEnd={(event) => void reorder(event)}
+            accessibility={{ screenReaderInstructions: { draggable: "Drag to reorder this bot." } }}
+          >
+            <SortableContext
+              items={rows.map(({ id }) => id)}
+              strategy={verticalListSortingStrategy}
+            >
+              <ul role="presentation" className={GROUP_PANEL_CLASS}>
+                {rows.map(({ id, listing, bot, status }) => (
+                  <BotRow
+                    key={id}
+                    id={id}
+                    canReorder={canReorder}
+                    listing={listing}
+                    bot={bot}
+                    status={status}
+                    now={now}
+                    active={
+                      pathname === "/bots" &&
+                      search.environmentId === listing.environmentId &&
+                      search.botId === bot.id
+                    }
+                    onClick={() => open(listing.environmentId, bot.id)}
+                  />
+                ))}
+              </ul>
+            </SortableContext>
+          </DndContext>
+        </li>
+      )}
       {creatingIn === null ? null : (
         <CreateBotDialog
           environmentId={creatingIn}
@@ -330,10 +745,10 @@ function BotsGroup({ listings }: { readonly listings: ReadonlyArray<EnvironmentB
 }
 
 /** Each thread's sidebar status, keyed `environmentId:threadId`. */
-function useThreadStatuses(): ReadonlyMap<string, SidebarThreadStatus> {
+function useThreadStatuses(): ReadonlyMap<string, ForkThreadStatus> {
   const shells = useQuietThreadShells();
   return new Map(
-    shells.map((shell) => [`${shell.environmentId}:${shell.id}`, resolveSidebarRowStatus(shell)]),
+    shells.map((shell) => [`${shell.environmentId}:${shell.id}`, resolveForkThreadStatus(shell)]),
   );
 }
 
@@ -341,14 +756,14 @@ const mostPressing = (dots: ReadonlyArray<GroupDot | null>): GroupDot | null =>
   DOT_ORDER.find((dot) => dots.includes(dot)) ?? null;
 
 /** The work thread's status counts only when it waits on the user: the row stands for it. */
-const blockedStatus = (thread: SidebarThreadStatus | null) =>
+const blockedStatus = (thread: ForkThreadStatus | null) =>
   thread !== null && thread !== "ready" && NEEDS_YOU_STATUSES.has(thread) ? thread : null;
 
 function BotStatus({
   status,
   now,
 }: {
-  readonly status: BotRowStatus<Exclude<SidebarThreadStatus, "ready">>;
+  readonly status: BotRowStatus<Exclude<ForkThreadStatus, "ready">>;
   readonly now: number;
 }) {
   switch (status.kind) {
@@ -369,28 +784,14 @@ function BotStatus({
   }
 }
 
-/** Each environment's threads waiting on the user, for follow-ups whose thread is blocked. */
-function useBlockedThreads(): ReadonlyMap<EnvironmentId, ReadonlySet<string>> {
-  const shells = useQuietThreadShells();
-  const blocked = new Map<EnvironmentId, Set<string>>();
-  for (const shell of shells) {
-    if (!NEEDS_YOU_STATUSES.has(resolveSidebarRowStatus(shell))) continue;
-    const set = blocked.get(shell.environmentId) ?? new Set<string>();
-    set.add(shell.id);
-    blocked.set(shell.environmentId, set);
-  }
-  return blocked;
-}
-
-function InboxGroup() {
+function InboxGroup({ inScope }: { readonly inScope: (environmentId: EnvironmentId) => boolean }) {
   const navigate = useNavigate();
   const closeMobile = useCloseMobileSidebar();
-  const inboxes = useInboxOverviews();
-  const blocked = useBlockedThreads();
+  const inboxes = useInboxOverviews().filter((inbox) => inScope(inbox.environmentId));
   const now = minuteToMs(useNowMinute());
   const [collapsed, setCollapsed] = useLocalStorage(INBOX_COLLAPSED_KEY, false, Schema.Boolean);
   if (inboxes.length === 0) return null;
-  const items = attentionItems(inboxes, blocked);
+  const items = attentionItems(inboxes);
   const shown = items.slice(0, SIDEBAR_INBOX_ROWS);
   const more = items.length - shown.length;
   const open = (item: AttentionItem | null) => {
@@ -415,23 +816,26 @@ function InboxGroup() {
         collapsed={collapsed}
         dot={items.length > 0 ? "attention" : null}
         count={items.length}
-        onOpen={() => open(null)}
+        action={
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            aria-label="Open Inbox"
+            onClick={() => open(null)}
+          >
+            <ArrowUpRightIcon aria-hidden />
+          </Button>
+        }
         onToggle={() => setCollapsed((value) => !value)}
       />
       {collapsed ? null : (
-        <>
+        <GroupPanel>
           {shown.map((item) => (
             <GroupRow
               key={`${item.environmentId}:${item.channelId}:${item.conversation.id}`}
               title={item.conversation.name}
               status={
-                item.followUp ? (
-                  <FollowUpStatus
-                    environmentId={item.environmentId}
-                    delegation={item.followUp}
-                    onlyNeedsYou
-                  />
-                ) : item.conversation.unread ? (
+                item.conversation.unread ? (
                   <UnreadCount
                     count={Math.max(item.conversation.unreadCount ?? 1, 1)}
                     muted={item.conversation.muted}
@@ -453,18 +857,18 @@ function InboxGroup() {
               onClick={() => open(item)}
             />
           ))}
-          {more > 0 ? (
+          {more > 0 || items.length === 0 ? (
             <li className="list-none">
               <button
                 type="button"
                 onClick={() => open(null)}
                 className="flex h-7 w-full cursor-pointer items-center rounded-md px-2.5 ps-9 text-left text-xs text-secondary-label outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
-                {more} more
+                {more > 0 ? `${more} more` : "All caught up"}
               </button>
             </li>
           ) : null}
-        </>
+        </GroupPanel>
       )}
     </>
   );
