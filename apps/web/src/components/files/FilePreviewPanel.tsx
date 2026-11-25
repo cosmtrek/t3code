@@ -551,19 +551,19 @@ function WorkspaceDocumentPreview(props: {
   readonly refreshRevision: number;
   readonly actionsTarget: HTMLElement | null | undefined;
 }) {
-  const resource =
-    props.draft && props.document
-      ? {
-          _tag: "draft-workspace-file" as const,
-          cwd: props.workspaceRoot,
-          path: props.absolutePath,
-        }
-      : {
-          _tag: "media-file" as const,
-          threadId: props.threadRef.threadId,
-          path: props.absolutePath,
-          ...(props.document ? {} : { disposition: "attachment" as const }),
-        };
+  const resource = props.draft
+    ? {
+        _tag: "draft-workspace-file" as const,
+        cwd: props.workspaceRoot,
+        path: props.absolutePath,
+        ...(props.document ? {} : { disposition: "attachment" as const }),
+      }
+    : {
+        _tag: "media-file" as const,
+        threadId: props.threadRef.threadId,
+        path: props.absolutePath,
+        ...(props.document ? {} : { disposition: "attachment" as const }),
+      };
   const gt = useGT();
   // Drafts keep reloading on every workspace mutation, as before.
   const revisioned = resource._tag === "media-file";
@@ -1234,7 +1234,7 @@ function RenderedMarkdownSurface({
   | "onPostRender"
   | "onEditorChange"
 > & {
-  threadRef: ScopedThreadRef;
+  threadRef: ScopedThreadRef | undefined;
   readOnly: boolean;
   workspaceMutationId: string | null;
 }) {
@@ -1564,6 +1564,7 @@ function FilePreviewPanelContent({
         ? setRenderTablePreferred
         : setRenderBrowserFilePreferred;
   const canOpenInBrowser =
+    !draft &&
     canOperatePreview &&
     previewPath !== null &&
     attachment === undefined &&
@@ -1989,7 +1990,7 @@ function FilePreviewPanelContent({
                 environmentId={environmentId}
                 cwd={cwd}
                 relativePath={relativePath}
-                threadRef={threadRef}
+                threadRef={draft ? undefined : threadRef}
                 contents={file.data.contents}
                 // A refresh re-mints embedded images too; their cached URLs keep the old bytes.
                 workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
@@ -2253,7 +2254,7 @@ export function WorkspaceLargeTextPreview(props: {
       sizeBytes={props.sizeBytes}
       delimiter={props.delimiter}
       markdownCwd={props.markdownCwd}
-      threadRef={props.threadRef}
+      threadRef={props.draftCwd === null ? props.threadRef : undefined}
       workspaceMutationId={assetRevision}
       copyContents={props.copyContents}
       onRetry={retry}

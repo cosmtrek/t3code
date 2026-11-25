@@ -1,0 +1,1215 @@
+import { RegistryContext } from "@effect/atom-react";
+import { parseScopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  EnvironmentId,
+  ProviderInstanceId,
+  ThreadId,
+  type ChatAttachment,
+} from "@t3tools/contracts";
+import type { ForkEvent } from "@t3tools/fork-client/sse";
+import type { BotChatMessage, BotDetail } from "@t3tools/fork-client/bots";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+import { act, render } from "../../../test/render";
+import { clearComposerDraftsEnvironment, useComposerDraftStore } from "../../composerDraftStore";
+import { SharedTooltipProvider } from "../../components/ui/shared-tooltip";
+import {
+  refreshExpiredAttachmentUploads,
+  startAttachmentUpload,
+  useAttachmentUploadStore,
+} from "../../lib/attachmentUploadQueue";
+import { forkRequest } from "../forkApiAccess";
+import { isMacPlatform } from "../../lib/utils";
+import { makeThreadFixture } from "../../test-fixtures";
+import { useThreadShell } from "../../state/entities";
+import { useEnvironmentShellStatus } from "../../state/shell";
+import { environmentThreadShells } from "../../state/threads";
+import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFormat";
+import { BotChat } from "./BotsPage";
+import { botComposerDraftId } from "./useBotComposerAttachments";
+import { botWorkspaceKey, useBotWorkspaceStore } from "./botWorkspaceStore";
+
+const forkListeners = new Set<(event: ForkEvent) => void>();
+vi.mock("../forkApiAccess", () => ({
+  forkRequest: vi.fn(),
+  subscribeForkEvents: (_environmentId: EnvironmentId, listener: (event: ForkEvent) => void) => {
+    forkListeners.add(listener);
+    return () => forkListeners.delete(listener);
+  },
+}));
+
+vi.mock(import("../../state/entities"), async (original) => {
+  const actual = await original();
+  return { ...actual, useThreadShell: vi.fn(actual.useThreadShell) };
+});
+
+vi.mock(import("../../state/shell"), async (original) => {
+  const actual = await original();
+  return { ...actual, useEnvironmentShellStatus: vi.fn(actual.useEnvironmentShellStatus) };
+});
+
+vi.mock("../EmbeddedThreadChat", () => ({
+  EmbeddedThreadChat: ({ threadRef }: { threadRef: { threadId: string } }) => (
+    <div data-side-chat-pane={threadRef.threadId}>Embedded {threadRef.threadId}</div>
+  ),
+}));
+
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  readEnvironmentScope: () => true,
+  useEnvironmentScope: () => true,
+}));
+
+vi.mock("../../state/server", async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...(await original<typeof import("../../state/server")>()),
+    primaryServerKeybindingsAtom: Atom.make(DEFAULT_RESOLVED_KEYBINDINGS),
+    environmentServerConfigsAtom: Atom.make(
+      new Map([
+        [
+          "bot-attachment-test",
+          { environment: { capabilities: { fileAttachments: { maxUploadBytes: 4096 } } } },
+        ],
+      ]),
+    ),
+  };
+});
+
+vi.mock(import("../../lib/attachmentUploadQueue"), async (original) => ({
+  ...(await original()),
+  refreshExpiredAttachmentUploads: vi.fn(),
+  releaseDraftAttachments: vi.fn(),
+  startAttachmentUpload: vi.fn(),
+}));
+
+vi.mock(import("../../assets/assetUrls"), async (original) => ({
+  ...(await original()),
+  useAssetUrls: (_environment, resources) =>
+    resources.map(
+      () =>
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    ),
+}));
+
+const environmentId = EnvironmentId.make("bot-attachment-test");
+const createdAt = "2026-11-28T10:00:00Z";
+const uploadedFile = {
+  type: "file",
+  id: "pending-file",
+  name: "notes.txt",
+  mimeType: "text/plain",
+  sizeBytes: 5,
+} satisfies ChatAttachment;
+
+function botDetail(botId: string, chat: ReadonlyArray<BotChatMessage>): BotDetail {
+  return {
+    workspacePath: "/workspace",
+    bot: {
+      id: botId,
+      name: botId,
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+      workThreadId: null,
+      paused: false,
+      settings: {
+        turnsPerDay: 10,
+        runtimeMode: "auto",
+        threadModel: null,
+        connectors: {},
+      },
+      lastTurnDay: null,
+      turnsToday: 0,
+    },
+    role: "",
+    workingSince: null,
+    activity: null,
+    chat,
+    items: [],
+    threads: [],
+    routines: [],
+    memory: [],
+    questions: [],
+    notesPath: "/workspace/notes",
+    notes: [],
+    skills: [],
+    connectors: [],
+  };
+}
+
+function setup(botId: string, overrides: Partial<BotDetail> = {}) {
+  const key = botComposerDraftId(environmentId, botId);
+  useComposerDraftStore.getState().clearDraftThread(key);
+  useAttachmentUploadStore.setState({ uploadsByImageId: {} });
+  vi.mocked(startAttachmentUpload).mockReset();
+  vi.mocked(refreshExpiredAttachmentUploads).mockReset().mockResolvedValue();
+  const send = vi.fn<() => Promise<{ messageId: string }>>();
+  const messages: BotChatMessage[] = [];
+  vi.mocked(forkRequest)
+    .mockReset()
+    .mockImplementation(async (_environment, path) => {
+      if (path === "/bots/send") {
+        const receipt = await send();
+        for (const listener of forkListeners) listener({ type: "bots", botId, scope: "chat" });
+        return receipt;
+      }
+      return { ...botDetail(botId, [...messages]), ...overrides };
+    });
+  return { messages, send };
+}
+
+it.each(["split", "embedded"] as const)("loads %s bot profiles only when needed", async (kind) => {
+  const botId = `profile-${kind}`;
+  const role = "Watch CI.";
+  const detail = botDetail(botId, []);
+  const {
+    bot: { settings, lastTurnDay, turnsToday, ...header },
+    role: _emptyRole,
+    items,
+    threads,
+    routines,
+    memory,
+    notesPath,
+    notes,
+    skills,
+    connectors,
+    ...chat
+  } = detail;
+  setup(botId);
+  vi.mocked(forkRequest).mockImplementation(async (_environment, path) => {
+    if (path.startsWith("/bots/profile?")) {
+      if (kind === "embedded") throw new Error("An embedded workspace needs no profile request.");
+      return {
+        bot: { settings, lastTurnDay, turnsToday },
+        role,
+        items,
+        threads,
+        routines,
+        memory,
+        notesPath,
+        notes,
+        skills,
+        connectors,
+      };
+    }
+    return kind === "embedded" ? { ...detail, role } : { ...chat, bot: header };
+  });
+
+  await page.viewport(1024, 768);
+  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  const title = screen.getByRole("button", { name: botId, exact: true });
+  await expect.element(title).toBeVisible();
+  const profileReads = () =>
+    vi.mocked(forkRequest).mock.calls.filter(([, path]) => path.startsWith("/bots/profile?"));
+  expect(forkRequest).toHaveBeenCalledWith(
+    environmentId,
+    `/bots/bot?botId=${botId}&view=chat`,
+    expect.anything(),
+  );
+  expect(profileReads()).toHaveLength(0);
+  await title.click();
+  await expect
+    .element(screen.getByRole("tab", { name: "Profile" }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect.element(screen.getByText(role)).toBeVisible();
+  expect(profileReads()).toHaveLength(kind === "split" ? 1 : 0);
+});
+
+it.each([1024, 1440])("toggles Workspace from one spot at %ipx", async (width) => {
+  const botId = `panel-${width}`;
+  const storageKey = "t3code:bots-workspace";
+  const previous = localStorage.getItem(storageKey);
+  using _restore = {
+    [Symbol.dispose]: () => {
+      if (previous === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, previous);
+    },
+  };
+  localStorage.setItem(storageKey, "hidden");
+  setup(botId);
+  await page.viewport(width, 900);
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <div className="relative flex h-dvh">
+        <BotChat environmentId={environmentId} botId={botId} />
+      </div>
+    </SharedTooltipProvider>,
+  );
+  const toggle = screen.getByRole("button", { name: "Toggle right panel" });
+  const workspace = screen.getByRole("tablist", { name: "Workspace" });
+  const title = screen.getByRole("button", { name: botId, exact: true });
+  await expect.element(toggle).toBeEnabled();
+  await expect.element(workspace).not.toBeInTheDocument();
+  const box = toggle.element().getBoundingClientRect().toJSON();
+  const mac = isMacPlatform(navigator.platform);
+  const shortcut = mac ? "⌥⌘B" : "Ctrl+Alt+B";
+  await userEvent.hover(toggle);
+  await expect
+    .element(page.getByText(`Toggle right panel (${shortcut})`, { exact: true }))
+    .toBeVisible();
+
+  // Desktop drag regions ignore z-index, so the toggle only takes clicks inside a header.
+  expect(toggle.element().closest("header")).not.toBeNull();
+  await toggle.click();
+  await expect.element(workspace).toBeVisible();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  expect(toggle.element().getBoundingClientRect().toJSON()).toEqual(box);
+  expect(toggle.element().closest("header")).not.toBeNull();
+
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await title.click();
+  await expect
+    .element(screen.getByRole("tab", { name: "Profile" }))
+    .toHaveAttribute("aria-selected", "true");
+  await title.click();
+  await expect.element(title).toHaveAttribute("aria-expanded", "true");
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+
+  const mod = mac ? "Meta" : "Control";
+  await userEvent.keyboard(`{${mod}>}{Alt>}b{/Alt}{/${mod}}`);
+  await expect.element(workspace).not.toBeInTheDocument();
+  await expect.element(toggle).toBeVisible();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  expect(toggle.element().getBoundingClientRect().toJSON()).toEqual(box);
+
+  await userEvent.keyboard(`{${mod}>}{Alt>}b{/Alt}{/${mod}}`);
+  await expect.element(workspace).toBeVisible();
+  await toggle.click();
+  await expect.element(workspace).not.toBeInTheDocument();
+  await expect.element(toggle).toBeVisible();
+  await title.click();
+  await expect
+    .element(screen.getByRole("tab", { name: "Profile" }))
+    .toHaveAttribute("aria-selected", "true");
+});
+
+it("pauses and applies changes in folding Settings", async () => {
+  const botId = "inline-settings";
+  const widthKey = "t3code:bots-panel-width";
+  const previousWidth = localStorage.getItem(widthKey);
+  using _restoreWidth = {
+    [Symbol.dispose]: () => {
+      if (previousWidth === null) localStorage.removeItem(widthKey);
+      else localStorage.setItem(widthKey, previousWidth);
+    },
+  };
+  localStorage.setItem(widthKey, "280");
+  setup(botId);
+  let paused = false;
+  let turnsPerDay = 10;
+  vi.mocked(forkRequest).mockImplementation(async (_environment, path, options) => {
+    const body = options?.body;
+    if (path === "/bots/pause") {
+      paused = (body as { paused: boolean }).paused;
+      return {};
+    }
+    if (path === "/bots/settings") {
+      const budget = (body as { settings: { turnsPerDay: number } }).settings.turnsPerDay;
+      if (budget === 12) throw new Error("Could not save the turn limit.");
+      turnsPerDay = budget;
+      return {};
+    }
+    const detail = botDetail(botId, []);
+    return {
+      ...detail,
+      bot: { ...detail.bot, paused, settings: { ...detail.bot.settings, turnsPerDay } },
+    };
+  });
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await screen.getByRole("button", { name: botId, exact: true }).click();
+  const fold = screen.getByRole("button", { name: "Settings", exact: true });
+  const budget = screen.getByLabelText("turns a day", { exact: true });
+  await expect.element(fold).toHaveAttribute("aria-expanded", "false");
+  await expect.element(budget).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("heading", { name: "Connectors" })).toBeVisible();
+  await expect.element(screen.getByRole("switch", { name: "Pause bot" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Delete bot" })).not.toBeInTheDocument();
+  await fold.click();
+  await expect.element(fold).toHaveAttribute("aria-expanded", "true");
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await screen.getByRole("tab", { name: "Profile" }).click();
+  await expect.element(fold).toHaveAttribute("aria-expanded", "true");
+
+  const pause = screen.getByRole("switch", { name: "Pause bot" });
+  const resume = screen.getByRole("switch", { name: "Resume bot" });
+  await expect.element(pause).toBeChecked();
+  await expect
+    .element(screen.getByRole("button", { name: "Open work thread" }))
+    .not.toBeInTheDocument();
+  await pause.click();
+  await expect.element(resume).not.toBeChecked();
+  await expect.element(screen.getByRole("button", { name: "Resume" })).toBeVisible();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/pause", {
+    method: "POST",
+    body: { botId, paused: true },
+  });
+
+  await resume.click();
+  await expect.element(pause).toBeChecked();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/pause", {
+    method: "POST",
+    body: { botId, paused: false },
+  });
+
+  const left = screen.getByText("Name", { exact: true }).element().getBoundingClientRect().left;
+  const role = screen.getByText("Tell this bot its role in chat.");
+  const title = screen.getByText("Settings", { exact: true });
+  const permission = screen.getByText("Permission mode", { exact: true });
+  for (const text of [role, title, permission]) {
+    expect(text.element().getBoundingClientRect().left).toBeCloseTo(left, 0);
+  }
+  const mode = screen.getByLabelText("Permission mode", { exact: true });
+  expect(mode.element().getBoundingClientRect().top).toBeGreaterThan(
+    permission.element().getBoundingClientRect().bottom,
+  );
+  expect(mode.element().getBoundingClientRect().right).toBeCloseTo(
+    pause.element().getBoundingClientRect().right,
+    0,
+  );
+
+  const increase = screen.getByRole("button", { name: "More turns a day" });
+  await increase.click();
+  await expect.element(increase).toBeEnabled();
+  await expect.element(screen.getByLabelText("turns a day", { exact: true })).toHaveValue("11");
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/settings", {
+    method: "POST",
+    body: { botId, settings: { turnsPerDay: 11, runtimeMode: "auto", threadModel: null } },
+  });
+
+  await increase.click();
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Could not save the turn limit.");
+  await expect.element(screen.getByLabelText("turns a day", { exact: true })).toHaveValue("11");
+});
+
+it("renames in Settings on Enter or blur and discards cancelled or blank names", async () => {
+  const botId = "profile-rename";
+  setup(botId);
+  let name = "Original name";
+  vi.mocked(forkRequest).mockImplementation(async (_environment, path, options) => {
+    const body = options?.body;
+    if (path === "/bots/settings") {
+      name = (body as { name: string }).name;
+      return {};
+    }
+    const detail = botDetail(botId, []);
+    return { ...detail, bot: { ...detail.bot, name } };
+  });
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await screen.getByRole("button", { name, exact: true }).click();
+  await screen.getByRole("button", { name: "Settings", exact: true }).click();
+  const input = screen.getByRole("textbox", { name: "Bot name" });
+  await input.fill("Cancelled name");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(input).toHaveValue("Original name");
+
+  await input.fill("   ");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(input).toHaveValue("Original name");
+  expect(forkRequest).not.toHaveBeenCalledWith(environmentId, "/bots/settings", expect.anything());
+
+  await input.fill("  New name  ");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("button", { name: "New name", exact: true })).toBeVisible();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/settings", {
+    method: "POST",
+    body: {
+      botId,
+      name: "New name",
+      settings: { turnsPerDay: 10, runtimeMode: "auto", threadModel: null },
+    },
+  });
+
+  await input.fill("Saved on blur");
+  await userEvent.keyboard("{Tab}");
+  await expect
+    .element(screen.getByRole("button", { name: "Saved on blur", exact: true }))
+    .toBeVisible();
+});
+
+it("requires confirmation before deleting the bot from Settings", async () => {
+  const botId = "delete-from-settings";
+  setup(botId);
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await screen.getByRole("button", { name: botId, exact: true }).click();
+  await screen.getByRole("button", { name: "Settings", exact: true }).click();
+  const remove = screen.getByRole("button", { name: "Delete bot", exact: true });
+  const confirmation = page.getByRole("dialog", { name: `Delete ${botId}?` });
+  await remove.click();
+  await expect.element(confirmation).toBeVisible();
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(confirmation).not.toBeInTheDocument();
+  expect(forkRequest).not.toHaveBeenCalledWith(environmentId, "/bots/delete", expect.anything());
+
+  await remove.click();
+  await confirmation.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect.element(confirmation).not.toBeInTheDocument();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/delete", {
+    method: "POST",
+    body: { botId },
+  });
+});
+
+function transferFile() {
+  const data = new DataTransfer();
+  data.items.add(new File(["notes"], uploadedFile.name, { type: uploadedFile.mimeType }));
+  return data;
+}
+
+it("blocks a file-only send during upload and posts the uploaded attachment", async () => {
+  const botId = "file-only";
+  const { messages, send } = setup(botId);
+  send.mockImplementation(async () => {
+    messages.push({
+      id: "sent",
+      role: "user",
+      text: "",
+      createdAt,
+      turnRunId: null,
+      attachments: [{ ...uploadedFile, id: "claimed-file" }],
+    });
+    return { messageId: "sent" };
+  });
+  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  const button = screen.getByRole("button", { name: "Send", exact: true });
+  const editor = screen.getByRole("textbox", { name: `Message ${botId}` });
+  await expect.element(button).toBeDisabled();
+
+  await expect.element(editor).toBeVisible();
+  await act(() =>
+    editor.element().dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: transferFile(),
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  await expect.element(screen.getByRole("button", { name: uploadedFile.name })).toBeVisible();
+  await vi.waitFor(() => expect(startAttachmentUpload).toHaveBeenCalled());
+  const [{ image }] = vi.mocked(startAttachmentUpload).mock.calls[0]!;
+  await act(() =>
+    useAttachmentUploadStore.setState({
+      uploadsByImageId: { [image.id]: { status: "uploading", progress: 0, environmentId } },
+    }),
+  );
+  await expect.element(button).toBeDisabled();
+  await act(() => editor.element().closest("form")!.requestSubmit());
+  expect(send).not.toHaveBeenCalled();
+
+  await act(() =>
+    useAttachmentUploadStore.setState({
+      uploadsByImageId: {
+        [image.id]: { status: "ready", attachmentId: uploadedFile.id, environmentId },
+      },
+    }),
+  );
+  await expect.element(button).toBeEnabled();
+  await button.click();
+  await expect.element(screen.getByRole("button", { name: "Preview notes.txt" })).toBeVisible();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/send", {
+    method: "POST",
+    body: { botId, text: "", attachments: [uploadedFile] },
+  });
+});
+
+it("keeps a failed attachment send in its bot draft across bot switches", async () => {
+  const botId = "send-failure";
+  const { send } = setup(botId);
+  send
+    .mockRejectedValueOnce(new Error("Connection lost"))
+    .mockResolvedValue({ messageId: "retried" });
+  const chat = (id: string) => <BotChat key={id} environmentId={environmentId} botId={id} />;
+  await using screen = await render(chat(botId));
+  const editor = screen.getByRole("textbox", { name: `Message ${botId}` });
+  await editor.fill("Read this");
+  await expect.element(editor).toHaveTextContent("Read this");
+  await act(() =>
+    editor.element().dispatchEvent(
+      new DragEvent("drop", {
+        dataTransfer: transferFile(),
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  await vi.waitFor(() => expect(startAttachmentUpload).toHaveBeenCalled());
+  const [{ image }] = vi.mocked(startAttachmentUpload).mock.calls[0]!;
+  await act(() =>
+    useAttachmentUploadStore.setState({
+      uploadsByImageId: {
+        [image.id]: { status: "ready", attachmentId: uploadedFile.id, environmentId },
+      },
+    }),
+  );
+  await screen.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.element(screen.getByText("Connection lost")).toBeVisible();
+  await expect.element(screen.getByText("Not sent", { exact: true })).not.toBeInTheDocument();
+  await screen.rerender(chat("other-bot"));
+  await expect.element(screen.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+  await screen.rerender(chat(botId));
+  await expect.element(editor).toHaveTextContent("Read this");
+  await expect.element(screen.getByRole("button", { name: uploadedFile.name })).toBeVisible();
+  await screen.getByRole("button", { name: "Send", exact: true }).click();
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  const requests = vi.mocked(forkRequest).mock.calls.filter(([, path]) => path === "/bots/send");
+  expect(requests.at(-1)?.[2]?.body).toEqual({
+    botId,
+    text: "Read this",
+    attachments: [uploadedFile],
+  });
+  expect(refreshExpiredAttachmentUploads).toHaveBeenCalledTimes(2);
+});
+
+it("opens the shared image preview for an image in a received user message", async () => {
+  const botId = "image-message";
+  const { messages } = setup(botId);
+  messages.push({
+    id: "with-image",
+    role: "user",
+    text: "Look here",
+    createdAt,
+    turnRunId: null,
+    attachments: [
+      {
+        type: "image",
+        id: "claimed-image",
+        name: "photo.png",
+        mimeType: "image/png",
+        sizeBytes: 68,
+      },
+    ],
+  });
+  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  await expect.element(screen.getByRole("img", { name: "photo.png" })).toBeVisible();
+  await screen.getByRole("button", { name: "Preview photo.png" }).click();
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+});
+
+it("keeps the bot draft out of thread environment cleanup", () => {
+  const target = botComposerDraftId(environmentId, "key:with:colons");
+  const thread = scopeThreadRef(environmentId, ThreadId.make("bot-draft-test-thread"));
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(target, "Bot draft");
+  store.setPrompt(thread, "Thread draft");
+  expect(parseScopedThreadKey(target)).toBeNull();
+  clearComposerDraftsEnvironment(environmentId);
+  expect(store.getComposerDraft(thread)).toBeNull();
+  expect(store.getComposerDraft(target)?.prompt).toBe("Bot draft");
+  store.clearDraftThread(target);
+});
+
+it("puts stream card metadata in the footer and keeps Resume in the composer banner", async () => {
+  const botId = "cards-bot";
+  const base = botDetail(botId, []);
+  const failureEnd = "2026-11-28T10:01:00Z";
+  const { messages } = setup(botId, {
+    bot: { ...base.bot, workThreadId: "cards-work", paused: true },
+    questions: [
+      {
+        id: 1,
+        text: "send an update\n\nThe builds are green.",
+        createdAt,
+        expiresAt: "2026-11-29T10:00:00Z",
+      },
+    ],
+  });
+  messages.push(
+    {
+      id: "routine",
+      role: "event",
+      text: 'Routine "Check builds" run by hand',
+      createdAt,
+      turnRunId: null,
+    },
+    {
+      id: "report",
+      role: "bot",
+      text: "**All builds passed.**",
+      createdAt,
+      turnRunId: null,
+    },
+    {
+      id: "failure",
+      role: "error",
+      text: "Could not start the turn.",
+      createdAt,
+      turnRunId: null,
+    },
+    {
+      id: "failure-repeat",
+      role: "error",
+      text: "Could not start the turn.",
+      createdAt: failureEnd,
+      turnRunId: null,
+    },
+    {
+      id: "quiet-routine",
+      role: "event",
+      text: 'Routine "Check deploys" triggered',
+      createdAt,
+      turnRunId: null,
+    },
+    {
+      id: "quiet-marker",
+      role: "event",
+      text: "Nothing new to report",
+      createdAt,
+      turnRunId: null,
+    },
+    {
+      id: "event",
+      role: "event",
+      text: "Connected to builds",
+      createdAt,
+      turnRunId: null,
+    },
+  );
+  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  const routine = screen.getByRole("article", { name: "Check builds" });
+  const report = routine.getByText("All builds passed.");
+  await expect.element(report).toBeVisible();
+  expect(report.element().closest('[data-assistant-citation-source="report"]')).not.toBeNull();
+  await expect.element(routine.getByRole("button", { name: "Copy report" })).toBeVisible();
+  await expect.element(routine.getByRole("button", { name: "Open thread" })).toBeVisible();
+  expect(routine.element().firstElementChild?.textContent).toBe("Check builds");
+  expect(routine.element().lastElementChild?.textContent).toMatch(/^.+ · By hand$/);
+
+  const quiet = screen.getByRole("article", { name: "Check deploys" });
+  await expect.element(quiet).toBeVisible();
+  expect(Array.from(quiet.element().children, (slot) => slot.localName)).toEqual([
+    "header",
+    "footer",
+  ]);
+  expect(quiet.element().firstElementChild?.textContent).toBe("Check deploys");
+  expect(quiet.element().lastElementChild?.textContent).toMatch(/^.+ · Nothing new$/);
+
+  const failure = screen.getByRole("article", {
+    name: "Could not start the turn. ×2",
+    exact: true,
+  });
+  await expect
+    .element(failure.getByRole("button", { name: "Copy report" }))
+    .not.toBeInTheDocument();
+  const failureFooter = failure.element().querySelector(":scope > footer");
+  expect(failureFooter?.textContent).toBe(
+    `${formatDayAwareTimestamp(createdAt, "24-hour")}–${formatShortTimestamp(failureEnd, "24-hour")}`,
+  );
+  await expect.element(failure.getByRole("button", { name: "Open thread" })).toBeVisible();
+
+  const event = screen.getByRole("article", { name: "Connected to builds" });
+  await expect.element(event).toBeVisible();
+  expect(event.element().firstElementChild?.textContent).toBe("Connected to builds");
+  expect(event.element().querySelector(":scope > footer")?.textContent).toBeTruthy();
+
+  const approval = screen.getByRole("article", { name: "Needs you" });
+  await expect.element(approval.getByText("The builds are green.")).toBeVisible();
+  expect(approval.element().firstElementChild?.textContent).toBe("Needs you");
+  const approvalFooter = approval.element().querySelector(":scope > footer");
+  expect(approvalFooter?.textContent).toMatch(/^Lapses /);
+  expect(approval.getByRole("button", { name: "Decline" }).element().closest("footer")).toBe(
+    approvalFooter,
+  );
+  expect(approval.getByRole("button", { name: "Approve" }).element().closest("footer")).toBe(
+    approvalFooter,
+  );
+
+  const paused = screen.getByRole("article", { name: /^Paused\./ });
+  await paused.getByRole("button", { name: "Resume" }).click();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/pause", {
+    method: "POST",
+    body: { botId, paused: false },
+  });
+});
+
+it("renders Handoff with an Inbox message link and Sent with the confirmed outgoing text", async () => {
+  const botId = "inbox-cards";
+  const { messages } = setup(botId);
+  const source = { channelId: "lark", conversationId: "group", messageId: "source-message" };
+  messages.push(
+    {
+      id: "handoff",
+      role: "event",
+      text: "Question from Ada",
+      createdAt,
+      turnRunId: null,
+      event: {
+        kind: "handoff",
+        ...source,
+        channelName: "Lark",
+        conversationName: "Builds",
+        instructions: "Check both builds.",
+      },
+    },
+    {
+      id: "sent",
+      role: "event",
+      text: "The second build is ready.",
+      createdAt,
+      turnRunId: null,
+      event: { kind: "sent", ...source, channelName: "Lark", messageId: "outgoing-message" },
+    },
+  );
+  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  const handoff = screen.getByRole("article", { name: "Handoff" });
+  await expect.element(handoff.getByText(/^.+ · Lark · Builds$/)).toBeVisible();
+  await expect.element(handoff.getByText("Question from Ada")).toBeVisible();
+  await expect.element(handoff.getByText("Check both builds.")).toBeVisible();
+  await expect
+    .element(handoff.getByRole("link", { name: "Open original message" }))
+    .toHaveAttribute("href", expect.stringContaining("messageId=source-message"));
+  expect(handoff.element().firstElementChild?.textContent).toBe("Handoff");
+  expect(handoff.element().querySelector(":scope > footer")?.textContent).toMatch(
+    /^.+ · Lark · Builds$/,
+  );
+  const receipt = screen.getByRole("article", { name: "Sent" });
+  await expect.element(receipt.getByText("The second build is ready.")).toBeVisible();
+  expect(receipt.element().firstElementChild?.textContent).toBe("Sent");
+  expect(receipt.element().querySelector('[data-slot="badge"]')).toBeNull();
+  const receiptFooter = receipt.element().querySelector(":scope > footer");
+  const receiptTime = receiptFooter?.querySelector("time");
+  expect(receiptTime?.dateTime).toBe(createdAt);
+  expect(receiptFooter?.textContent).toBe(`${receiptTime?.textContent} · Lark`);
+});
+
+it("replaces the embedded thread tab and opens the work thread from Profile", async () => {
+  const botId = "panel-bot";
+  const first = ThreadId.make("work-one");
+  const second = ThreadId.make("work-two");
+  const base = botDetail(botId, []);
+  const { messages } = setup(botId, {
+    bot: { ...base.bot, workThreadId: first },
+  });
+  messages.push(
+    { id: "failure-1", role: "error", text: "The turn ended: failed.", createdAt, turnRunId: null },
+    { id: "failure-2", role: "error", text: "The turn ended: failed.", createdAt, turnRunId: null },
+    {
+      id: "bot-reply",
+      role: "bot",
+      text: formatThreadLink({ environmentId, threadId: second }, "Second work"),
+      createdAt,
+      turnRunId: null,
+    },
+  );
+  const useShell = vi.mocked(useThreadShell);
+  using _shell = {
+    [Symbol.dispose]: () => {
+      useShell.mockReset();
+    },
+  };
+  useShell.mockImplementation((ref) =>
+    ref?.environmentId === environmentId && (ref.threadId === first || ref.threadId === second)
+      ? makeThreadFixture({
+          id: ref.threadId,
+          environmentId,
+          title: ref.threadId === first ? "First work" : "Second work",
+          modelSelection: base.bot.modelSelection,
+          runtime: null,
+        })
+      : null,
+  );
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  const title = screen.getByRole("button", { name: botId, exact: true });
+  await expect.element(screen.getByText("Turn failed ×2")).toBeVisible();
+  await screen.getByRole("button", { name: "Open thread" }).click();
+  await expect.element(screen.getByText("Embedded work-one")).toBeVisible();
+  const secondLink = screen.getByRole("button", { name: "Thread, Second work" });
+  await expect.element(secondLink).toHaveAttribute("aria-description", "Ready");
+  await secondLink.click();
+  await expect.element(screen.getByText("Embedded work-two")).toBeVisible();
+  await expect.element(screen.getByRole("tab", { name: "First work" })).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Embedded work-one")).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Open full thread" })).toBeVisible();
+  await screen.getByRole("tab", { name: "Second work" }).click();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect
+    .element(screen.getByRole("tab", { name: "Profile" }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect.element(screen.getByRole("tab", { name: "Profile" })).toHaveFocus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(screen.getByText("Embedded work-two")).toBeVisible();
+
+  await title.click();
+  await expect.element(title).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("Embedded work-two")).not.toBeInTheDocument();
+  await title.click();
+  await expect.element(title).toHaveAttribute("aria-expanded", "true");
+  const workThread = screen.getByRole("button", { name: "Open work thread" });
+  await workThread.click();
+  await expect.element(screen.getByText("Embedded work-one")).toBeVisible();
+  const openFullThread = screen.getByRole("button", { name: "Open full thread" });
+  const toggle = screen.getByRole("button", { name: "Toggle right panel" });
+  expect(openFullThread.element().getBoundingClientRect().right).toBeLessThan(
+    toggle.element().getBoundingClientRect().left,
+  );
+  await openFullThread.click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(`/${environmentId}/${first}`),
+  );
+});
+
+it("opens the Profile work thread in the main view with a modifier", async () => {
+  const botId = "work-thread-modifier";
+  const workThreadId = ThreadId.make("modified-work");
+  setup(botId, { bot: { ...botDetail(botId, []).bot, workThreadId } });
+  await page.viewport(1024, 768);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await screen.getByRole("button", { name: botId, exact: true }).click();
+  await screen.getByRole("button", { name: "Open work thread" }).click({
+    modifiers: ["ControlOrMeta"],
+  });
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(`/${environmentId}/${workThreadId}`),
+  );
+});
+
+it("keeps each bot's Workspace tabs, selection and Done across bot switches", async () => {
+  const botA = "switch-a";
+  const botB = "switch-b";
+  const work = ThreadId.make("switch-work");
+  const base = botDetail(botA, []);
+  const reply = {
+    id: "switch-reply",
+    role: "bot",
+    text: formatThreadLink({ environmentId, threadId: work }, "Switch work"),
+    createdAt,
+    turnRunId: null,
+  } satisfies BotChatMessage;
+  vi.mocked(forkRequest)
+    .mockReset()
+    .mockImplementation(async (_environment, path) => {
+      const id = path.includes(botA) ? botA : botB;
+      return {
+        ...botDetail(id, id === botA ? [reply] : []),
+        items: [
+          {
+            id: 1,
+            status: "done",
+            setAside: false,
+            title: "Shipped",
+            note: "",
+            updatedAt: createdAt,
+          },
+        ],
+      };
+    });
+  const useShell = vi.mocked(useThreadShell);
+  using _shell = { [Symbol.dispose]: () => void useShell.mockReset() };
+  useShell.mockImplementation((ref) =>
+    ref?.threadId === work
+      ? makeThreadFixture({
+          id: work,
+          environmentId,
+          title: "Switch work",
+          modelSelection: base.bot.modelSelection,
+          runtime: null,
+        })
+      : null,
+  );
+  await page.viewport(1440, 900);
+  const chat = (id: string) => (
+    <div className="relative flex h-dvh">
+      <BotChat key={id} environmentId={environmentId} botId={id} />
+    </div>
+  );
+  await using screen = await render(chat(botA));
+  await screen.getByRole("button", { name: "Thread, Switch work" }).click();
+  await expect.element(screen.getByText("Embedded switch-work")).toBeVisible();
+
+  await screen.rerender(chat(botB));
+  await expect.element(screen.getByRole("button", { name: botB, exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("tab", { name: "Switch work" })).not.toBeInTheDocument();
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await screen.getByRole("button", { name: /Done/ }).click();
+  await expect.element(screen.getByText("Shipped")).toBeVisible();
+
+  await screen.rerender(chat(botA));
+  await expect
+    .element(screen.getByRole("tab", { name: "Switch work" }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect.element(screen.getByText("Embedded switch-work")).toBeVisible();
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await expect.element(screen.getByText("Shipped")).not.toBeInTheDocument();
+
+  await screen.rerender(chat(botB));
+  await expect
+    .element(screen.getByRole("tab", { name: "Work" }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect.element(screen.getByText("Shipped")).toBeVisible();
+});
+
+it("falls back to Work when a remembered thread tab's thread was deleted", async () => {
+  const botId = "deleted-thread-bot";
+  setup(botId);
+  useBotWorkspaceStore.getState().update(botWorkspaceKey(environmentId, botId), {
+    surface: "thread",
+    page: "profile",
+    threadTab: scopeThreadRef(environmentId, ThreadId.make("deleted-work")),
+  });
+  const status = vi.mocked(useEnvironmentShellStatus);
+  using _status = { [Symbol.dispose]: () => void status.mockReset() };
+  status.mockReturnValue("live");
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await expect
+    .element(screen.getByRole("tab", { name: "Work" }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect.element(screen.getByRole("tab", { name: "Thread" })).not.toBeInTheDocument();
+  await expect.element(screen.getByText("This thread is unavailable.")).not.toBeInTheDocument();
+});
+
+it("collapses a user quote until its disclosure is clicked", async () => {
+  const botId = "quote-bot";
+  const { messages } = setup(botId);
+  messages.push({
+    id: "quoted-message",
+    role: "user",
+    text: "Read this.\n\n> First quoted paragraph\n>\n> A second paragraph",
+    createdAt,
+    turnRunId: "turn",
+  });
+  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  const quote = screen.getByRole("button", { name: /First quoted paragraph/ });
+  await expect.element(quote).toHaveAttribute("aria-expanded", "false");
+  await expect
+    .element(screen.getByText("A second paragraph", { exact: true }))
+    .not.toBeInTheDocument();
+  await quote.click();
+  await expect.element(screen.getByText("A second paragraph", { exact: true })).toBeVisible();
+});
+
+it("updates an item's status when its thread shell clears an approval", async () => {
+  const botId = "live-item-bot";
+  const threadId = ThreadId.make("live-item-worker");
+  const thread = makeThreadFixture({
+    id: threadId,
+    environmentId,
+    runtime: null,
+    hasPendingApprovals: true,
+  });
+  const shell = Atom.make(thread);
+  const registry = AtomRegistry.make();
+  const readShell = environmentThreadShells.quietThreadShellAtom;
+  using _shell = vi
+    .spyOn(environmentThreadShells, "quietThreadShellAtom")
+    .mockImplementation((ref) =>
+      ref.environmentId === environmentId && ref.threadId === threadId ? shell : readShell(ref),
+    );
+  setup(botId, {
+    items: [
+      {
+        id: 1,
+        title: "Review release",
+        status: "waiting",
+        note: "Check the result",
+        updatedAt: createdAt,
+        setAside: false,
+      },
+    ],
+    threads: [
+      {
+        threadId,
+        itemId: 1,
+        status: "completed",
+        takenOver: false,
+        title: "Release worker",
+        createdAt,
+        follow: "now",
+      },
+    ],
+    routines: [],
+    memory: [],
+  });
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <RegistryContext.Provider value={registry}>
+      <div className="relative flex h-dvh">
+        <BotChat environmentId={environmentId} botId={botId} />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  const title = screen.getByRole("button", { name: botId, exact: true });
+  await expect.element(title).toBeVisible();
+  if (!document.querySelector("aside")) await title.click();
+  await screen.getByRole("tab", { name: "Work" }).click();
+  const worker = screen.getByRole("button", { name: "Release worker" });
+  await expect.element(worker).toHaveAttribute("aria-description", "Approval");
+  await expect.element(screen.getByText("Needs you", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Next: Check the result")).toBeVisible();
+
+  await act(() => registry.set(shell, { ...thread, hasPendingApprovals: false }));
+
+  await expect.element(worker).toHaveAttribute("aria-description", "Done");
+  await expect.element(screen.getByText("Waiting on others", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Needs you", { exact: true })).not.toBeInTheDocument();
+});
+
+it("folds Done and keeps it open with item and loose thread cards at one panel width", async () => {
+  const botId = "done-bot";
+  setup(botId, {
+    items: [
+      {
+        id: 1,
+        status: "done",
+        setAside: false,
+        title: "Ship it",
+        note: "Released to customers.",
+        updatedAt: createdAt,
+      },
+    ],
+    threads: [
+      {
+        threadId: "done-thread",
+        itemId: 1,
+        status: "completed",
+        takenOver: false,
+        title: "Shipping work",
+        createdAt,
+        follow: "now",
+      },
+      {
+        threadId: "loose-thread",
+        itemId: null,
+        status: "completed",
+        takenOver: false,
+        title: "Loose work",
+        createdAt,
+        follow: "now",
+      },
+    ],
+  });
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await expect.element(screen.getByRole("button", { name: botId, exact: true })).toBeVisible();
+  if (!document.querySelector("aside")) {
+    await screen.getByRole("button", { name: botId, exact: true }).click();
+  }
+  const panel = () => document.querySelector("aside")!.getBoundingClientRect().width;
+  await screen.getByRole("tab", { name: "Work" }).click();
+  const width = panel();
+  const doneTitle = screen.getByRole("button", { name: /Done/ });
+  await expect.element(doneTitle).toHaveTextContent("Done2");
+  await expect.element(doneTitle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(screen.getByText("Loose work")).not.toBeInTheDocument();
+  await doneTitle.click();
+  await expect.element(doneTitle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("Released to customers.")).toBeVisible();
+  await expect.element(screen.getByText("Shipping work")).toBeVisible();
+  await expect.element(screen.getByText("Loose work")).toBeVisible();
+  await expect.element(screen.getByRole("heading", { name: "Active", exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Nothing active.")).toBeVisible();
+
+  await screen.getByRole("tab", { name: "Profile" }).click();
+  expect(panel()).toBe(width);
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await expect.element(screen.getByText("Shipping work")).toBeVisible();
+
+  await screen.getByText("Shipping work").click();
+  await expect.element(screen.getByText("This thread is unavailable.")).toBeVisible();
+  expect(panel()).toBe(width);
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await expect.element(screen.getByText("Shipping work")).toBeVisible();
+});
+
+it("lists the ten newest files in Library until Show more, and opens one as a tab", async () => {
+  const botId = "notes-bot";
+  setup(botId, {
+    notes: Array.from({ length: 11 }, (_, index) => ({
+      name: `note-${index}.md`,
+      bytes: 10,
+      updatedAt: `2026-11-${10 + index}T10:00:00Z`,
+    })),
+  });
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await expect.element(screen.getByRole("button", { name: botId, exact: true })).toBeVisible();
+  if (!document.querySelector("aside")) {
+    await screen.getByRole("button", { name: botId, exact: true }).click();
+  }
+  await screen.getByRole("tab", { name: "Profile" }).click();
+  await expect.element(screen.getByText("note-1.md")).toBeVisible();
+  const names = Array.from(document.querySelectorAll("aside li button")).map(
+    (row) => row.textContent,
+  );
+  expect(names.map((name) => name?.match(/note-\d+/)?.[0])).toEqual(
+    [10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((index) => `note-${index}`),
+  );
+  await screen.getByRole("button", { name: "Show more" }).click();
+  await expect.element(screen.getByText("note-0.md")).toBeVisible();
+  await screen.getByRole("button", { name: "Show less" }).click();
+  await expect.element(screen.getByText("note-0.md")).not.toBeInTheDocument();
+
+  await screen.getByText("note-10.md").click();
+  await expect
+    .element(screen.getByRole("tab", { name: "note-10.md" }))
+    .toHaveAttribute("aria-selected", "true");
+});
+
+it("keeps the empty Role, Library, Connectors and Routines sections visible", async () => {
+  const botId = "profile-bot";
+  setup(botId);
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await expect.element(screen.getByRole("button", { name: botId, exact: true })).toBeVisible();
+  if (!document.querySelector("aside")) {
+    await screen.getByRole("button", { name: botId, exact: true }).click();
+  }
+  await screen.getByRole("tab", { name: "Profile" }).click();
+  await expect.element(screen.getByRole("button", { name: "Edit role" })).toBeVisible();
+  await expect.element(screen.getByText("Ask in chat to save a file here.")).toBeVisible();
+  await expect.element(screen.getByText(/No memory/)).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Ask in chat to connect a service.")).toBeVisible();
+  await screen.getByRole("button", { name: "Add connector" }).click();
+  await expect
+    .element(page.getByRole("menuitem", { name: /Chat channels you add in Settings/ }))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await expect.element(screen.getByText("Ask in chat to set a routine.")).toBeVisible();
+  await expect.element(screen.getByText(/No routines/)).not.toBeInTheDocument();
+});

@@ -1,0 +1,734 @@
+import * as DateTime from "effect/DateTime";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  botAttention,
+  botFailureLabel,
+  botFailureTime,
+  botWorkspaceThreadState,
+  botNotePath,
+  botScheduleLabel,
+  formatBotWorkspaceRunDuration,
+  groupBotWorkspaceDone,
+  partitionBotWorkspace,
+  canReopenBotItem,
+  botRoutineNote,
+  groupBotChat,
+  botInitial,
+  botRowStatus,
+  botWorkThreadKeys,
+  mergeBotChat,
+  mergeBotListings,
+  pendingBotMessage,
+  startsChatBreak,
+  withPendingMessages,
+  type BotChatMessage,
+  type BotChatPage,
+  type BotWorkspace,
+  type BotWorkspaceCard,
+  type BotWorkspaceThreadLiveState,
+  type BotSummary,
+} from "./bots.ts";
+
+const bot = (extra: Partial<BotSummary>) =>
+  ({
+    id: "b",
+    name: "Bot",
+    sortIndex: null,
+    working: false,
+    paused: false,
+    lastMessage: null,
+    unread: 0,
+    questions: 0,
+    workThreadId: null,
+    ...extra,
+  }) as BotSummary;
+
+const said = { role: "bot", text: "hi", createdAt: "2026-11-27T10:00:00Z" } as const;
+
+it("interleaves indexed bots and preserves environment and server order for ties", () => {
+  const listings = [
+    {
+      environmentId: "local",
+      bots: [
+        bot({ id: "local-first", sortIndex: 1 }),
+        bot({ id: "local-second", sortIndex: 1 }),
+        bot({ id: "local-unordered" }),
+      ],
+    },
+    {
+      environmentId: "remote",
+      bots: [
+        bot({ id: "remote-first", sortIndex: 0 }),
+        bot({ id: "remote-second", sortIndex: 1 }),
+        bot({ id: "remote-unordered" }),
+      ],
+    },
+  ];
+  expect(
+    mergeBotListings(listings).map(({ listing, bot }) => [listing.environmentId, bot.id]),
+  ).toEqual([
+    ["remote", "remote-first"],
+    ["local", "local-first"],
+    ["local", "local-second"],
+    ["remote", "remote-second"],
+    ["local", "local-unordered"],
+    ["remote", "remote-unordered"],
+  ]);
+});
+
+describe("mergeBotChat", () => {
+  const message = (seq: number): BotChatMessage => ({
+    ...said,
+    id: String(seq),
+    seq,
+    turnRunId: null,
+  });
+  const page = (seqs: number[], beforeSeq: number | null): BotChatPage => ({
+    chat: seqs.map(message),
+    hasOlder: beforeSeq !== null,
+    beforeSeq,
+  });
+
+  it("preserves older pages and messages sliding out of a continuous tail", () => {
+    const tail = mergeBotChat(null, "bot", page([3, 4], 3));
+    const older = mergeBotChat(tail, "bot", page([1, 2], null), true);
+    const next = mergeBotChat(older, "bot", page([5, 6], 5));
+    expect(next.chat.map((line) => line.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(next.beforeSeq).toBeNull();
+    expect(next.generation).toBe(tail.generation);
+  });
+
+  it("deduplicates an overlapping tail, replaces changed messages and shares unchanged rows", () => {
+    const tail = mergeBotChat(null, "bot", page([3, 4, 5], 3));
+    const updated = { ...message(4), turnRunId: "run" };
+    const next = mergeBotChat(tail, "bot", {
+      ...page([4, 5, 6], 4),
+      chat: [updated, message(5), message(6)],
+    });
+    expect(next.chat.map((line) => line.seq)).toEqual([3, 4, 5, 6]);
+    expect(next.chat[1]).toBe(updated);
+    expect(next.chat[2]).toBe(tail.chat[2]);
+    expect(next.beforeSeq).toBe(3);
+  });
+
+  it.each([
+    { key: "env:bot", seqs: [7, 8], reason: "the tail skips past the known chat" },
+    { key: "env:other", seqs: [3, 4], reason: "the bot changes" },
+    { key: "other:bot", seqs: [3, 4], reason: "the environment changes" },
+  ])("resets history when $reason", ({ key, seqs }) => {
+    const tail = mergeBotChat(null, "env:bot", page([3, 4], 3));
+    const older = mergeBotChat(tail, "env:bot", page([1, 2], null), true);
+    const replacement = page(seqs, seqs[0] ?? null);
+    const next = mergeBotChat(older, key, replacement);
+    expect(next.chat).toBe(replacement.chat);
+    expect(next.beforeSeq).toBe(replacement.beforeSeq);
+    expect(next.generation).toBeGreaterThan(older.generation);
+  });
+
+  it("replaces the chat and suppresses history for servers without paging fields or sequences", () => {
+    const paged = mergeBotChat(null, "bot", page([3, 4], 3));
+    const chat = [{ ...said, id: "5", turnRunId: null }];
+    expect(mergeBotChat(paged, "bot", { chat })).toMatchObject({ chat, beforeSeq: null });
+    expect(mergeBotChat(paged, "bot", { chat, hasOlder: true, beforeSeq: 5 })).toMatchObject({
+      chat,
+      beforeSeq: null,
+    });
+  });
+
+  it("recomputes groups while preserving the visible failure key on prepend", () => {
+    const failure = (seq: number) => ({
+      ...message(seq),
+      role: "error" as const,
+      text: "The turn ended: failed.",
+    });
+    const tail = mergeBotChat(null, "bot", { chat: [failure(3)], hasOlder: true, beforeSeq: 3 });
+    const older = mergeBotChat(
+      tail,
+      "bot",
+      { chat: [failure(2)], hasOlder: false, beforeSeq: null },
+      true,
+    );
+    expect(groupBotChat(tail.chat, "last")).toMatchObject([{ kind: "failure", id: "3", count: 1 }]);
+    expect(groupBotChat(older.chat, "last")).toMatchObject([
+      { kind: "failure", id: "3", count: 2 },
+    ]);
+  });
+});
+
+it("derives an initial from the first non-space character", () => {
+  expect(botInitial("  release watcher")).toBe("R");
+  expect(botInitial("🐈 tracker")).toBe("🐈");
+  expect(botInitial("  ")).toBe("?");
+});
+
+describe("botRowStatus", () => {
+  it("shows the most pressing status", () => {
+    const busy = bot({ questions: 1, unread: 2, working: true, paused: true, lastMessage: said });
+    expect(botRowStatus(busy, "approval")).toEqual({ kind: "question" });
+    expect(botRowStatus({ ...busy, questions: 0 }, "approval")).toEqual({
+      kind: "blocked",
+      status: "approval",
+    });
+    expect(botRowStatus({ ...busy, questions: 0 }, null)).toEqual({ kind: "unread", count: 2 });
+    expect(botRowStatus({ ...busy, questions: 0, unread: 0 }, null)).toEqual({ kind: "working" });
+    expect(botRowStatus(bot({ paused: true, lastMessage: said }), null)).toEqual({
+      kind: "paused",
+    });
+    expect(botRowStatus(bot({ lastMessage: said }), null)).toEqual({
+      kind: "age",
+      at: said.createdAt,
+    });
+    expect(botRowStatus(bot({}), null)).toEqual({ kind: "none" });
+  });
+});
+
+describe("botAttention", () => {
+  it("ranks a failed work thread apart from one waiting on the user", () => {
+    expect(botAttention({ kind: "blocked", status: "failed" })).toBe("failed");
+    expect(botAttention({ kind: "blocked", status: "input" })).toBe("attention");
+    expect(botAttention({ kind: "question" })).toBe("attention");
+    expect(botAttention({ kind: "paused" })).toBeNull();
+  });
+});
+
+describe("botWorkThreadKeys", () => {
+  it("keys each bot's own thread by environment", () => {
+    const listings = [
+      { environmentId: "e1", bots: [bot({ workThreadId: "t1" }), bot({})] },
+      { environmentId: "e2", bots: [bot({ workThreadId: "t2" })] },
+    ];
+    expect(botWorkThreadKeys(listings)).toEqual(["e1:t1", "e2:t2"]);
+  });
+});
+
+describe("startsChatBreak", () => {
+  const at = (role: "user" | "bot" | "error", createdAt: string) => ({ role, createdAt });
+
+  it("marks each later post the bot makes without the user writing in between", () => {
+    const chat = [
+      at("user", "2026-11-28T06:46:05Z"),
+      at("bot", "2026-11-28T06:46:24Z"),
+      at("bot", "2026-11-28T06:49:02Z"),
+      at("bot", "2026-11-28T06:51:16Z"),
+    ];
+    expect(chat.map((message, index) => startsChatBreak(chat[index - 1], message))).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  it("keeps posts made together as one", () => {
+    expect(
+      startsChatBreak(at("bot", "2026-11-28T06:46:24.000Z"), at("bot", "2026-11-28T06:46:24.004Z")),
+    ).toBe(false);
+  });
+
+  it("marks a long gap or a new day even in an exchange", () => {
+    expect(
+      startsChatBreak(at("bot", "2026-11-28T06:00:00Z"), at("user", "2026-11-28T06:30:00Z")),
+    ).toBe(true);
+    const utcDay = new Intl.DateTimeFormat("en-CA", { timeZone: "UTC" }).format;
+    const evening = at("bot", "2026-11-27T23:58:00Z");
+    const morning = at("user", "2026-11-28T00:01:00Z");
+    expect(startsChatBreak(evening, morning, utcDay)).toBe(true);
+    expect(
+      startsChatBreak(at("user", "2026-11-28T06:00:00Z"), at("bot", "2026-11-28T06:02:00Z")),
+    ).toBe(false);
+  });
+});
+
+describe("withPendingMessages", () => {
+  const line = (id: string, text: string, role: BotChatMessage["role"] = "user") =>
+    ({ id, role, text, createdAt: "2026-11-27T10:00:00Z", turnRunId: null }) as BotChatMessage;
+  const before = [line("m1", "hello"), line("m2", "hi", "bot")];
+
+  it("shows a sent message until a read carries the server's copy", () => {
+    const sent = pendingBotMessage(" hello ");
+    expect(withPendingMessages(before, [sent]).map((m) => m.id)).toEqual(["m1", "m2", sent.key]);
+    const read = [...before, line("m3", "hello")];
+    expect(withPendingMessages(read, [sent]).at(-1)?.id).toBe(sent.key);
+    expect(withPendingMessages(read, [{ ...sent, messageId: "m3" }])).toBe(read);
+  });
+
+  it("matches identical sends by id even when the second send arrives first", () => {
+    const first = { ...pendingBotMessage(""), messageId: "m4" };
+    const second = { ...pendingBotMessage(""), messageId: "m3" };
+    const read = [...before, line("m3", "")];
+    expect(withPendingMessages(read, [first, second]).map((m) => m.id)).toEqual([
+      "m1",
+      "m2",
+      "m3",
+      first.key,
+    ]);
+  });
+
+  it("keeps a failed send in view", () => {
+    const failed = { ...pendingBotMessage("hello"), failed: true };
+    const read = [...before, line("m3", "hello")];
+    expect(withPendingMessages(read, [failed]).at(-1)?.pending).toBe(failed);
+  });
+});
+
+it("groups all errors and folds only consecutive errors with the same text", () => {
+  const messages: BotChatMessage[] = [
+    "The turn ended: failed.",
+    "The turn ended: failed.",
+    "Could not start the turn.",
+    "Could not start the turn.",
+    "The turn ended: failed.",
+    "The turn ended without a reply.",
+    "The turn ended: interrupted.",
+  ].map((text, index) => ({
+    id: String(index),
+    role: "error",
+    text,
+    createdAt: `2026-11-29T20:0${index}:00.000Z`,
+    turnRunId: null,
+  }));
+  const rows = groupBotChat(messages);
+  expect(rows).toEqual(
+    [
+      [0, 1],
+      [2, 3],
+      [4, 4],
+      [5, 5],
+      [6, 6],
+    ].map(([first, last]) => ({
+      kind: "failure",
+      id: messages[first!]!.id,
+      text: messages[first!]!.text,
+      start: messages[first!]!.createdAt,
+      end: messages[last!]!.createdAt,
+      count: last! - first! + 1,
+    })),
+  );
+  expect(rows.map((row) => row.kind === "failure" && botFailureLabel(row.text, row.count))).toEqual(
+    [
+      "Turn failed ×2",
+      "Could not start the turn. ×2",
+      "Turn failed",
+      "The turn ended without a reply.",
+      "The turn ended: interrupted.",
+    ],
+  );
+});
+
+it("shows a routine run as one row and folds back-to-back quiet runs", () => {
+  const line = (id: string, role: BotChatMessage["role"], text: string, hour: number) =>
+    ({
+      id,
+      role,
+      text,
+      createdAt: `2026-11-29T${String(10 + hour).padStart(2, "0")}:20:00Z`,
+      turnRunId: null,
+    }) satisfies BotChatMessage;
+  const fired = (id: string, hour: number, how = "triggered") =>
+    line(id, "event", `Routine "Check "PRs"" ${how}`, hour);
+  const quiet = (id: string, hour: number) => line(id, "event", "Nothing new to report", hour);
+  const reply = line("b1", "bot", "Two PRs wait.", 4);
+  const secondReply = line("b2", "bot", "One is blocked.", 5);
+  const other = line("o1", "event", "Paused", 6);
+  const standalone = line("b3", "bot", "I am ready.", 6);
+  const user = line("u1", "user", "Thanks", 7);
+  const laterReply = line("b4", "bot", "Anytime.", 7);
+  const failed = line("err", "error", "Could not start the turn.", 7);
+  const afterError = line("b5", "bot", "Recovered.", 8);
+  const messages = [
+    fired("r1", 0),
+    quiet("q1", 0),
+    fired("r2", 1),
+    quiet("q2", 1),
+    fired("r3", 2, "run by hand"),
+    quiet("q3", 2),
+    fired("r4", 4),
+    reply,
+    secondReply,
+    other,
+    standalone,
+    fired("r5", 6),
+    user,
+    laterReply,
+    fired("r6", 7),
+    failed,
+    afterError,
+  ];
+  const routine = { kind: "routine", title: 'Check "PRs"' };
+  expect(groupBotChat(messages, "last")).toEqual([
+    {
+      ...routine,
+      id: "r2",
+      manual: false,
+      quiet: true,
+      start: messages[0]!.createdAt,
+      end: messages[2]!.createdAt,
+      count: 2,
+      reports: [],
+    },
+    {
+      ...routine,
+      id: "r3",
+      reports: [],
+      manual: true,
+      quiet: true,
+      start: messages[4]!.createdAt,
+      end: messages[4]!.createdAt,
+      count: 1,
+    },
+    {
+      ...routine,
+      id: "r4",
+      reports: [reply, secondReply],
+      manual: false,
+      quiet: false,
+      start: messages[6]!.createdAt,
+      end: messages[6]!.createdAt,
+      count: 1,
+    },
+    { kind: "event", id: "o1", text: "Paused", createdAt: other.createdAt },
+    { kind: "message", message: standalone, timeBreak: false },
+    {
+      ...routine,
+      id: "r5",
+      manual: false,
+      quiet: false,
+      count: 1,
+      reports: [],
+      start: standalone.createdAt,
+      end: standalone.createdAt,
+    },
+    { kind: "message", message: user, timeBreak: true },
+    { kind: "message", message: laterReply, timeBreak: false },
+    {
+      ...routine,
+      id: "r6",
+      manual: false,
+      quiet: false,
+      count: 1,
+      reports: [],
+      start: failed.createdAt,
+      end: failed.createdAt,
+    },
+    {
+      kind: "failure",
+      id: failed.id,
+      text: failed.text,
+      count: 1,
+      start: failed.createdAt,
+      end: failed.createdAt,
+    },
+    { kind: "message", message: afterError, timeBreak: true },
+  ]);
+  expect(groupBotChat(messages.slice(2, 9), "last")).toMatchObject([
+    { kind: "routine", id: "r2", count: 1 },
+    { kind: "routine", id: "r3" },
+    { kind: "routine", id: "r4", reports: [reply, secondReply] },
+  ]);
+  const [folded, byHand, answered] = groupBotChat(messages);
+  expect([folded, byHand, answered].map((row) => row && botRoutineNote(row))).toEqual([
+    "Nothing new ×2",
+    "By hand, nothing new",
+    null,
+  ]);
+});
+
+it("keeps an interleaved reply out of a newly queued or assigned routine card", () => {
+  const user = { ...said, role: "user", id: "u", turnRunId: "A" } as const;
+  const routine = {
+    ...said,
+    role: "event",
+    id: "first",
+    text: 'Routine "First" triggered',
+    turnRunId: "B",
+    event: { kind: "routine" },
+  } as const;
+  const reply = { ...said, id: "reply", text: "Answer", turnRunId: "A" } as const;
+  const secondRoutine = { ...routine, id: "second", text: 'Routine "Second" triggered' };
+  const report = { ...said, id: "report", text: "Report", turnRunId: "B" } as const;
+  expect(groupBotChat([user, { ...routine, turnRunId: null }, reply])).toMatchObject([
+    { kind: "message", message: user },
+    { kind: "routine", reports: [] },
+    { kind: "message", message: reply },
+  ]);
+  expect(groupBotChat([user, routine, reply, secondRoutine, report], "last")).toMatchObject([
+    { kind: "message", message: user },
+    { kind: "routine", id: routine.id, reports: [] },
+    { kind: "message", message: reply },
+    { kind: "routine", id: secondRoutine.id, reports: [report] },
+  ]);
+  expect(groupBotChat([routine, { ...report, turnAnswersUser: true }])).toMatchObject([
+    { kind: "routine", reports: [] },
+    { kind: "message", message: report },
+  ]);
+  const mixedUser = { ...user, turnRunId: "B" };
+  expect(groupBotChat([routine, mixedUser, report])).toMatchObject([
+    { kind: "routine", reports: [] },
+    { kind: "message", message: mixedUser },
+    { kind: "message", message: report },
+  ]);
+});
+
+it("includes a second date only when failures cross local midnight", () => {
+  const first = "2026-11-29T20:21:00Z";
+  const second = "2026-11-29T20:31:00Z";
+  const following = "2026-11-30T20:31:00Z";
+  const clock = (iso: string) => iso.slice(11, 16);
+  const full = (iso: string) => `${iso.slice(8, 10)} Nov ${clock(iso)}`;
+  const utcDay = (epochMs: number) => String(Math.floor(epochMs / 86_400_000));
+  expect(botFailureTime(first, first, full, clock, utcDay)).toBe("29 Nov 20:21");
+  expect(botFailureTime(first, second, full, clock, utcDay)).toBe("29 Nov 20:21–20:31");
+  expect(botFailureTime(first, following, full, clock, utcDay)).toBe("29 Nov 20:21–30 Nov 20:31");
+});
+
+describe("Workspace", () => {
+  it("cards open items and live loose threads as Active, the rest as Done, newest first", () => {
+    const item = (
+      id: number,
+      status: BotWorkspace["items"][number]["status"],
+      setAside = false,
+      updatedAt: string = said.createdAt,
+    ) => ({
+      id,
+      status,
+      setAside,
+      title: String(id),
+      note: "",
+      updatedAt,
+    });
+    const thread = (
+      threadId: string,
+      itemId: number | null,
+      status: string,
+      takenOver = false,
+    ) => ({
+      threadId,
+      itemId,
+      status,
+      takenOver,
+      title: null,
+      createdAt: said.createdAt,
+      follow: "now" as const,
+    });
+    const waiting = item(1, "waiting");
+    const aside = item(2, "open", true, "2026-11-29T12:00:00Z");
+    const doneEarlier = item(3, "done", false, "2026-11-29T11:00:00Z");
+    const doneAside = item(4, "done", true, "2026-11-29T10:00:00Z");
+    const doneLater = item(5, "done", false, "2026-11-29T13:00:00Z");
+    const followUp = { ...doneEarlier, followUp: { delegationId: "d" } };
+    const linked = thread("a", 1, "starting");
+    const owned = thread("b", 1, "completed", true);
+    const unlinked = thread("c", null, "waiting");
+    const stopped = thread("d", 1, "failed");
+    const finished = thread("e", null, "completed");
+    expect(
+      partitionBotWorkspace({
+        items: [waiting, doneEarlier, aside, doneAside, doneLater],
+        threads: [
+          linked,
+          owned,
+          unlinked,
+          stopped,
+          finished,
+          thread("f", 2, "running"),
+          thread("g", 3, "completed"),
+          thread("h", 99, "queued"),
+          thread("i", 5, "completed"),
+          thread("j", 5, "failed"),
+        ],
+        routines: [],
+      }),
+    ).toEqual({
+      active: [
+        { kind: "item", item: waiting, status: "in-progress", threads: [stopped, owned, linked] },
+        { kind: "thread", thread: unlinked },
+      ],
+      routines: [],
+      done: [
+        {
+          kind: "item",
+          item: doneLater,
+          threads: [thread("j", 5, "failed"), thread("i", 5, "completed")],
+        },
+        { kind: "item", item: aside, threads: [thread("f", 2, "running")] },
+        { kind: "item", item: doneEarlier, threads: [thread("g", 3, "completed")] },
+        { kind: "item", item: doneAside, threads: [] },
+        { kind: "thread", thread: finished },
+      ],
+    });
+    expect(
+      [doneLater, aside, followUp, { ...followUp, status: "open" as const }].map(canReopenBotItem),
+    ).toEqual([true, true, false, true]);
+    expect([linked, owned, stopped].map(({ status }) => botWorkspaceThreadState(status))).toEqual([
+      "active",
+      "finished",
+      "stopped",
+    ]);
+  });
+
+  it("orders active work by live needs and activity before recency", () => {
+    const at = (day: number) => `2026-11-${day}T10:00:00Z`;
+    const items = Array.from({ length: 7 }, (_, index) => ({
+      id: index + 1,
+      title: `Item ${index + 1}`,
+      note: "",
+      status: index === 0 || index === 2 || index === 4 ? ("waiting" as const) : ("open" as const),
+      updatedAt: at(index + 10),
+      setAside: index === 6,
+    }));
+    const thread = (threadId: string, itemId: number | null, status: string) => ({
+      threadId,
+      itemId,
+      status,
+      takenOver: false,
+      title: threadId,
+      createdAt: at(10),
+      follow: "now" as const,
+    });
+    const live = (status: BotWorkspaceThreadLiveState["status"], updatedAt = at(10)) => ({
+      status,
+      startedAt: null,
+      updatedAt,
+    });
+    const { active, routines, done } = partitionBotWorkspace(
+      {
+        items,
+        threads: [
+          thread("also-running", 1, "running"),
+          thread("approval", 1, "completed"),
+          thread("input", 2, "running"),
+          thread("working", 3, "completed"),
+          thread("fallback", 4, "running"),
+          thread("ready", 5, "running"),
+          thread("failed", 6, "running"),
+          thread("aside", 7, "running"),
+          { ...thread("routine", null, "completed"), routineId: 5 },
+          { ...thread("routine-input", null, "completed"), routineId: 5 },
+          { ...thread("routine-takeover", null, "completed"), routineId: 5, takenOver: true },
+          { ...thread("routine-finished", null, "completed"), routineId: 5 },
+          { ...thread("removed-routine-finished", null, "completed"), routineId: 99 },
+          { ...thread("handback", null, "completed"), takenOver: true, routineId: 99 },
+          thread("stale", null, "running"),
+        ],
+        routines: [
+          {
+            id: 5,
+            title: "Daily review",
+            prompt: "",
+            schedule: { type: "every", minutes: 60 },
+            nextDueAt: null,
+          },
+        ],
+      },
+      new Map([
+        ["approval", live("approval")],
+        ["input", live("input")],
+        ["working", live("working")],
+        ["ready", live("ready")],
+        ["failed", live("failed")],
+        ["aside", live("approval")],
+        ["routine", live("working", at(14))],
+        ["routine-input", live("input")],
+        ["stale", live("ready")],
+      ]),
+    );
+    expect(
+      active.map((card) =>
+        card.kind === "item"
+          ? [card.item.id, card.status]
+          : [card.thread.threadId, card.routineTitle],
+      ),
+    ).toEqual([
+      [2, "needs-you"],
+      [1, "needs-you"],
+      [4, "in-progress"],
+      [3, "in-progress"],
+      [5, "waiting"],
+      [6, undefined],
+      ["handback", undefined],
+    ]);
+    expect(
+      routines.map(({ routine, threads }) => [routine.id, threads.map((t) => t.threadId)]),
+    ).toEqual([[5, ["routine-takeover", "routine-input", "routine"]]]);
+    expect(done).toMatchObject([
+      { kind: "item", item: { id: 7 } },
+      { kind: "thread", thread: { threadId: "stale" } },
+      { kind: "thread", thread: { threadId: "removed-routine-finished" } },
+      {
+        kind: "thread",
+        thread: { threadId: "routine-finished" },
+        routineTitle: "Daily review",
+      },
+    ]);
+    expect(done[2]).not.toHaveProperty("routineTitle");
+  });
+
+  it("groups Done by local midnight and a rolling seven-day boundary using the sort time", () => {
+    const timeZone = DateTime.zoneMakeLocal();
+    const localEpoch = (time: string) =>
+      DateTime.toEpochMillis(
+        DateTime.makeZonedUnsafe(`${time}Z`, { timeZone, adjustForTimeZone: true }),
+      );
+    const now = localEpoch("2026-11-04T12:30:00");
+    const midnight = localEpoch("2026-11-04T00:00:00");
+    const weekAgo = localEpoch("2026-10-28T12:30:00");
+    const threadCard = (threadId: string, time: number): BotWorkspaceCard => ({
+      kind: "thread",
+      thread: {
+        threadId,
+        itemId: null,
+        status: "completed",
+        takenOver: false,
+        title: null,
+        createdAt: DateTime.formatIso(DateTime.makeUnsafe(time)),
+        follow: "now",
+      },
+    });
+    const today: BotWorkspaceCard = {
+      kind: "item",
+      item: {
+        id: 1,
+        title: "Today",
+        status: "done",
+        note: "",
+        setAside: false,
+        updatedAt: DateTime.formatIso(DateTime.makeUnsafe(midnight)),
+      },
+      threads: [],
+    };
+    const beforeMidnight = threadCard("before midnight", midnight - 1);
+    const weekBoundary = threadCard("week boundary", weekAgo);
+    const older = threadCard("before week boundary", weekAgo - 1);
+    expect(groupBotWorkspaceDone([today, beforeMidnight, weekBoundary, older], now)).toEqual([
+      { title: "Today", cards: [today] },
+      { title: "This week", cards: [beforeMidnight, weekBoundary] },
+      { title: "Older", cards: [older] },
+    ]);
+    expect(groupBotWorkspaceDone([older], now)).toEqual([{ title: "Older", cards: [older] }]);
+  });
+
+  it("formats elapsed run time at minute precision", () => {
+    const start = "2026-11-29T10:00:30Z";
+    expect(formatBotWorkspaceRunDuration(start, Date.parse("2026-11-29T10:00:00Z"))).toBe("0m");
+    expect(formatBotWorkspaceRunDuration(start, Date.parse("2026-11-29T10:26:00Z"))).toBe("25m");
+    expect(formatBotWorkspaceRunDuration(start, Date.parse("2026-11-29T11:26:00Z"))).toBe("1h 25m");
+  });
+
+  it("formats interval and daily schedules, including selected weekdays and legacy daily data", () => {
+    expect(botScheduleLabel({ type: "every", minutes: 90 })).toBe("Every 90 min");
+    for (const weekdays of [[], [1, 2, 3, 4, 5, 6, 7]]) {
+      expect(botScheduleLabel({ type: "daily", time: "09:00", weekdays })).toBe("Daily 09:00");
+    }
+    expect(botScheduleLabel({ type: "daily", time: "09:00" })).toBe("Daily 09:00");
+    expect(botScheduleLabel({ type: "daily", time: "09:00", weekdays: [1, 5, 7] })).toBe(
+      "Mon, Fri, Sun 09:00",
+    );
+  });
+
+  it("encodes a note's bot and file name while preserving the server's kind", () => {
+    expect(botNotePath("bot/one", "shared-skill", "my skill & tools")).toBe(
+      "/bots/note?botId=bot%2Fone&kind=shared-skill&name=my%20skill%20%26%20tools",
+    );
+  });
+});

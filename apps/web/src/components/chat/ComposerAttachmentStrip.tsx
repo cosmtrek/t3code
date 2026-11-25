@@ -186,7 +186,8 @@ export function ComposerAttachmentMediaRow({
   readonly attachmentDraftTarget: ScopedThreadRef | DraftId;
   readonly canOperateThread: boolean;
   readonly onCopySnapshot: (imageId: string) => Promise<void>;
-  readonly onSaveImageEdit: (imageId: string, file: File) => Promise<EditedImage | null>;
+  /** Absent where the draft cannot replace an image, such as the bot composer. */
+  readonly onSaveImageEdit?: (imageId: string, file: File) => Promise<EditedImage | null>;
   readonly onExpandImage: (preview: ExpandedImagePreview) => void;
   readonly onFileOpen: (attachment: ChatFileAttachment) => void;
   readonly onRemoveImage: (imageId: string) => void;

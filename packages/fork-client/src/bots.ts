@@ -1,0 +1,827 @@
+import type { ChatAttachment, ModelSelection, RuntimeMode } from "@t3tools/contracts";
+import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import type { ThreadLink } from "@t3tools/shared/threadLinks";
+import * as DateTime from "effect/DateTime";
+
+export function botInitial(name: string): string {
+  const [initial] = name.trim();
+  return initial?.toUpperCase() ?? "?";
+}
+
+/** Responses of `/api/fork/bots/*`, mirrored from apps/server/src/fork/bot. */
+export interface BotSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly sortIndex: number | null;
+  readonly modelSelection: ModelSelection;
+  readonly working: boolean;
+  readonly paused: boolean;
+  readonly lastMessage:
+    | (Pick<BotChatMessage, "role" | "text" | "createdAt"> & {
+        readonly threadLinks?: ReadonlyArray<ThreadLink & { readonly label?: string }>;
+      })
+    | null;
+  /** Its posts the user has not seen. */
+  readonly unread: number;
+  /** Its questions waiting for the user. */
+  readonly questions: number;
+  /** Its own thread, which the sidebar leaves out: the bot's row stands for it. */
+  readonly workThreadId: string | null;
+}
+
+export interface ReorderBotsInput {
+  readonly positions: ReadonlyArray<{ readonly botId: string; readonly index: number }>;
+}
+
+export function mergeBotListings<Listing extends { readonly bots: ReadonlyArray<BotSummary> }>(
+  listings: ReadonlyArray<Listing>,
+) {
+  return listings
+    .flatMap((listing) => listing.bots.map((bot) => ({ listing, bot })))
+    .sort(({ bot: left }, { bot: right }) => {
+      const leftIndex = left.sortIndex ?? Infinity;
+      const rightIndex = right.sortIndex ?? Infinity;
+      return leftIndex === rightIndex ? 0 : leftIndex - rightIndex;
+    });
+}
+
+export type BotPermission = "allow" | "ask";
+
+/** One connector instance, as this bot may use it. */
+export interface BotConnectorSettings {
+  readonly enabled: boolean;
+  /** Per write operation; one missing here asks. */
+  readonly permissions: Readonly<Record<string, BotPermission>>;
+  /** The kind's own settings; for chat: `signature`, `mentions`. */
+  readonly config: Readonly<Record<string, unknown>>;
+}
+
+export interface BotSettings {
+  readonly turnsPerDay: number;
+  readonly runtimeMode: RuntimeMode;
+  /** What threads it starts run on unless it names another; null is its own model. */
+  readonly threadModel: ModelSelection | null;
+  /** By instance id; one missing here is off. */
+  readonly connectors: Readonly<Record<string, BotConnectorSettings>>;
+}
+
+/** A connector instance of the environment, such as a chat channel, for a bot's settings. */
+export interface BotConnectorInstance {
+  /** Also its `t3bot` command. */
+  readonly id: string;
+  readonly kind: string;
+  readonly name: string;
+  readonly status: "ok" | "degraded" | "down";
+  readonly reason: string | null;
+  /** Its writes, each allow or ask per bot. */
+  readonly operations: ReadonlyArray<{ readonly id: string; readonly label: string }>;
+  /** What its kind adds; for chat, the bot that wakes on the user's mentions there now. */
+  readonly info: Readonly<Record<string, unknown>>;
+}
+
+/** An action the bot asked to take; approving runs exactly it. */
+export interface BotQuestion {
+  readonly id: number;
+  /** What it would do, then a blank line and the details (prompt, message, role). */
+  readonly text: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+}
+
+interface BotChatSource {
+  readonly channelId: string;
+  readonly conversationId: string;
+  readonly messageId: string;
+}
+
+export type BotChatEvent =
+  | { readonly kind: "routine" }
+  | { readonly kind: "routine-quiet" }
+  | (BotChatSource & {
+      readonly kind: "handoff";
+      readonly channelName: string;
+      readonly conversationName: string;
+      readonly instructions?: string;
+      readonly openUrl?: string;
+    })
+  | (BotChatSource & {
+      readonly kind: "sent";
+      /** Absent on receipts recorded before the channel name was kept. */
+      readonly channelName?: string;
+    });
+
+export interface BotChatMessage {
+  readonly id: string;
+  readonly seq?: number;
+  /** `event`: a line the service wrote, such as a routine the bot ran. */
+  readonly role: "user" | "bot" | "error" | "event";
+  readonly text: string;
+  readonly createdAt: string;
+  /** The turn that took this input or produced this output. */
+  readonly turnRunId: string | null;
+  readonly turnAnswersUser?: boolean;
+  readonly event?: BotChatEvent;
+  /** Pages its work thread showed with `html_render`, drawn above the text. */
+  readonly renders?: ReadonlyArray<HtmlRenderReference>;
+  readonly attachments?: ReadonlyArray<ChatAttachment>;
+}
+
+export interface BotChatPage {
+  /** Oldest first. */
+  readonly chat: ReadonlyArray<BotChatMessage>;
+  readonly hasOlder: boolean;
+  readonly beforeSeq: number | null;
+}
+
+type BotChatTail = Pick<BotChatPage, "chat"> & Partial<Omit<BotChatPage, "chat">>;
+
+export interface BotActivity {
+  readonly text: string;
+  readonly threadId: string;
+  /** A tool call's item as JSON; absent when the line is a message's. */
+  readonly step?: unknown;
+}
+
+export interface BotChatView extends BotChatTail {
+  readonly workspacePath: string;
+  readonly bot: {
+    readonly id: string;
+    readonly name: string;
+    readonly modelSelection: ModelSelection;
+    readonly workThreadId: string | null;
+    readonly paused: boolean;
+  };
+  /** When it started on what it works on: its turn, then the threads it follows `now`. */
+  readonly workingSince: string | null;
+  /** The latest message or tool call of the thread working on it; null while idle. */
+  readonly activity: BotActivity | null;
+  readonly questions: ReadonlyArray<BotQuestion>;
+}
+
+export interface BotWorkspace {
+  readonly bot: {
+    readonly settings: BotSettings;
+    readonly lastTurnDay: string | null;
+    readonly turnsToday: number;
+  };
+  readonly role: string;
+  readonly items: ReadonlyArray<{
+    readonly id: number;
+    readonly title: string;
+    readonly titlePending?: true;
+    readonly status: "open" | "waiting" | "done";
+    readonly note: string;
+    readonly initialInstructions?: string;
+    readonly updatedAt: string;
+    readonly setAside: boolean;
+    /** Set for an inbox follow-up; once done it is settled and cannot reopen. */
+    readonly followUp?: { readonly delegationId: string };
+  }>;
+  /** Bot-owned threads that are unarchived and unsettled. If the thread snapshot is unavailable, includes all registered threads with null titles. */
+  readonly threads: ReadonlyArray<{
+    readonly threadId: string;
+    readonly itemId: number | null;
+    readonly routineId?: number | null;
+    readonly follow: "now" | "attention" | "routine";
+    readonly title: string | null;
+    readonly createdAt: string;
+    /** Its latest run's status, as the bot last saw it. */
+    readonly status: string;
+    /** The user typed in it; it is theirs until they hand it back. */
+    readonly takenOver: boolean;
+  }>;
+  readonly routines: ReadonlyArray<{
+    readonly id: number;
+    readonly title: string;
+    readonly prompt: string;
+    readonly schedule:
+      | { readonly type: "daily"; readonly time: string; readonly weekdays?: ReadonlyArray<number> }
+      | { readonly type: "every"; readonly minutes: number };
+    readonly nextDueAt: string | null;
+  }>;
+  readonly memory: ReadonlyArray<{ readonly id: number; readonly text: string }>;
+  /** The folder the bot keeps longer notes in, and its files, newest first. */
+  readonly notesPath: string;
+  readonly notes: ReadonlyArray<{
+    readonly name: string;
+    readonly bytes: number;
+    readonly updatedAt: string;
+  }>;
+  /** Skills the bot wrote: its own first, then those every bot shares. */
+  readonly skills: ReadonlyArray<{
+    readonly name: string;
+    readonly description: string;
+    readonly shared: boolean;
+    readonly folder: string;
+    readonly path: string;
+  }>;
+  /** The environment's connector instances, such as its chat channels. */
+  readonly connectors: ReadonlyArray<BotConnectorInstance>;
+}
+
+export type BotWorkspaceTab = "work" | "profile";
+
+export type BotDetail = BotChatView & BotWorkspace;
+
+export function embeddedBotWorkspace(chat: BotChatView | null): BotWorkspace | null {
+  return chat !== null && "items" in chat ? (chat as BotDetail) : null;
+}
+
+export interface LoadedBotChat {
+  readonly key: string;
+  readonly chat: ReadonlyArray<BotChatMessage>;
+  readonly beforeSeq: number | null;
+  readonly generation: number;
+}
+
+function sameChatMessage(previous: BotChatMessage, next: BotChatMessage): boolean {
+  return (
+    previous.seq === next.seq &&
+    previous.role === next.role &&
+    previous.createdAt === next.createdAt &&
+    previous.text === next.text &&
+    previous.turnRunId === next.turnRunId &&
+    previous.turnAnswersUser === next.turnAnswersUser &&
+    JSON.stringify(previous.event) === JSON.stringify(next.event) &&
+    JSON.stringify(previous.attachments) === JSON.stringify(next.attachments) &&
+    JSON.stringify(previous.renders) === JSON.stringify(next.renders)
+  );
+}
+
+export function mergeBotChat(
+  previous: LoadedBotChat | null,
+  key: string,
+  page: BotChatTail,
+  older = false,
+): LoadedBotChat {
+  const pageable =
+    page.beforeSeq !== undefined &&
+    page.hasOlder !== undefined &&
+    page.chat.every((message) => message.seq !== undefined);
+  const beforeSeq = pageable && page.hasOlder ? (page.beforeSeq ?? null) : null;
+  const first = page.chat[0]?.seq;
+  const previousLast = previous?.chat.at(-1)?.seq;
+  if (
+    previous === null ||
+    previous.key !== key ||
+    !pageable ||
+    (!older && (first === undefined || previousLast === undefined || first > previousLast + 1))
+  ) {
+    return { key, chat: page.chat, beforeSeq, generation: (previous?.generation ?? 0) + 1 };
+  }
+
+  const messages = new Map(previous.chat.map((message) => [message.id, message]));
+  for (const message of page.chat) {
+    const existing = messages.get(message.id);
+    if (existing === undefined || (!older && !sameChatMessage(existing, message))) {
+      messages.set(message.id, message);
+    }
+  }
+  const chat = Array.from(messages.values()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  return {
+    key,
+    chat: chat.every((message, index) => message === previous.chat[index]) ? previous.chat : chat,
+    beforeSeq: older ? beforeSeq : previous.beforeSeq,
+    generation: previous.generation,
+  };
+}
+
+type WorkspaceThread = BotWorkspace["threads"][number];
+
+const ACTIVE_RUN = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const STOPPED_RUN = new Set(["failed", "interrupted", "cancelled"]);
+
+export function botWorkspaceThreadState(status: string) {
+  return ACTIVE_RUN.has(status) ? "active" : STOPPED_RUN.has(status) ? "stopped" : "finished";
+}
+
+export interface BotWorkspaceThreadLiveState {
+  readonly status:
+    | "approval"
+    | "input"
+    | "request"
+    | "preparing"
+    | "working"
+    | "waiting"
+    | "failed"
+    | "limited"
+    | "ready";
+  readonly startedAt: string | null;
+  readonly updatedAt: string;
+}
+
+export type BotWorkspaceThreadStatus =
+  | BotWorkspaceThreadLiveState["status"]
+  | ReturnType<typeof botWorkspaceThreadState>;
+
+export function isBotWorkspaceThreadWorking(status: BotWorkspaceThreadStatus) {
+  return status === "active" || status === "preparing" || status === "working";
+}
+
+export function formatBotWorkspaceRunDuration(startedAt: string, now: number): string {
+  const minutes = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 60_000));
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+export const BOT_WORKSPACE_ITEM_LABELS = {
+  "needs-you": "Needs you",
+  "in-progress": "In progress",
+  waiting: "Waiting on others",
+} as const;
+
+type BotWorkspaceItemStatus = keyof typeof BOT_WORKSPACE_ITEM_LABELS;
+
+const STATUS_PRIORITY = { "needs-you": 0, "in-progress": 1, waiting: 2, none: 3 } as const;
+
+function threadItemStatus(status: BotWorkspaceThreadStatus): BotWorkspaceItemStatus | null {
+  if (status === "approval" || status === "input") return "needs-you";
+  return isBotWorkspaceThreadWorking(status) ? "in-progress" : null;
+}
+
+/** One card in Active or Done: an item with every thread it ran, or a thread of no item. */
+export type BotWorkspaceCard =
+  | {
+      readonly kind: "item";
+      readonly item: BotWorkspace["items"][number];
+      readonly status?: BotWorkspaceItemStatus;
+      /** Newest first. */
+      readonly threads: ReadonlyArray<WorkspaceThread>;
+    }
+  | {
+      readonly kind: "thread";
+      readonly thread: WorkspaceThread;
+      readonly routineTitle?: string;
+    };
+
+const cardTime = (
+  card: BotWorkspaceCard,
+  liveStates?: ReadonlyMap<string, BotWorkspaceThreadLiveState>,
+) =>
+  card.kind === "item"
+    ? card.item.updatedAt
+    : (liveStates?.get(card.thread.threadId)?.updatedAt ?? card.thread.createdAt);
+
+/**
+ * Files live threads under their routine when it still exists. Active holds open items and live
+ * loose threads. Done holds settled items and finished threads without an item.
+ * Active puts the most pressing work first, then orders by recency within each priority.
+ * Threads of an item the bot no longer lists are left out.
+ */
+export function partitionBotWorkspace(
+  workspace: Pick<BotWorkspace, "items" | "threads" | "routines">,
+  liveStates?: ReadonlyMap<string, BotWorkspaceThreadLiveState>,
+) {
+  const statusOf = (thread: WorkspaceThread) =>
+    liveStates?.get(thread.threadId)?.status ?? botWorkspaceThreadState(thread.status);
+  const threadsByItem = new Map(workspace.items.map((item) => [item.id, [] as WorkspaceThread[]]));
+  const loose: WorkspaceThread[] = [];
+  for (const thread of workspace.threads.toReversed()) {
+    if (thread.itemId === null) loose.push(thread);
+    else threadsByItem.get(thread.itemId)?.push(thread);
+  }
+  const active: BotWorkspaceCard[] = [];
+  const done: BotWorkspaceCard[] = [];
+  for (const item of workspace.items) {
+    const threads = threadsByItem.get(item.id) ?? [];
+    const card = { kind: "item" as const, item, threads };
+    if (item.status === "done" || item.setAside) {
+      done.push(card);
+      continue;
+    }
+    let status: BotWorkspaceItemStatus | null = item.status === "waiting" ? "waiting" : null;
+    for (const thread of threads) {
+      const candidate = threadItemStatus(statusOf(thread));
+      if (candidate !== null && STATUS_PRIORITY[candidate] < STATUS_PRIORITY[status ?? "none"]) {
+        status = candidate;
+      }
+    }
+    active.push(status === null ? card : { ...card, status });
+  }
+  const routines = workspace.routines.map((routine) => ({
+    routine,
+    threads: [] as WorkspaceThread[],
+  }));
+  const routinesById = new Map(routines.map((entry) => [entry.routine.id, entry]));
+  for (const thread of loose) {
+    const live = thread.takenOver || threadItemStatus(statusOf(thread)) !== null;
+    const routine = thread.routineId == null ? undefined : routinesById.get(thread.routineId);
+    if (live && routine) {
+      routine.threads.push(thread);
+      continue;
+    }
+    (live ? active : done).push({
+      kind: "thread",
+      thread,
+      ...(routine === undefined ? {} : { routineTitle: routine.routine.title }),
+    });
+  }
+  const priority = (card: BotWorkspaceCard) =>
+    STATUS_PRIORITY[
+      (card.kind === "item" ? card.status : threadItemStatus(statusOf(card.thread))) ?? "none"
+    ];
+  const newestFirst = (a: BotWorkspaceCard, b: BotWorkspaceCard) =>
+    cardTime(b).localeCompare(cardTime(a));
+  return {
+    active: active.sort(
+      (a, b) =>
+        priority(a) - priority(b) ||
+        Date.parse(cardTime(b, liveStates)) - Date.parse(cardTime(a, liveStates)),
+    ),
+    routines,
+    done: done.sort(newestFirst),
+  };
+}
+
+export function groupBotWorkspaceDone(cards: ReadonlyArray<BotWorkspaceCard>, now: number) {
+  const localNow = DateTime.makeZonedUnsafe(now, { timeZone: DateTime.zoneMakeLocal() });
+  const localToday = DateTime.startOf(localNow, "day");
+  const today = DateTime.toEpochMillis(localToday);
+  const tomorrow = DateTime.toEpochMillis(
+    DateTime.startOf(DateTime.add(localToday, { days: 1 }), "day"),
+  );
+  const weekAgo = DateTime.toEpochMillis(DateTime.subtract(localNow, { days: 7 }));
+  const groups = [
+    { title: "Today", cards: [] as BotWorkspaceCard[] },
+    { title: "This week", cards: [] as BotWorkspaceCard[] },
+    { title: "Older", cards: [] as BotWorkspaceCard[] },
+  ] as const;
+  for (const card of cards) {
+    const time = Date.parse(cardTime(card));
+    if (time >= today && time < tomorrow) groups[0].cards.push(card);
+    else if (time >= weekAgo && time < today) groups[1].cards.push(card);
+    else groups[2].cards.push(card);
+  }
+  return groups.filter((group) => group.cards.length > 0);
+}
+
+/** A settled inbox follow-up cannot reopen; anything else in Done can. */
+export function canReopenBotItem(item: BotWorkspace["items"][number]) {
+  return !(item.status === "done" && item.followUp);
+}
+
+export function enabledBotConnectors(profile: BotWorkspace) {
+  return profile.connectors.filter(
+    (instance) => profile.bot.settings.connectors[instance.id]?.enabled === true,
+  );
+}
+
+const DAY_NAMES = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+export function botScheduleLabel(schedule: BotWorkspace["routines"][number]["schedule"]) {
+  if (schedule.type === "every") return `Every ${schedule.minutes} min`;
+  const days = schedule.weekdays;
+  return !days || days.length === 0 || days.length === 7
+    ? `Daily ${schedule.time}`
+    : `${days.map((day) => DAY_NAMES[day]).join(", ")} ${schedule.time}`;
+}
+
+export type BotNoteKind = "note" | "skill" | "shared-skill";
+
+export function botNotePath(botId: string, kind: BotNoteKind, name: string) {
+  return `/bots/note?botId=${encodeURIComponent(botId)}&kind=${kind}&name=${encodeURIComponent(name)}`;
+}
+
+/**
+ * A bot row's one status, the most pressing: a question, its work thread waiting on the user,
+ * unread posts, work under way, paused, or its age. `blocked` is the work thread's status only
+ * when it waits on the user; each client names those statuses its own way.
+ */
+export type BotRowStatus<Blocked extends string> =
+  | { readonly kind: "question" }
+  | { readonly kind: "blocked"; readonly status: Blocked }
+  | { readonly kind: "unread"; readonly count: number }
+  | { readonly kind: "working" }
+  | { readonly kind: "paused" }
+  | { readonly kind: "age"; readonly at: string }
+  | { readonly kind: "none" };
+
+export function botRowStatus<Blocked extends string>(
+  bot: BotSummary,
+  blocked: Blocked | null,
+): BotRowStatus<Blocked> {
+  if (bot.questions > 0) return { kind: "question" };
+  if (blocked !== null) return { kind: "blocked", status: blocked };
+  if (bot.unread > 0) return { kind: "unread", count: bot.unread };
+  if (bot.working) return { kind: "working" };
+  if (bot.paused) return { kind: "paused" };
+  return bot.lastMessage ? { kind: "age", at: bot.lastMessage.createdAt } : { kind: "none" };
+}
+
+/** What a collapsed Bots group shows for its hidden rows, most pressing first. */
+export type BotAttention = "attention" | "failed" | "unread" | "working";
+
+export function botAttention(status: BotRowStatus<string>): BotAttention | null {
+  switch (status.kind) {
+    case "question":
+      return "attention";
+    case "blocked":
+      return status.status === "failed" ? "failed" : "attention";
+    case "unread":
+      return "unread";
+    case "working":
+      return "working";
+    default:
+      return null;
+  }
+}
+
+/** Each bot's own work thread, as `environmentId:threadId`; lists leave these out. */
+export function botWorkThreadKeys(
+  listings: ReadonlyArray<{
+    readonly environmentId: string;
+    readonly bots: ReadonlyArray<BotSummary>;
+  }>,
+): ReadonlyArray<string> {
+  return listings.flatMap((listing) =>
+    listing.bots.flatMap((bot) =>
+      bot.workThreadId === null ? [] : [`${listing.environmentId}:${bot.workThreadId}`],
+    ),
+  );
+}
+
+/** Posts made together, such as a reply and the pages it showed, read as one. */
+const SAME_POST_MS = 5_000;
+const LONG_GAP_MS = 10 * 60_000;
+const localDay = new Intl.DateTimeFormat("en-CA");
+
+/**
+ * Whether the chat marks the time above `message`: when the bot posts again without the user
+ * writing in between (a follow-up, a report, a routine), after a long gap, or on a new day.
+ */
+export function startsChatBreak(
+  previous: Pick<BotChatMessage, "role" | "createdAt"> | undefined,
+  message: Pick<BotChatMessage, "role" | "createdAt">,
+  dayOf: (epochMs: number) => string = localDay.format,
+): boolean {
+  if (previous === undefined) return false;
+  const before = Date.parse(previous.createdAt);
+  const at = Date.parse(message.createdAt);
+  const gap = at - before;
+  if (Number.isNaN(gap)) return false;
+  if (gap >= LONG_GAP_MS || dayOf(at) !== dayOf(before)) return true;
+  // An event line, such as the routine a post answers, already marks the time.
+  if (previous.role === "event") return false;
+  return previous.role !== "user" && message.role !== "user" && gap >= SAME_POST_MS;
+}
+
+/** A message the user sent that no read has carried yet: the chat shows it at once. */
+export interface PendingBotMessage {
+  readonly key: string;
+  readonly text: string;
+  readonly createdAt: string;
+  readonly messageId?: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment>;
+  readonly failed: boolean;
+}
+
+export type ShownBotMessage = BotChatMessage & { readonly pending?: PendingBotMessage };
+
+export type BotChatRow =
+  | { readonly kind: "message"; readonly message: ShownBotMessage; readonly timeBreak: boolean }
+  | {
+      readonly kind: "handoff";
+      readonly id: string;
+      readonly message: BotChatMessage & {
+        readonly event: Extract<BotChatEvent, { readonly kind: "handoff" }>;
+      };
+    }
+  | {
+      readonly kind: "sent";
+      readonly id: string;
+      readonly message: BotChatMessage & {
+        readonly event: Extract<BotChatEvent, { readonly kind: "sent" }>;
+      };
+    }
+  | {
+      readonly kind: "event";
+      readonly id: string;
+      readonly text: string;
+      readonly createdAt: string;
+    }
+  | {
+      /** One routine run, or back-to-back runs of one routine that each had nothing to report. */
+      readonly kind: "routine";
+      readonly id: string;
+      readonly title: string;
+      readonly manual: boolean;
+      readonly quiet: boolean;
+      readonly start: string;
+      readonly end: string;
+      readonly count: number;
+      readonly reports: ReadonlyArray<BotChatMessage>;
+    }
+  | {
+      readonly kind: "failure";
+      readonly id: string;
+      readonly text: string;
+      readonly start: string;
+      readonly end: string;
+      readonly count: number;
+    };
+
+// The server writes these lines as plain text (see `fireRoutine` and `finishRun`), so older
+// history groups the same way without a migration.
+const ROUTINE_LINE = /^Routine "(.*)" (triggered|run by hand)$/s;
+const QUIET_ROUTINE_LINE = "Nothing new to report";
+
+export function botFailureLabel(text: string, count: number): string {
+  const label = text === "The turn ended: failed." ? "Turn failed" : text;
+  return count === 1 ? label : `${label} ×${count}`;
+}
+
+export function groupBotChat(
+  messages: ReadonlyArray<ShownBotMessage>,
+  // The newest line of a group keeps its row key when a history page extends the group upwards.
+  groupKey: "first" | "last" = "first",
+): ReadonlyArray<BotChatRow> {
+  const rows: BotChatRow[] = [];
+  const userRuns = new Set<string>();
+  const quietRuns = new Set<string>();
+  const lastRoutine = new Map<string, string>();
+  const reportsByRun = new Map<string, BotChatMessage[]>();
+  for (const message of messages) {
+    const runId = message.turnRunId;
+    if (runId === null) continue;
+    if (message.role === "user" || message.turnAnswersUser) userRuns.add(runId);
+    if (message.role === "event" && ROUTINE_LINE.test(message.text)) {
+      lastRoutine.set(runId, message.id);
+    }
+    if (message.event?.kind === "routine-quiet") quietRuns.add(runId);
+    if (message.role === "bot") {
+      const reports = reportsByRun.get(runId) ?? [];
+      reports.push(message);
+      reportsByRun.set(runId, reports);
+    }
+  }
+
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!;
+    const runId = message.turnRunId;
+    const event = message.event;
+    if (event?.kind === "handoff") {
+      rows.push({ kind: "handoff", id: message.id, message: { ...message, event } });
+      continue;
+    }
+    if (event?.kind === "sent") {
+      rows.push({ kind: "sent", id: message.id, message: { ...message, event } });
+      continue;
+    }
+    if (event?.kind === "routine-quiet") continue;
+    if (message.role === "bot" && runId !== null && lastRoutine.has(runId) && !userRuns.has(runId))
+      continue;
+    if (message.role === "event") {
+      const routine = ROUTINE_LINE.exec(message.text);
+      if (routine === null) {
+        rows.push({
+          kind: "event",
+          id: message.id,
+          text: message.text,
+          createdAt: message.createdAt,
+        });
+        continue;
+      }
+      const next = messages[index + 1];
+      const attributed = event?.kind === "routine" || runId !== null;
+      const quiet = attributed
+        ? runId !== null && quietRuns.has(runId) && !userRuns.has(runId)
+        : next?.role === "event" && next.event === undefined && next.text === QUIET_ROUTINE_LINE;
+      const reports: BotChatMessage[] = [];
+      if (attributed) {
+        if (runId !== null && lastRoutine.get(runId) === message.id && !userRuns.has(runId)) {
+          reports.push(...(reportsByRun.get(runId) ?? []));
+        }
+      } else if (quiet) {
+        index++;
+      } else {
+        let report = next;
+        while (report?.role === "bot" && report.turnRunId === null) {
+          reports.push(report);
+          index++;
+          report = messages[index + 1];
+        }
+      }
+      const title = routine[1]!;
+      const manual = routine[2] === "run by hand";
+      const previous = rows.at(-1);
+      if (
+        quiet &&
+        previous?.kind === "routine" &&
+        previous.quiet &&
+        previous.title === title &&
+        previous.manual === manual
+      ) {
+        rows[rows.length - 1] = {
+          ...previous,
+          id: groupKey === "last" ? message.id : previous.id,
+          end: message.createdAt,
+          count: previous.count + 1,
+        };
+      } else {
+        rows.push({
+          kind: "routine",
+          id: message.id,
+          title,
+          manual,
+          quiet,
+          start: message.createdAt,
+          end: message.createdAt,
+          count: 1,
+          reports,
+        });
+      }
+      continue;
+    }
+    if (message.role !== "error") {
+      rows.push({
+        kind: "message",
+        message,
+        timeBreak: startsChatBreak(messages[index - 1], message),
+      });
+      continue;
+    }
+    const previous = rows.at(-1);
+    if (previous?.kind === "failure" && previous.text === message.text) {
+      rows[rows.length - 1] = {
+        ...previous,
+        id: groupKey === "last" ? message.id : previous.id,
+        end: message.createdAt,
+        count: previous.count + 1,
+      };
+    } else {
+      rows.push({
+        kind: "failure",
+        id: message.id,
+        text: message.text,
+        start: message.createdAt,
+        end: message.createdAt,
+        count: 1,
+      });
+    }
+  }
+  return rows;
+}
+
+/** What a routine row says besides its title and time, such as "Nothing new ×3". */
+export function botRoutineNote(row: BotChatRow): string | null {
+  if (row.kind !== "routine") return null;
+  if (!row.quiet) return row.manual ? "By hand" : null;
+  const times = row.count === 1 ? "" : ` ×${row.count}`;
+  return row.manual ? `By hand, nothing new${times}` : `Nothing new${times}`;
+}
+
+export function botFailureTime(
+  start: string,
+  end: string,
+  formatDateTime: (iso: string) => string,
+  formatTime: (iso: string) => string,
+  dayOf: (epochMs: number) => string = localDay.format,
+): string {
+  const first = formatDateTime(start);
+  const from = Date.parse(start);
+  const until = Date.parse(end);
+  if (from === until || !Number.isFinite(from) || !Number.isFinite(until)) return first;
+  const sameDay = dayOf(from) === dayOf(until);
+  if (sameDay && formatTime(start) === formatTime(end)) return first;
+  return `${first}–${sameDay ? formatTime(end) : formatDateTime(end)}`;
+}
+
+let pendingCount = 0;
+
+export function pendingBotMessage(
+  text: string,
+  attachments?: ReadonlyArray<ChatAttachment>,
+): PendingBotMessage {
+  pendingCount += 1;
+  return {
+    key: `pending:${pendingCount}`,
+    text: text.trim(),
+    createdAt: DateTime.formatIso(DateTime.nowUnsafe()),
+    ...(attachments?.length ? { attachments } : {}),
+    failed: false,
+  };
+}
+
+/** The chat with the user's sent messages that a read has not carried yet. */
+export function withPendingMessages(
+  chat: ReadonlyArray<BotChatMessage>,
+  pending: ReadonlyArray<PendingBotMessage>,
+): ReadonlyArray<ShownBotMessage> {
+  if (pending.length === 0) return chat;
+  const carried = new Set(chat.map((message) => message.id));
+  const waiting = pending.filter(
+    (entry) => entry.failed || entry.messageId === undefined || !carried.has(entry.messageId),
+  );
+  if (waiting.length === 0) return chat;
+  return [
+    ...chat,
+    ...waiting.map((entry) => ({
+      id: entry.key,
+      role: "user" as const,
+      text: entry.text,
+      ...(entry.attachments ? { attachments: entry.attachments } : {}),
+      createdAt: entry.createdAt,
+      turnRunId: null,
+      pending: entry,
+    })),
+  ];
+}

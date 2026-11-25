@@ -3,6 +3,7 @@ import { useGT, useMessages } from "gt-react-native";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { ForkBotsGroup } from "../../fork/bots/ForkBotsGroup";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
@@ -374,6 +375,10 @@ export function HomeScreen(props: HomeScreenProps) {
     pickableProjectGroups(projectScopes),
     v2ProjectScopeKey,
   );
+  const botEnvironmentIds =
+    props.selectedEnvironmentId !== null
+      ? [props.selectedEnvironmentId]
+      : (v2ScopedProjectGroup?.projectRefs.map((projectRef) => projectRef.environmentId) ?? null);
   const v2ProjectTitleByProjectKey = useMemo(
     () =>
       new Map(
@@ -801,6 +806,7 @@ export function HomeScreen(props: HomeScreenProps) {
           onProjectChange={props.onProjectChange}
         />
       ) : null}
+      <ForkBotsGroup searching={hasSearchQuery} environmentIds={botEnvironmentIds} />
     </>
   );
 
@@ -846,6 +852,8 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
+        {listHeader}
+        <ForkBotsGroup searching={hasSearchQuery} environmentIds={botEnvironmentIds} />
         <View
           className="flex-1 items-center justify-center px-4"
           style={{ paddingBottom: insets.bottom }}

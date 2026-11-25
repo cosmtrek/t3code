@@ -66,7 +66,7 @@ export function ChunkedMarkdown(props: {
   readonly loading?: boolean;
   readonly cwd: string;
   readonly relativePath: string;
-  readonly threadRef: ScopedThreadRef;
+  readonly threadRef: ScopedThreadRef | undefined;
   readonly workspaceMutationId: string | null;
   readonly onTaskListChange?:
     | ((input: { readonly markerOffset: number; readonly checked: boolean }) => void)
@@ -89,8 +89,8 @@ export function ChunkedMarkdown(props: {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<LegendListRef | null>(null);
   const positionKey = previewPositionKey(
-    props.threadRef.environmentId,
-    props.threadRef.threadId,
+    props.threadRef?.environmentId ?? "",
+    props.threadRef?.threadId ?? "",
     props.cwd,
     props.relativePath,
   );

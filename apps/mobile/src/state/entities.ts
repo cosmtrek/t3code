@@ -247,6 +247,7 @@ export function useLiveThreadLinkLabels(
   markdown: string,
   environmentId: EnvironmentId,
   linked = NO_LINKED_ENVIRONMENTS,
+  options?: Parameters<typeof relabelThreadLinks>[4],
 ): string {
   const resolve = useMessages();
   const gt = useGT();
@@ -269,6 +270,7 @@ export function useLiveThreadLinkLabels(
       return title && resolve(msg({ context: "fallback title of a linked thread" })`Thread`);
     },
     resolve,
+    options,
   );
 }
 

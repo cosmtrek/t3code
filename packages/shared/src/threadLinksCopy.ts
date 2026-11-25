@@ -30,6 +30,7 @@ export function relabelThreadLinks(
   messageEnvironmentId: EnvironmentId,
   title: (ref: ScopedThreadRef, label: string | undefined) => string | undefined,
   resolve: M = mFallback,
+  options?: { readonly preserveUnresolved?: boolean },
 ): string {
   return replaceThreadLinks(markdown, (written, label) => {
     for (const ref of threadLinkCandidates(written, messageEnvironmentId)) {
@@ -39,6 +40,11 @@ export function relabelThreadLinks(
         { environmentId: written.environmentId, threadId: ref.threadId },
         current.trim() || label || ref.threadId,
       );
+    }
+    if (options?.preserveUnresolved) {
+      return label?.trim()
+        ? undefined
+        : formatThreadLink(written, unknownThreadLinkLabel(written, messageEnvironmentId, resolve));
     }
     if (label !== undefined && written.environmentId === null) return undefined;
     return label?.trim() || unknownThreadLinkLabel(written, messageEnvironmentId, resolve);

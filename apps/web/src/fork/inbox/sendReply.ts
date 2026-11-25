@@ -1,7 +1,8 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import { toastManager } from "../../components/ui/toast";
-import { ForkApiError, forkRequest } from "../forkApiAccess";
+import { ForkApiError } from "@t3tools/fork-client/http";
+import { forkRequest } from "../forkApiAccess";
 import type { ConversationResponse, InboxConversation, Mention, SendResult } from "../types";
 import { mentionablePeople, mentionsIn } from "./inboxView";
 
@@ -28,6 +29,7 @@ export interface ReplyToSend {
   readonly replyTo: { readonly messageId: string; readonly inThread: boolean | null } | null;
   /** The delegation whose draft this is, edited or not. */
   readonly delegationId: string | null;
+  readonly draftVersion?: string | null;
   readonly markdown: boolean;
   /** Whom `@name` in the text may mention. */
   readonly people: ReadonlyArray<Mention>;
@@ -48,6 +50,7 @@ export async function sendReply(
       ...(reply.replyTo ? { replyToId: reply.replyTo.messageId } : {}),
       ...(reply.replyTo?.inThread != null ? { inThread: reply.replyTo.inThread } : {}),
       ...(reply.delegationId !== null ? { delegationId: reply.delegationId } : {}),
+      ...(reply.draftVersion ? { draftVersion: reply.draftVersion } : {}),
       text: reply.text,
       ...(mentioned.length > 0 ? { mentions: mentioned } : {}),
       ...(reply.markdown ? { format: "markdown" } : {}),
