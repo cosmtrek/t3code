@@ -1,10 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react";
+import { createContext, use, type ComponentType, type ComponentProps } from "react";
 import { MessagesSquareIcon } from "lucide-react";
 import {
   formatHostedThreadLink,
@@ -13,7 +15,10 @@ import {
   type ThreadLink,
 } from "@t3tools/shared/threadLinks";
 import { unknownThreadLinkLabel } from "@t3tools/shared/threadLinksCopy";
-import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
+import {
+  resolveLinkedThreadOpen,
+  type LinkedThreadTarget,
+} from "@t3tools/client-runtime/linked-thread";
 
 import { configuredHostedAppUrl } from "../../hostedPairing";
 import { useThreadRefs } from "../../state/entities";
@@ -51,6 +56,21 @@ function useThreadLinkShellSummary(ref: ScopedThreadRef | null) {
   return title === null ? null : { title, projectId };
 }
 
+type OpenMarkdownThread = (
+  target: ScopedThreadRef | LinkedThreadTarget,
+  intent: SideThreadOpenIntent,
+) => void;
+
+export const MarkdownThreadChipContext = createContext<{
+  readonly Chip: ComponentType<
+    ComponentProps<typeof ThreadContextChip> & {
+      readonly onOpen: OpenMarkdownThread;
+      readonly linked?: LinkedThreadTarget;
+    }
+  >;
+  readonly onOpen: OpenMarkdownThread;
+} | null>(null);
+
 /** `label` is the link's written text; an autolink has none. */
 export function MarkdownThreadLink(props: {
   readonly environmentId: EnvironmentId;
@@ -59,6 +79,7 @@ export function MarkdownThreadLink(props: {
   readonly link: ThreadLink;
   readonly label: string | null;
 }) {
+  const override = use(MarkdownThreadChipContext);
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
@@ -113,6 +134,24 @@ export function MarkdownThreadLink(props: {
   if (linked && linkedLabel !== undefined) {
     const knownTitle = props.label ?? written?.title ?? null;
     const title = knownTitle ?? gt`Thread on ${{ label: linkedLabel }}`;
+    const copyMarkdown = formatHostedThreadLink(writtenRef, title, configuredHostedAppUrl());
+    const linkedTarget = {
+      viaEnvironmentId: props.environmentId,
+      ...writtenRef,
+      label: linkedLabel,
+      title: knownTitle,
+    };
+    if (override) {
+      return (
+        <override.Chip
+          record={{ ...writtenRef, title }}
+          projectId={null}
+          copyMarkdown={copyMarkdown}
+          onOpen={override.onOpen}
+          linked={linkedTarget}
+        />
+      );
+    }
     return (
       <SharedTooltipTrigger
         render={
@@ -125,12 +164,7 @@ export function MarkdownThreadLink(props: {
                   (intent) =>
                     openLinkedThreadRead({
                       panelRef,
-                      target: {
-                        viaEnvironmentId: props.environmentId,
-                        ...writtenRef,
-                        label: linkedLabel,
-                        title: knownTitle,
-                      },
+                      target: linkedTarget,
                       intent,
                       navigate,
                     }),
@@ -140,7 +174,7 @@ export function MarkdownThreadLink(props: {
               />
             }
             aria-label={gt`Thread, ${{ title }}`}
-            data-markdown-copy={formatHostedThreadLink(writtenRef, title, configuredHostedAppUrl())}
+            data-markdown-copy={copyMarkdown}
           >
             <MessagesSquareIcon />
             <ContextChipLabel>{title}</ContextChipLabel>
@@ -156,11 +190,14 @@ export function MarkdownThreadLink(props: {
   }
   const ref = resolved?.ref ?? writtenRef;
   const title = resolved?.metadata.title.trim() || props.label || gt`Thread`;
-  return (
-    <ThreadContextChip
-      record={{ ...ref, title }}
-      projectId={resolved?.metadata.projectId ?? null}
-      copyMarkdown={formatHostedThreadLink(ref, title, configuredHostedAppUrl())}
-    />
+  const chip = {
+    record: { ...ref, title },
+    projectId: resolved?.metadata.projectId ?? null,
+    copyMarkdown: formatHostedThreadLink(ref, title, configuredHostedAppUrl()),
+  };
+  return override ? (
+    <override.Chip {...chip} onOpen={override.onOpen} />
+  ) : (
+    <ThreadContextChip {...chip} />
   );
 }

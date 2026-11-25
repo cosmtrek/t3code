@@ -1,0 +1,1756 @@
+// @effect-diagnostics nodeBuiltinImport:off - UUIDs remain synchronous.
+/**
+ * Bots: create one, talk to it, and run its turns. A turn starts when the user writes, a routine
+ * comes due, or one of its threads needs it; it runs in the bot's one work thread and acts through
+ * the `t3bot` tools.
+ */
+import * as NodeCrypto from "node:crypto";
+
+import { BOT_MEMORY_INDEX } from "@t3tools/fork-client/bots";
+import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import type { BotSummary, ReorderBotsInput } from "@t3tools/fork-client/bots";
+import type { BotScope } from "@t3tools/fork-client/sse";
+import { plainPreview } from "@t3tools/fork-client/text";
+import { replaceThreadLinks, type ThreadLink } from "@t3tools/shared/threadLinks";
+import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+
+import {
+  ChatAttachment,
+  CommandId,
+  getProviderAttachmentLimitError,
+  MessageId,
+  ModelSelection,
+  ProjectId,
+  RunId,
+  RuntimeMode,
+  OrchestrationV2TurnItemJson,
+  ThreadId,
+  type OrchestrationV2RunStatus,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+
+import * as ServerConfig from "../../config.ts";
+import { resolveRuntimeMode } from "../../mcp/delegatedTaskModes.ts";
+import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
+import * as ProviderSessions from "../../orchestration-v2/ProviderSessionManager.ts";
+import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake.ts";
+import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import { delegationIdFor } from "../inbox/derive.ts";
+import {
+  delegationLock,
+  firstProviderDefault,
+  FollowUpInput,
+  InboxOperations,
+} from "../inbox/operations.ts";
+import { chatConfig, configuredChannels } from "./connectors/chat/chat.ts";
+import { BotOperationError, BotRejection } from "./errors.ts";
+import { memoryThreadTitle, requestMemory, writeMemoryInstructions } from "./memoryRuns.ts";
+import { makeToolOperations } from "./tools.ts";
+import { BotRuntime } from "./BotRuntime.ts";
+import {
+  attachmentLabels,
+  buildPacket,
+  chatPreview,
+  contextFill,
+  followUpAssigned,
+  FRESH_AT,
+  RECENT_CHAT_LIMIT,
+  type PacketInput,
+} from "./packet.ts";
+import { shellQuote } from "./shellQuote.ts";
+import { nextDueAt } from "./routines.ts";
+import { briefFor, listInstances } from "./connectors/registry.ts";
+import {
+  connectorSettings,
+  EVENT_ATTEMPTS,
+  type Bot,
+  type BotSettings,
+  type ChatMessage,
+  type NewChatMessage,
+  type ConnectorSettings,
+  type Turn,
+  TERMINAL_RUN_STATUSES,
+} from "./store.ts";
+
+const CHAT_PAGE = 50;
+
+const clipEvent = (event: string) => (event.length > 120 ? `${event.slice(0, 120)}…` : event);
+const MAX_CHAT_PAGE = 100;
+const NAME_CHARS = 60;
+const MESSAGE_CHARS = 20_000;
+export const INSTRUCTIONS_CHARS = 20_000;
+const SET_ASIDE_AFTER_DAYS = 14;
+/** A routine starting this much after its time tells the bot both times. */
+const LATE_MS = 15 * 60_000;
+
+const TERMINAL: ReadonlySet<string> = new Set(TERMINAL_RUN_STATUSES);
+
+export const isTerminalRunStatus = (status: string) => TERMINAL.has(status);
+
+const badRequest = (message: string, field?: string, cause?: unknown) =>
+  new BotRejection({
+    code: "bad_request",
+    message,
+    ...(field ? { field } : {}),
+    ...(cause === undefined ? {} : { cause }),
+  });
+
+const notFound = () => new BotRejection({ code: "not_found", message: "That bot does not exist." });
+
+export const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+export const newId = (prefix: string) => `${prefix}_${NodeCrypto.randomUUID()}`;
+export const localDay = (at: DateTime.Zoned) => {
+  const parts = DateTime.toParts(at);
+  return `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
+};
+export const localTime = (at: DateTime.Zoned) => {
+  const parts = DateTime.toParts(at);
+  return `${String(parts.hour).padStart(2, "0")}:${String(parts.minute).padStart(2, "0")}`;
+};
+
+export const decode = <S extends Schema.Top>(schema: S, input: unknown) =>
+  Schema.decodeUnknownEffect(schema)(input).pipe(
+    Effect.mapError((cause) => badRequest("The request is not valid.", undefined, cause)),
+  );
+
+const requireBot = Effect.fn("ForkBot.requireBot")(function* (botId: string) {
+  const runtime = yield* BotRuntime;
+  const bot = (yield* runtime.existingStore()?.getBot(botId) ?? Effect.undefined) ?? null;
+  if (bot === null) return yield* notFound();
+  return bot;
+});
+
+const handlersFor = Effect.fn("ForkBot.handlersFor")(function* (channelId: string) {
+  const runtime = yield* BotRuntime;
+  const channel = (yield* configuredChannels()).find(
+    (entry) => entry.id === channelId && entry.status !== "disabled",
+  );
+  const bots = channel
+    ? ((yield* runtime.existingStore()?.listBots() ?? Effect.undefined) ?? []).filter(
+        (bot) => connectorSettings(bot.settings, channelId).enabled,
+      )
+    : [];
+  const selected =
+    bots.find((bot) => chatConfig(connectorSettings(bot.settings, channelId)).mentions) ??
+    (bots.length === 1 ? bots[0]! : null);
+  return { channel, bots, selected };
+});
+
+const listHandlers = Effect.fn("ForkBot.listHandlers")(function* (params: URLSearchParams) {
+  const channelId = params.get("channelId");
+  if (!channelId) return yield* badRequest("Name the channel.", "channelId");
+  const { bots, selected } = yield* handlersFor(channelId);
+  return {
+    default: selected === null ? null : { id: selected.id, name: selected.name },
+    bots: bots.map(({ id, name, paused }) => ({ id, name, paused })),
+  };
+});
+
+const AssignInput = Schema.Struct({
+  ...FollowUpInput.fields,
+  botId: Schema.optional(Schema.String),
+  note: Schema.optional(Schema.String.check(Schema.isMaxLength(1000))),
+});
+
+const assignFollowUp = Effect.fn("ForkBot.assignFollowUp")(function* (body: unknown) {
+  const input = yield* decode(AssignInput, body);
+  const runtime = yield* BotRuntime;
+  const inbox = yield* InboxOperations;
+  const delegationId = delegationIdFor(input);
+  const result = yield* delegationLock(delegationId).withPermit(
+    Effect.gen(function* () {
+      const { channel, bots, selected } = yield* handlersFor(input.channelId);
+      if (!channel)
+        return yield* new BotRejection({ code: "channel_off", message: "The channel is off." });
+      const bot = input.botId === undefined ? selected : bots.find(({ id }) => id === input.botId);
+      if (!bot)
+        return yield* new BotRejection({
+          code: "no_bot",
+          message: "Choose a bot with this channel enabled.",
+        });
+
+      const { delegation, links, untilMessageId, source } = yield* inbox.openFollowUp(input, {
+        kind: "bot",
+        id: bot.id,
+        name: bot.name,
+      });
+      const store = yield* runtime.store;
+      const followUp = {
+        channelId: delegation.channelId,
+        delegationId,
+        conversationId: delegation.conversationId,
+        anchorMessageId: delegation.anchorMessageId,
+        scope: delegation.scope ?? input.scope,
+        untilMessageId,
+        untilAt: delegation.untilAt,
+        linkedThreadIds: links.map((link) => link.threadId),
+      };
+      const note = input.note?.trim() ?? "";
+      const assigned = yield* store.assignFollowUp(
+        bot.id,
+        followUp,
+        delegation.preview || "Inbox follow-up",
+        note,
+        yield* nowIso,
+        (id) => followUpAssigned(id, followUp, note, toolCommand(runtime, bot.id)),
+        {
+          text: source?.preview ?? delegation.preview ?? "",
+          event: {
+            kind: "handoff",
+            channelId: followUp.channelId,
+            channelName: channel.config?.displayName ?? channel.name,
+            conversationId: followUp.conversationId,
+            conversationName: source?.name || followUp.conversationId,
+            messageId: source?.messageId ?? followUp.anchorMessageId,
+            ...(note === "" ? {} : { instructions: note }),
+            ...(source?.openUrl ? { openUrl: source.openUrl } : {}),
+          },
+        },
+      );
+      yield* inbox.refreshFollowUp(followUp.channelId, followUp.conversationId);
+      return assigned;
+    }),
+  );
+  if (result.created) {
+    runtime.publish(result.botId);
+    yield* wake(result.botId).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not wake the bot for an inbox follow-up.", { cause }),
+      ),
+    );
+  }
+  return { delegationId, itemId: result.itemId, created: result.created };
+});
+
+/** Read the workspace entries needed by the wake packet and CLI. */
+const readWorkspace = Effect.fn("ForkBot.readWorkspace")(function* (botId: string) {
+  const runtime = yield* BotRuntime;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const store = yield* runtime.store;
+  const owned = yield* store.listThreads(botId);
+  const snapshot =
+    owned.length === 0
+      ? null
+      : yield* threads
+          .getShellSnapshot({
+            location: "active",
+            unsettledOnly: true,
+            threadIds: owned.map((thread) => ThreadId.make(thread.threadId)),
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+  const titles =
+    snapshot === null ? null : new Map(snapshot.threads.map((thread) => [thread.id, thread.title]));
+  return {
+    items: yield* store.listItems(botId),
+    threads: owned.flatMap((thread) => {
+      const title = titles?.get(ThreadId.make(thread.threadId));
+      return titles !== null && title === undefined ? [] : [{ ...thread, title: title ?? null }];
+    }),
+    routines: yield* store.listRoutines(botId),
+  } satisfies PacketInput["workspace"];
+});
+
+/** What a message with no text shows in a preview, as the chat apps do: `[Image]`, `[File] name`. */
+const attachmentPreview = (attachments: ReadonlyArray<ChatAttachment> | undefined) =>
+  attachments
+    ?.map((attachment) => (attachment.type === "image" ? "[Image]" : `[File] ${attachment.name}`))
+    .join(" ") ?? "";
+
+const PREVIEW_CHARS = 200;
+
+const clipPreview = (text: string) => {
+  if (text.length <= PREVIEW_CHARS) return text;
+  const characters = Array.from(text);
+  return characters.length <= PREVIEW_CHARS
+    ? text
+    : `${characters
+        .slice(0, PREVIEW_CHARS - 1)
+        .join("")
+        .trimEnd()}…`;
+};
+
+function summarizeMessage(message: ChatMessage): NonNullable<BotSummary["lastMessage"]> {
+  const text =
+    chatPreview(message.text) ||
+    attachmentPreview(message.attachments) ||
+    (message.renders?.[0]?.title ?? "");
+  const threadLinks: Array<ThreadLink & { label?: string }> = [];
+  const withLinkLabels = replaceThreadLinks(text, (link, label) => {
+    threadLinks.push({ ...link, ...(label ? { label: clipPreview(label.trim()) } : {}) });
+    return label?.trim() || "Thread";
+  });
+  return {
+    role: message.role,
+    text: text.length > PREVIEW_CHARS ? clipPreview(plainPreview(withLinkLabels)) : text,
+    createdAt: message.createdAt,
+    ...(threadLinks.length === 0 ? {} : { threadLinks }),
+  };
+}
+
+const listBots = Effect.fn("ForkBot.listBots")(function* () {
+  const store = (yield* BotRuntime).existingStore();
+  const rows = store === null ? [] : yield* store.listBotSummaries();
+  return {
+    bots: rows.map(({ last, ...bot }): BotSummary => ({
+      ...bot,
+      lastMessage: last === null ? null : summarizeMessage(last),
+    })),
+  };
+});
+
+const ReorderInput: Schema.Codec<ReorderBotsInput, ReorderBotsInput> = Schema.Struct({
+  positions: Schema.Array(
+    Schema.Struct({
+      botId: Schema.String,
+      index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    }),
+  ),
+});
+
+const reorderBots = Effect.fn("ForkBot.reorderBots")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const { positions } = yield* decode(ReorderInput, input);
+  const store = runtime.existingStore();
+  if (store !== null) {
+    const changedBotId = yield* store.reorderBots(positions);
+    if (changedBotId !== null) runtime.publish(changedBotId);
+  }
+  return {};
+});
+
+const ACTIVITY_CHARS = 240;
+/** A step's item stays small on the wire; a bigger one goes as its text alone. */
+const STEP_JSON_CHARS = 8_192;
+
+/** What a thread item gives the bot chat's status: a finished message's line, or a tool step. */
+export interface ActivityLine {
+  /** Repeats of the same key are not pushed again. */
+  readonly key: string;
+  readonly text: string;
+  /** The tool item, JSON-encoded without its output, so clients label it as the timeline does. */
+  readonly step?: unknown;
+}
+
+const STEP_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+  "dynamic_tool",
+  "subagent",
+]);
+
+const encodeStep = Schema.encodeUnknownOption(OrchestrationV2TurnItemJson);
+
+function withoutOutput(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  switch (item.type) {
+    case "command_execution":
+    case "dynamic_tool": {
+      const { output: _output, ...bare } = item;
+      return bare;
+    }
+    case "file_change": {
+      const { diffStr: _diff, oldStr: _old, newStr: _new, ...bare } = item;
+      return bare;
+    }
+    default:
+      return item;
+  }
+}
+
+function stepOf(item: OrchestrationV2TurnItem): unknown {
+  const bare = withoutOutput(item);
+  const encoded = encodeStep(bare);
+  if (encoded._tag === "None") return undefined;
+  return JSON.stringify(encoded.value).length > STEP_JSON_CHARS ? undefined : encoded.value;
+}
+
+const clip = (line: string) =>
+  line.length > ACTIVITY_CHARS ? `${line.slice(0, ACTIVITY_CHARS - 1)}…` : line;
+
+/**
+ * The first line of a finished assistant message, or a tool call once as it starts. Streamed
+ * text, reasoning and NO_REPLY are left out, so it moves once per message or tool.
+ */
+export function activityLine(
+  item: OrchestrationV2TurnItem,
+  /** The key last shown: a step already shown is not encoded again. */
+  shownKey?: string,
+): ActivityLine | null {
+  if (STEP_TYPES.has(item.type)) {
+    if (shownKey === `step:${item.id}`) return null;
+    const fallback =
+      item.type === "command_execution" ? item.input.split("\n")[0] : (item.title ?? item.type);
+    const step = stepOf(item);
+    return {
+      key: `step:${item.id}`,
+      text: clip(chatPreview(fallback ?? "") || item.type),
+      ...(step === undefined ? {} : { step }),
+    };
+  }
+  if (item.type !== "assistant_message" || item.streaming) return null;
+  const line = (replyText(item.text) ?? "")
+    .split("\n")
+    .map((part) => chatPreview(part.replace(/^\s*(?:[#>*-]+|\d+\.)\s+/, "")))
+    .find((part) => part !== "");
+  if (line === undefined) return null;
+  return { key: `text:${line}`, text: clip(line) };
+}
+
+/** The latest line since it started working, and the thread it came from. */
+const activityOf = (runtime: BotRuntime["Service"], botId: string, since: string | null) => {
+  const latest = runtime.activity.get(botId);
+  return since === null || latest?.since !== since
+    ? null
+    : {
+        text: latest.text,
+        threadId: latest.threadId,
+        ...(latest.step === undefined ? {} : { step: latest.step }),
+      };
+};
+
+const readWorkspaceFields = Effect.fn("ForkBot.readWorkspaceFields")(function* (botId: string) {
+  const runtime = yield* BotRuntime;
+  const memory = yield* (yield* runtime.store).getMemoryState(botId);
+  return {
+    instructions: yield* runtime.files.readInstructions(runtime.botsDir, botId),
+    ...(yield* readWorkspace(botId)),
+    memory: {
+      ...(yield* runtime.files.memory.summary(runtime.botsDir, botId)),
+      threadId: memory?.threadId ?? null,
+      lastRun: memory?.state.lastRun ?? null,
+    },
+    skills: yield* runtime.files.listSkills(runtime.botsDir, botId),
+    connectors: yield* Effect.forEach(yield* listInstances(), ({ connector, instance }) =>
+      (connector.info?.(instance.id) ?? Effect.succeed({})).pipe(
+        Effect.map((info) => ({ ...instance, info })),
+      ),
+    ),
+  };
+});
+
+const profileHeader = Effect.fn("ForkBot.profileHeader")(function* (bot: Bot) {
+  const today = localDay(yield* DateTime.nowInCurrentZone.pipe(DateTime.withCurrentZoneLocal));
+  return {
+    createdAt: bot.createdAt,
+    workProjectId: bot.workProjectId,
+    settings: bot.settings,
+    lastTurnDay: bot.lastTurnDay,
+    turnsToday: bot.lastTurnDay === today ? bot.turnsToday : 0,
+  };
+});
+
+const readChatFields = Effect.fn("ForkBot.readChatFields")(function* (
+  botId: string,
+  since: string | null,
+) {
+  const runtime = yield* BotRuntime;
+  const store = yield* runtime.store;
+  return {
+    workingSince: since,
+    activity: activityOf(runtime, botId, since),
+    ...(yield* store.chatPage(botId, CHAT_PAGE)),
+    questions: yield* store.openQuestions(botId),
+    workspacePath: runtime.files.workspacePath(runtime.botsDir, botId),
+  };
+});
+
+const readChatView = Effect.fn("ForkBot.readChatView")(function* (params: URLSearchParams) {
+  const runtime = yield* BotRuntime;
+  const botId = params.get("botId") ?? "";
+  const header = yield* runtime.existingStore()?.getBotChatHeader(botId) ?? Effect.succeed(null);
+  if (header === null) return yield* notFound();
+  return { bot: header.bot, ...(yield* readChatFields(botId, header.workingSince)) };
+});
+
+const readBot = Effect.fn("ForkBot.readBot")(function* (params: URLSearchParams) {
+  const bot = yield* requireBot(params.get("botId") ?? "");
+  const header = yield* profileHeader(bot);
+  const store = yield* (yield* BotRuntime).store;
+  const chat = yield* readChatFields(bot.id, yield* store.workingSince(bot.id));
+  const workspace = yield* readWorkspaceFields(bot.id);
+  return {
+    bot: {
+      ...bot,
+      workThreadId: bot.workProjectId === null ? null : bot.workThreadId,
+      turnsToday: header.turnsToday,
+    },
+    ...chat,
+    ...workspace,
+  };
+});
+
+const readProfile = Effect.fn("ForkBot.readProfile")(function* (params: URLSearchParams) {
+  const input = yield* decode(Schema.Struct({ botId: Schema.String }), Object.fromEntries(params));
+  if (input.botId.trim() === "") return yield* badRequest("Name a bot.", "botId");
+  const bot = yield* requireBot(input.botId);
+  return { bot: yield* profileHeader(bot), ...(yield* readWorkspaceFields(bot.id)) };
+});
+
+const ChatPageInput = Schema.Struct({
+  botId: Schema.String,
+  beforeSeq: Schema.String,
+  limit: Schema.optional(Schema.String),
+});
+
+const positiveInteger = (value: string) =>
+  /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0;
+
+const readChatPage = Effect.fn("ForkBot.readChatPage")(function* (params: URLSearchParams) {
+  const runtime = yield* BotRuntime;
+  const input = yield* decode(ChatPageInput, Object.fromEntries(params));
+  if (input.botId.trim() === "") return yield* badRequest("Name a bot.", "botId");
+  if (!positiveInteger(input.beforeSeq)) {
+    return yield* badRequest("Use a positive integer cursor.", "beforeSeq");
+  }
+  if (input.limit !== undefined && !positiveInteger(input.limit)) {
+    return yield* badRequest("Use a positive integer limit.", "limit");
+  }
+  const bot = yield* requireBot(input.botId);
+  const limit =
+    input.limit === undefined ? CHAT_PAGE : Math.min(Number(input.limit), MAX_CHAT_PAGE);
+  return yield* (yield* runtime.store).chatPage(bot.id, limit, Number(input.beforeSeq));
+});
+
+const WorkspaceFileInput = Schema.Struct({
+  botId: Schema.String,
+  name: Schema.String,
+  kind: Schema.Literals(["memory", "skill", "shared-skill"]),
+});
+
+const readWorkspaceFile = Effect.fn("ForkBot.readWorkspaceFile")(function* (
+  params: URLSearchParams,
+) {
+  const runtime = yield* BotRuntime;
+  const input = yield* decode(WorkspaceFileInput, Object.fromEntries(params));
+  const bot = yield* requireBot(input.botId);
+  if (!runtime.files.memory.validName(input.name)) {
+    return yield* badRequest("Name a file in the bot's folder.", "name");
+  }
+  const base =
+    input.kind === "skill"
+      ? runtime.files.ownSkillsPath(runtime.botsDir, bot.id)
+      : input.kind === "shared-skill"
+        ? runtime.files.sharedSkillsPath(runtime.botsDir)
+        : runtime.files.memory.memoryPath(runtime.botsDir, bot.id);
+  const text = yield* runtime.files.memory.readFile(
+    base,
+    input.name,
+    input.kind === "skill" || input.kind === "shared-skill",
+  );
+  if (text === null) {
+    return yield* new BotRejection({
+      code: "not_found",
+      message: "No such file.",
+    });
+  }
+  return { name: input.name, text: text.slice(0, WORKSPACE_FILE_CHARS) };
+});
+
+const WORKSPACE_FILE_CHARS = 200_000;
+
+const CreateInput = Schema.Struct({
+  name: Schema.String,
+  modelSelection: Schema.optional(Schema.NullOr(Schema.Unknown)),
+  runtimeMode: Schema.optional(RuntimeMode),
+  brief: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+const createBot = Effect.fn("ForkBot.createBot")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(CreateInput, input);
+  const name = decoded.name.trim();
+  if (name === "" || name.length > NAME_CHARS) {
+    return yield* badRequest(`Name the bot in 1 to ${NAME_CHARS} characters.`, "name");
+  }
+  const brief = decoded.brief?.trim() ?? "";
+  if (brief.length > MESSAGE_CHARS) {
+    return yield* badRequest(`Write 1 to ${MESSAGE_CHARS} characters.`, "brief");
+  }
+  // No pick means the model the picker shows first: the first ready provider's default.
+  const picked =
+    decoded.modelSelection === undefined || decoded.modelSelection === null
+      ? firstProviderDefault(yield* (yield* ProviderRegistry.ProviderRegistry).getProviders)
+      : decoded.modelSelection;
+  const modelSelection = yield* decode(ModelSelection, picked).pipe(
+    Effect.mapError((error) => badRequest("Choose a model.", "modelSelection", error.cause)),
+  );
+  // Its work thread lives in the scratch project; refuse now rather than on the first message.
+  yield* (yield* ManagedProjectFolders).ensureScratchProject.pipe(
+    Effect.mapError(
+      (cause) =>
+        new BotRejection({
+          cause,
+          code: "scratch_unavailable",
+          message:
+            "Bots need the No project folder, which is unavailable when T3's data directory is inside a Git checkout.",
+        }),
+    ),
+  );
+  const id = newId("bot");
+  yield* runtime.files.ensureWorkspace(runtime.botsDir, id).pipe(
+    Effect.andThen(runtime.files.memory.writeIndex(runtime.botsDir, id)),
+    Effect.mapError((cause) => new BotOperationError({ stage: "create-workspace", cause })),
+  );
+  yield* runtime.files
+    .writeToken(runtime.botsDir, id)
+    .pipe(Effect.mapError((cause) => new BotOperationError({ stage: "write-token", cause })));
+  yield* (yield* runtime.store).createBot(
+    { id, name, modelSelection, createdAt: yield* nowIso },
+    decoded.runtimeMode ?? (yield* runtimeModeFor(modelSelection, "auto")),
+    brief === "" ? undefined : { id: newId("msg"), text: brief },
+  );
+  yield* runtime.active.open;
+  runtime.publish(id);
+  if (brief !== "") yield* wake(id);
+  return { botId: id };
+});
+
+/** A rule goes on its own line at the end, as a list item unless it already is one. */
+export function appendRule(instructions: string, rule: string): string {
+  const line = /^\s*(?:[-*+]|\d+[.)])\s/.test(rule) ? rule.trim() : `- ${rule.trim()}`;
+  return instructions.trim() === "" ? line : `${instructions.trimEnd()}\n${line}`;
+}
+
+const InstructionsInput = Schema.Struct({ botId: Schema.String, instructions: Schema.String });
+
+const saveInstructions = Effect.fn("ForkBot.saveInstructions")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(InstructionsInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  if (decoded.instructions.length > INSTRUCTIONS_CHARS) {
+    return yield* badRequest(
+      `Keep the instructions under ${INSTRUCTIONS_CHARS} characters.`,
+      "instructions",
+    );
+  }
+  yield* writeMemoryInstructions(bot.id, () => Effect.succeed(decoded.instructions)).pipe(
+    Effect.mapError((cause) => new BotOperationError({ stage: "save-instructions", cause })),
+  );
+  yield* (yield* runtime.store).enqueue(
+    bot.id,
+    "The user edited your instructions.",
+    false,
+    yield* nowIso,
+  );
+  runtime.publish(bot.id, "profile");
+  return {};
+});
+
+const BotIdInput = Schema.Struct({ botId: Schema.String });
+
+/** Threads it started stay as ordinary threads; the bot, its work thread, and its workspace go. */
+const deleteBot = Effect.fn("ForkBot.deleteBot")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const { botId } = yield* decode(BotIdInput, input);
+  const { bot, memoryThreadId } = yield* runtime.memoryLock.withPermit(
+    runtime.turnLock.withPermit(
+      Effect.gen(function* () {
+        const bot = yield* requireBot(botId);
+        const store = yield* runtime.store;
+        const memoryThreadId =
+          (yield* store.getMemoryState(botId))?.state.run?.threadId ?? bot.memoryThreadId;
+        yield* store.deleteBot(bot.id);
+        if (bot.workThreadId !== null) runtime.workThreads.delete(bot.workThreadId);
+        for (const [threadId, owner] of runtime.ownedThreads) {
+          if (owner === bot.id) runtime.ownedThreads.delete(threadId);
+        }
+        return { bot, memoryThreadId };
+      }),
+    ),
+  );
+  if (memoryThreadId !== null) {
+    yield* (yield* ThreadManagement.ThreadManagementService)
+      .dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make(newId("fork-bot")),
+        threadId: ThreadId.make(memoryThreadId),
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("A bot could not delete its memory thread.", { cause }),
+        ),
+      );
+    runtime.memoryThreads.delete(memoryThreadId);
+  }
+  if (bot.workThreadId !== null && bot.workProjectId !== null) {
+    yield* (yield* ThreadManagement.ThreadManagementService)
+      .dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make(newId("fork-bot")),
+        threadId: ThreadId.make(bot.workThreadId),
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("A bot could not delete its work thread.", { cause }),
+        ),
+      );
+  }
+  yield* runtime.files.removeBot(runtime.botsDir, bot.id);
+  runtime.publish(bot.id);
+  return {};
+});
+
+const MessageInput = Schema.Struct({
+  botId: Schema.String,
+  text: Schema.String,
+  attachments: Schema.optional(Schema.Array(ChatAttachment)),
+});
+
+const sendMessage = Effect.fn("ForkBot.sendMessage")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(MessageInput, input);
+  const text = decoded.text.trim();
+  const attachments = decoded.attachments ?? [];
+  const messageId = newId("msg");
+  yield* runtime.turnLock.withPermit(
+    Effect.gen(function* () {
+      const bot = yield* requireBot(decoded.botId);
+      if (text.length > MESSAGE_CHARS) {
+        return yield* badRequest(`Write 1 to ${MESSAGE_CHARS} characters.`, "text");
+      }
+      if (text === "" && attachments.length === 0) {
+        return yield* badRequest("Write a message or attach a file.", "text");
+      }
+      const limitError = getProviderAttachmentLimitError(attachments);
+      if (limitError !== undefined) return yield* badRequest(limitError, "attachments");
+      if (
+        attachments.some((attachment) => !AttachmentClaims.attachmentIsPendingUpload(attachment))
+      ) {
+        return yield* badRequest("Message attachments must be pending uploads.", "attachments");
+      }
+
+      const store = yield* runtime.store;
+      const message = {
+        id: messageId,
+        botId: bot.id,
+        role: "user" as const,
+        text,
+        createdAt: yield* nowIso,
+      };
+      yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          if (attachments.length === 0) {
+            yield* store.addChat(message);
+          } else {
+            const threadId = bot.workThreadId ?? newId("fork-bot");
+            if (bot.workThreadId === null) yield* store.setWorkThread(bot.id, threadId, null);
+            const claimed = yield* restore(
+              AttachmentClaims.claimPendingAttachments({ threadId, attachments }),
+            ).pipe(
+              Effect.mapError((cause) =>
+                badRequest("Could not claim the message attachments.", "attachments", cause),
+              ),
+            );
+            yield* store
+              .addChat({ ...message, attachments: claimed.attachments })
+              .pipe(
+                Effect.onError(() =>
+                  AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths),
+                ),
+              );
+          }
+          runtime.publish(bot.id, "chat");
+          // Register while still holding the insert lock, in persisted chat order.
+          yield* runtime.scheduleMessageDelivery(bot.id, deliverMessage(bot.id, messageId));
+        }),
+      );
+    }),
+  );
+  return { messageId };
+});
+
+const deliverMessage = Effect.fn("ForkBot.deliverMessage")(
+  function* (botId: string, messageId: string) {
+    const runtime = yield* BotRuntime;
+    const steered = yield* runtime.turnLock.withPermit(
+      Effect.gen(function* () {
+        const store = yield* runtime.store;
+        const bot = yield* store.getBot(botId);
+        if (bot === null) return true;
+        const message = yield* store.waitingMessage(botId, messageId);
+        // An earlier wake may already have taken this message into its packet.
+        if (message === null) return true;
+        return yield* steer(bot, messageId, message.text, message.attachments ?? []);
+      }),
+    );
+    if (!steered) yield* wake(botId);
+  },
+  (effect, botId, messageId) =>
+    effect.pipe(
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+        return Effect.gen(function* () {
+          const runtime = yield* BotRuntime;
+          yield* Effect.logWarning("A bot message could not be delivered.", {
+            botId,
+            messageId,
+            cause,
+          });
+          yield* runtime.turnLock
+            .withPermit(
+              Effect.gen(function* () {
+                if ((yield* (yield* runtime.store).getBot(botId)) !== null) {
+                  yield* postError(botId, "Could not deliver the message to the bot.");
+                }
+              }),
+            )
+            .pipe(Effect.ignoreCause({ log: true }));
+        });
+      }),
+    ),
+);
+
+const activeSteeringAcceptsAttachments = Effect.fn("ForkBot.activeSteeringAcceptsAttachments")(
+  function* (turn: Turn) {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const records = yield* threads
+      .getThreadRecords(ThreadId.make(turn.threadId), ["runs", "providerThreads"], {
+        runIds: [RunId.make(turn.runId)],
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(records)) return undefined;
+    const run = records.value.runs.find(({ id }) => id === turn.runId);
+    const providerThread = records.value.providerThreads.find(
+      ({ id }) => id === run?.providerThreadId,
+    );
+    if (providerThread?.providerSessionId == null) return undefined;
+    const sessions = yield* ProviderSessions.ProviderSessionManagerV2;
+    const session = yield* sessions
+      .get(providerThread.providerSessionId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    return Option.getOrNull(session)?.providerSession.capabilities.turns
+      .activeSteeringAcceptsAttachments;
+  },
+);
+
+/** A message that arrives mid-turn joins that turn; false when there is none to join. */
+const steer = Effect.fn("ForkBot.steer")(function* (
+  bot: Bot,
+  messageId: string,
+  text: string,
+  attachments: ReadonlyArray<ChatAttachment>,
+) {
+  const runtime = yield* BotRuntime;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const store = yield* runtime.store;
+  const turn = yield* store.getTurn(bot.id);
+  if (turn === null || bot.workProjectId === null) return false;
+  if (attachments.length > 0 && (yield* activeSteeringAcceptsAttachments(turn)) === false)
+    return false;
+  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const sent = yield* Effect.result(
+    threads.sendToThread({
+      projectId: ProjectId.make(bot.workProjectId),
+      commandId: CommandId.make(newId("fork-bot")),
+      threadId: ThreadId.make(turn.threadId),
+      messageId: MessageId.make(NodeCrypto.randomUUID()),
+      text: `The user, while you work:\n${expandAssistantCitationsForProvider(text)}${attachmentLabels(attachments, attachmentsDir)}`,
+      attachments,
+      mode: "steer",
+      createdBy: "system",
+      creationSource: "server",
+    }),
+  );
+  if (Result.isFailure(sent) || sent.success.delivery !== "steered") return false;
+  yield* store.markAnswered(bot.id, turn.runId, [messageId]);
+  runtime.publish(bot.id, "chat");
+  return true;
+});
+
+const postError = Effect.fn("ForkBot.postError")(function* (botId: string, text: string) {
+  const runtime = yield* BotRuntime;
+  yield* (yield* runtime.store).addChat({
+    id: newId("msg"),
+    botId,
+    role: "error",
+    text,
+    createdAt: yield* nowIso,
+  });
+  runtime.publish(botId, "chat");
+});
+
+/** The bot's chosen mode, or the broadest narrower one its provider offers. */
+export const runtimeModeFor = Effect.fn("ForkBot.runtimeModeFor")(function* (
+  modelSelection: ModelSelection,
+  wanted: RuntimeMode,
+) {
+  const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+  return yield* resolveRuntimeMode(wanted, undefined, {
+    modelSelection,
+    supportedRuntimeModes: providers.find(
+      (provider) => provider.instanceId === modelSelection.instanceId,
+    )?.supportedRuntimeModes,
+  }).pipe(Effect.orElseSucceed(() => wanted));
+});
+
+/** A model as the `thread start` flags that pick it. */
+export const modelFlags = (selection: ModelSelection) =>
+  `--provider ${selection.instanceId} --model ${selection.model}`;
+
+/** What its threads run on unless it names another: its own model when the set one is gone. */
+const configuredModel = Effect.fn("ForkBot.configuredModel")(function* (
+  bot: Bot,
+  wanted: ModelSelection | null,
+) {
+  if (wanted === null) return bot.modelSelection;
+  const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+  return providers.some((provider) => provider.instanceId === wanted.instanceId)
+    ? wanted
+    : bot.modelSelection;
+});
+
+const threadModelFor = (bot: Bot) => configuredModel(bot, bot.settings.threadModel);
+export const memoryModelFor = (bot: Bot) => configuredModel(bot, bot.settings.memoryModel);
+
+/**
+ * Puts the work thread in the bot's mode. The thread can drift from it: sending from its composer
+ * sets the composer's mode, so each turn re-applies the bot's.
+ */
+const alignWorkThreadMode = Effect.fn("ForkBot.alignWorkThreadMode")(function* (bot: Bot) {
+  if (bot.workThreadId === null || bot.workProjectId === null) return;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const threadId = ThreadId.make(bot.workThreadId);
+  const shell = yield* threads.getThreadShell(threadId);
+  const wanted = yield* runtimeModeFor(bot.modelSelection, bot.settings.runtimeMode);
+  if (shell === null || shell.runtimeMode === wanted) return;
+  yield* threads.dispatch({
+    type: "thread.runtime-mode.set",
+    commandId: CommandId.make(newId("fork-bot")),
+    threadId,
+    runtimeMode: wanted,
+  });
+});
+
+/** Sends the packet as a new turn: launches the work thread on the first one. */
+const dispatch = Effect.fn("ForkBot.dispatch")(function* (
+  bot: Bot,
+  packet: string,
+  attachments: ReadonlyArray<ChatAttachment>,
+  freshContext: boolean,
+) {
+  const runtime = yield* BotRuntime;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const commandId = CommandId.make(newId("fork-bot"));
+  const messageId = MessageId.make(NodeCrypto.randomUUID());
+  const modelSelection = bot.modelSelection;
+  if (bot.workThreadId !== null && bot.workProjectId !== null) {
+    yield* alignWorkThreadMode(bot).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("A bot could not set its work thread's mode.", { cause }),
+      ),
+    );
+    const sent = yield* threads.sendToThread({
+      projectId: ProjectId.make(bot.workProjectId),
+      commandId,
+      threadId: ThreadId.make(bot.workThreadId),
+      messageId,
+      text: packet,
+      attachments,
+      modelSelection,
+      mode: "queue",
+      ...(freshContext ? { freshContext: true } : {}),
+      createdBy: "system",
+      creationSource: "server",
+    });
+    return { threadId: bot.workThreadId, runId: sent.run.id };
+  }
+  const { projectId } = yield* (yield* ManagedProjectFolders).ensureScratchProject;
+  const launched = yield* ThreadMessageIntake.launchThread({
+    commandId,
+    threadId: ThreadId.make(bot.workThreadId ?? commandId),
+    projectId,
+    title: workThreadTitle(bot.name),
+    modelSelection,
+    runtimeMode: yield* runtimeModeFor(modelSelection, bot.settings.runtimeMode),
+    interactionMode: "default",
+    workspaceStrategy: {
+      type: "existing_worktree",
+      worktreePath: runtime.files.workspacePath(runtime.botsDir, bot.id),
+    },
+    initialMessage: { messageId, text: packet, attachments },
+    createdBy: "system",
+    creationSource: "server",
+  });
+  const run = launched.projection.runs.find((candidate) => candidate.userMessageId === messageId);
+  if (run === undefined) {
+    return yield* new BotRejection({
+      code: "work_thread_no_run",
+      message: "The work thread started no run.",
+    });
+  }
+  yield* (yield* runtime.store).setWorkThread(bot.id, launched.threadId, projectId);
+  runtime.workThreads.set(launched.threadId, bot.id);
+  return { threadId: launched.threadId, runId: run.id };
+});
+
+const workThreadTitle = (name: string) => `${name} (bot)`;
+
+const sameModel = (left: ModelSelection, right: ModelSelection) =>
+  JSON.stringify(left) === JSON.stringify(right);
+
+const toolCommand = (runtime: BotRuntime["Service"], botId: string) =>
+  `${shellQuote(runtime.cliPath)} --bot ${shellQuote(botId)}`;
+
+/** Whether the work thread's provider session is full enough that it should start over. */
+const workThreadFull = Effect.fn("ForkBot.workThreadFull")(function* (bot: Bot) {
+  if (bot.workThreadId === null || bot.workProjectId === null) return false;
+  const records = yield* (yield* ThreadManagement.ThreadManagementService)
+    .getProjectThreadRecords(
+      { projectId: ProjectId.make(bot.workProjectId), threadId: ThreadId.make(bot.workThreadId) },
+      ["providerTurns"],
+    )
+    .pipe(Effect.orElseSucceed(() => null));
+  const fill = records === null ? null : contextFill(records);
+  return fill !== null && fill.used / fill.max >= FRESH_AT;
+});
+
+/** Starts a turn when the user wrote or something that wakes the bot is queued, unless one runs. */
+const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
+  const runtime = yield* BotRuntime;
+  yield* runtime.turnLock.withPermit(
+    Effect.gen(function* () {
+      const store = yield* runtime.store;
+      const bot = yield* store.getBot(botId);
+      if (bot === null || bot.paused || (yield* store.getTurn(botId)) !== null) return null;
+      const waiting = yield* store.waitingMessages(botId);
+      const queued = yield* store.queued(botId);
+      if (waiting.length === 0 && !queued.some((event) => event.wakes)) return null;
+      const now = yield* DateTime.nowInCurrentZone.pipe(DateTime.withCurrentZoneLocal);
+      const today = localDay(now);
+      const firstTurnToday = bot.lastTurnDay !== today;
+      const turnsToday = firstTurnToday ? 0 : bot.turnsToday;
+      if (turnsToday >= bot.settings.turnsPerDay) {
+        return (yield* store.noteBudgetSpent(botId, today))
+          ? `${bot.name} used its ${bot.settings.turnsPerDay} turns for today. What happens meanwhile waits for tomorrow, or raise its budget.`
+          : null;
+      }
+      yield* runtime.ensureCli;
+      yield* runtime.files.writeToken(runtime.botsDir, botId);
+      yield* runtime.files.ensureWorkspace(runtime.botsDir, botId);
+      const answered = (yield* store.recentConversation(
+        botId,
+        RECENT_CHAT_LIMIT + waiting.length,
+      )).filter((message) => !waiting.some((candidate) => candidate.id === message.id));
+      // A new day starts a fresh provider session; the full packet carries all a turn needs. So
+      // does a move to another provider, rather than handing it this session's transcript.
+      // And so does a session near compaction, which would summarize the instructions away.
+      const seenModel = yield* store.seenModel(botId);
+      const freshContext =
+        (firstTurnToday && bot.lastTurnDay !== null) ||
+        (bot.workThreadId !== null &&
+          seenModel !== null &&
+          seenModel.instanceId !== bot.modelSelection.instanceId) ||
+        (yield* workThreadFull(bot));
+      const seen =
+        freshContext || bot.workProjectId === null
+          ? null
+          : yield* store.seenPacket(botId, bot.modelSelection);
+      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const memoryPath = runtime.files.memory.memoryPath(runtime.botsDir, botId);
+      const packet = buildPacket(
+        {
+          name: bot.name,
+          instructions: yield* runtime.files.readInstructions(runtime.botsDir, botId),
+          tool: toolCommand(runtime, botId),
+          workspace: yield* readWorkspace(botId),
+          memoryPath,
+          memoryIndex: (yield* runtime.files.memory.readFile(memoryPath, BOT_MEMORY_INDEX)) ?? "",
+          skillsPath: runtime.files.ownSkillsPath(runtime.botsDir, botId),
+          sharedSkillsPath: runtime.files.sharedSkillsPath(runtime.botsDir),
+          skills: yield* runtime.files.listSkills(runtime.botsDir, botId),
+          questions: yield* store.openQuestions(botId),
+          recentChat: answered,
+          newMessages: waiting,
+          attachmentsDir,
+          events: queued.map((event) => event.text),
+          now: DateTime.toDateUtc(now),
+          firstTurnToday,
+          connectors: yield* briefFor(bot),
+          threadModel: modelFlags(yield* threadModelFor(bot)),
+        },
+        seen,
+      );
+      const started = yield* Effect.result(
+        dispatch(bot, packet.text, packet.attachments, freshContext).pipe(
+          Effect.catchTags({ BotStoreError: Effect.die }),
+        ),
+      );
+      if (Result.isFailure(started)) {
+        yield* Effect.logWarning("A bot could not start its turn.", {
+          botId,
+          cause: started.failure,
+        });
+        return `Could not start a turn: ${started.failure.message}`;
+      }
+      yield* store.startTurn(
+        {
+          botId,
+          runId: started.success.runId,
+          threadId: started.success.threadId,
+          startedAt: yield* nowIso,
+        },
+        waiting.map((message) => message.id),
+        queued.map((event) => event.id),
+      );
+      yield* store.setSeenPacket(botId, { model: bot.modelSelection, sections: packet.sections });
+      yield* store.countTurn(botId, today);
+      runtime.publish(botId);
+      return null;
+    }).pipe(Effect.tap((failure) => (failure === null ? Effect.void : postError(botId, failure)))),
+  );
+});
+
+/** The text a run ended with: its last assistant message that has any. */
+const replyOf = Effect.fn("ForkBot.replyOf")(function* (
+  projectId: string,
+  threadId: string,
+  runId?: string,
+  preserveWhitespace = false,
+) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const records = yield* threads.getProjectThreadRecords(
+    { projectId: ProjectId.make(projectId), threadId: ThreadId.make(threadId) },
+    ["messages"],
+    {
+      messageRoles: ["assistant"],
+      ...(runId === undefined ? {} : { messageRunIds: [RunId.make(runId)] }),
+    },
+  );
+  const last = records.messages
+    .filter((message) => message.text.trim() !== "")
+    .toSorted(
+      (left, right) =>
+        DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+    )
+    .at(-1);
+  return (preserveWhitespace ? last?.text : last?.text.trim()) ?? null;
+});
+
+type ChatPost = NewChatMessage;
+
+/**
+ * What the agent showed the user in the work thread (`html_render` pages, `send_to_user` text)
+ * that the chat does not have yet, posted in order before `last`. The chat is where the user
+ * reads a bot, so what the thread shows must reach it too. A page goes with the next message.
+ */
+const withShown = Effect.fn("ForkBot.withShown")(function* (
+  bot: Bot,
+  turn: Turn,
+  last: ChatPost | null,
+) {
+  const store = yield* (yield* BotRuntime).store;
+  const items =
+    bot.workProjectId === null
+      ? []
+      : (yield* (yield* ThreadManagement.ThreadManagementService)
+          .getProjectThreadRecords(
+            {
+              projectId: ProjectId.make(bot.workProjectId),
+              threadId: ThreadId.make(turn.threadId),
+            },
+            ["turnItems"],
+            {
+              turnItemRunId: RunId.make(turn.runId),
+              turnItemTypes: ["dynamic_tool"],
+              turnItemStatuses: ["completed"],
+            },
+          )
+          .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })))).turnItems;
+  const postedPages = yield* store.postedRenderIds(bot.id, turn.startedAt);
+  const posts: ChatPost[] = [];
+  let pages: Array<HtmlRenderReference> = [];
+  const post = (message: ChatPost) => {
+    posts.push(pages.length === 0 ? message : { ...message, renders: pages });
+    pages = [];
+  };
+  for (const item of items.toSorted((left, right) => left.ordinal - right.ordinal)) {
+    if (item.type !== "dynamic_tool") continue;
+    const page = htmlRenderFromToolItem(item);
+    if (page !== undefined && !postedPages.has(page.attachmentId)) pages = [...pages, page];
+    const sent = sentMessageFromToolItem(item)?.trim();
+    // Its id comes from the tool call, so a later look at the same run finds it posted.
+    const id = `msg_shown_${item.id}`;
+    if (sent && !(yield* store.hasChat(id))) {
+      post({ id, botId: bot.id, role: "bot", text: sent, createdAt: yield* nowIso });
+    }
+  }
+  if (pages.length > 0 && last?.role !== "bot") {
+    post({ id: newId("msg"), botId: bot.id, role: "bot", text: "", createdAt: yield* nowIso });
+  }
+  if (last !== null) post(last);
+  return posts;
+});
+
+/** What a turn ends with when it has nothing worth telling the user. */
+export const NO_REPLY = "NO_REPLY";
+
+/**
+ * The reply to post: models sometimes add a last line that starts with NO_REPLY to a real
+ * reply. That line is for the service, never for the user; null when nothing is left.
+ */
+export function replyText(reply: string | null): string | null {
+  if (reply === null) return null;
+  const lines = reply.trimEnd().split("\n");
+  while (lines.length > 0 && lines.at(-1)!.trim().startsWith(NO_REPLY)) lines.pop();
+  const text = lines.join("\n").trim();
+  return text === "" ? null : text;
+}
+
+/**
+ * Ends the bot's turn when its run ends. Its last message is its reply, unless it already posted
+ * with `say` or ended with NO_REPLY. Then the next turn may start.
+ */
+const finishRun = Effect.fn("ForkBot.finishRun")(function* (
+  botId: string,
+  runId: string,
+  status: OrchestrationV2RunStatus,
+) {
+  const runtime = yield* BotRuntime;
+  const ended = yield* runtime.turnLock.withPermit(
+    Effect.gen(function* () {
+      const store = yield* runtime.store;
+      const bot = yield* store.getBot(botId);
+      const turn = yield* store.getTurn(botId);
+      if (bot === null || turn === null || turn.runId !== runId) return false;
+      const reply =
+        status === "completed" && bot.workProjectId !== null
+          ? yield* replyOf(bot.workProjectId, turn.threadId, runId).pipe(
+              Effect.orElseSucceed(() => null),
+            )
+          : null;
+      const ending = replyText(reply);
+      const silent = reply !== null && ending === null;
+      // A `say` mid-turn does not swallow the reply; only one it already said word for word.
+      const text =
+        ending !== null && turn.said && (yield* store.turnPosted(botId, runId, ending))
+          ? null
+          : ending;
+      const post =
+        status !== "completed"
+          ? { role: "error" as const, text: `The turn ended: ${status.replace("_", " ")}.` }
+          : text !== null
+            ? { role: "bot" as const, text }
+            : null;
+      // A turn that did not complete may have lost what it was sent; the next one resends it all.
+      if (status !== "completed") yield* store.setSeenPacket(botId, null);
+      const posts = yield* withShown(
+        bot,
+        turn,
+        post === null ? null : { id: newId("msg"), botId, createdAt: yield* nowIso, ...post },
+      );
+      const owed = turn.answersUser && !turn.said && !silent && status === "completed";
+      const quiet =
+        status === "completed" &&
+        posts.length === 0 &&
+        !turn.answersUser &&
+        !turn.said &&
+        (yield* store.ranRoutine(botId, runId));
+      const closing = (post: Pick<ChatPost, "role" | "text" | "event">) =>
+        Effect.map(nowIso, (createdAt) => [{ id: newId("msg"), botId, createdAt, ...post }]);
+      const dropped = yield* store.endTurn(
+        botId,
+        runId,
+        posts.length > 0
+          ? posts
+          : owed
+            ? yield* closing({ role: "error", text: "The turn ended without a reply." })
+            : quiet
+              ? yield* closing({
+                  role: "event",
+                  text: "Nothing new to report",
+                  event: { kind: "routine-quiet" },
+                })
+              : [],
+        yield* nowIso,
+        status !== "completed",
+      );
+      if (dropped.length > 0) {
+        yield* store.addChat({
+          id: newId("msg"),
+          botId,
+          role: "error",
+          text: `Dropped ${dropped.length} event${dropped.length === 1 ? "" : "s"} after ${EVENT_ATTEMPTS} failed turns: ${dropped.map((event) => clipEvent(event)).join("; ")}`,
+          createdAt: yield* nowIso,
+        });
+      }
+      return true;
+    }),
+  );
+  if (!ended) return;
+  runtime.publish(botId, "chat");
+  yield* wake(botId);
+});
+
+/** Queues an event for the bot and wakes it if the event should. */
+const notify = Effect.fn("ForkBot.notify")(function* (
+  botId: string,
+  text: string,
+  wakes: boolean,
+  scope?: BotScope,
+) {
+  const runtime = yield* BotRuntime;
+  yield* (yield* runtime.store).enqueue(botId, text, wakes, yield* nowIso);
+  runtime.publish(botId, scope);
+  if (wakes) yield* wake(botId);
+});
+
+/** Fires every routine due by `now` once, however many times it was due, and sets the next. */
+const fireDueRoutines = Effect.fn("ForkBot.fireDueRoutines")(function* (at?: DateTime.Zoned) {
+  const now = at ?? (yield* DateTime.nowInCurrentZone.pipe(DateTime.withCurrentZoneLocal));
+  const runtime = yield* BotRuntime;
+  const store = runtime.existingStore();
+  if (store === null) return;
+  yield* requestMemory();
+  for (const botId of yield* store.setAsideStale(
+    DateTime.formatIso(DateTime.subtractDuration(now, SET_ASIDE_AFTER_DAYS * 86_400_000)),
+  )) {
+    runtime.publish(botId, "profile");
+  }
+  for (const question of yield* store.expireQuestions(DateTime.formatIso(now))) {
+    yield* notify(
+      question.botId,
+      `Your question ${question.id} lapsed unanswered after 24 hours; it did not run. Ask again only if it still holds.`,
+      false,
+      "chat",
+    );
+  }
+  for (const routine of yield* store.listRoutines()) {
+    if (routine.nextDueAt === null || Date.parse(routine.nextDueAt) > DateTime.toEpochMillis(now))
+      continue;
+    yield* store.updateRoutine(routine.botId, routine.id, {
+      nextDueAt: nextDueAt(routine.schedule, now)?.pipe(DateTime.formatIso) ?? null,
+    });
+    yield* fireRoutine(
+      routine.botId,
+      routine.id,
+      DateTime.makeZonedUnsafe(routine.nextDueAt, { timeZone: now.zone }),
+      now,
+    );
+  }
+});
+
+/** The id prefix of the chat line a routine firing writes; the turn that runs it closes it. */
+const ROUTINE_EVENT_ID = "msg_routine";
+
+const fireRoutine = Effect.fn("ForkBot.fireRoutine")(function* (
+  botId: string,
+  routineId: number,
+  dueAt: DateTime.Zoned,
+  now: DateTime.Zoned,
+  manual = false,
+) {
+  const routine = (yield* (yield* (yield* BotRuntime).store).listRoutines(botId)).find(
+    (candidate) => candidate.id === routineId,
+  );
+  if (routine === undefined) return false;
+  const late =
+    DateTime.toEpochMillis(now) - DateTime.toEpochMillis(dueAt) > LATE_MS
+      ? ` It was due at ${localTime(dueAt)} and starts late, at ${localTime(now)}.`
+      : "";
+  const runtime = yield* BotRuntime;
+  const store = yield* runtime.store;
+  const at = yield* nowIso;
+  // Without this a bot that already ran the routine today reads a manual run as a duplicate.
+  const why = manual
+    ? `The user ran routine ${routine.id} "${routine.title}" by hand: run it now, even if it already ran today.`
+    : `Routine ${routine.id} "${routine.title}" is due.${late}`;
+  yield* store.enqueue(botId, `${why} ${routine.prompt}`, true, at, {
+    id: newId(ROUTINE_EVENT_ID),
+    botId,
+    role: "event",
+    text: `Routine "${routine.title}" ${manual ? "run by hand" : "triggered"}`,
+    createdAt: at,
+    event: { kind: "routine" },
+  });
+  runtime.publish(botId, manual ? "chat" : undefined);
+  yield* wake(botId);
+  return true;
+});
+
+const RunRoutineInput = Schema.Struct({ botId: Schema.String, routineId: Schema.Number });
+
+const runRoutineNow = Effect.fn("ForkBot.runRoutineNow")(function* (input: unknown) {
+  const decoded = yield* decode(RunRoutineInput, input);
+  yield* requireBot(decoded.botId);
+  const now = yield* DateTime.nowInCurrentZone.pipe(DateTime.withCurrentZoneLocal);
+  if (!(yield* fireRoutine(decoded.botId, decoded.routineId, now, now, true))) {
+    return yield* new BotRejection({
+      code: "not_found",
+      message: "That routine does not exist.",
+    });
+  }
+  return {};
+});
+
+/** The user removes a routine; it stops firing and leaves the profile. */
+const removeRoutine = Effect.fn("ForkBot.removeRoutine")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(RunRoutineInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  if (!(yield* (yield* runtime.store).removeRoutine(bot.id, decoded.routineId))) {
+    return yield* new BotRejection({
+      code: "not_found",
+      message: "That routine does not exist.",
+    });
+  }
+  runtime.publish(bot.id, "profile");
+  return {};
+});
+
+const ItemInput = Schema.Struct({ botId: Schema.String, itemId: Schema.Number });
+
+/** Brings a set-aside item back to the bot's open list. */
+const reopenItem = Effect.fn("ForkBot.reopenItem")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(ItemInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  const store = yield* runtime.store;
+  const item = (yield* store.listItems(bot.id)).find(
+    (candidate) => candidate.id === decoded.itemId,
+  );
+  if (item?.followUp && item.status === "done") {
+    return yield* new BotRejection({
+      code: "bad_request",
+      message: "A settled follow-up cannot be reopened.",
+    });
+  }
+  const patch = item?.status === "done" ? { status: "open" as const } : {};
+  if (!item || !(yield* store.updateItem(bot.id, item.id, patch, yield* nowIso))) {
+    return yield* new BotRejection({
+      code: "not_found",
+      message: "That item does not exist.",
+    });
+  }
+  runtime.publish(bot.id, "profile");
+  return {};
+});
+
+/** On startup: a turn whose run ended while the server was down is finished now. */
+const reconcile = Effect.fn("ForkBot.reconcile")(function* () {
+  const runtime = yield* BotRuntime;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const store = runtime.existingStore();
+  if (store === null) return;
+  for (const turn of yield* store.listTurns()) {
+    const bot = yield* store.getBot(turn.botId);
+    if (bot?.workProjectId == null) continue;
+    const records = yield* threads
+      .getProjectThreadRecords(
+        { projectId: ProjectId.make(bot.workProjectId), threadId: ThreadId.make(turn.threadId) },
+        ["runs"],
+        { runIds: [RunId.make(turn.runId)] },
+      )
+      .pipe(Effect.orElseSucceed(() => null));
+    const run = records?.runs.find((candidate) => candidate.id === turn.runId);
+    // A run that is gone, with its thread, will never end on its own.
+    if (run === undefined) yield* finishRun(bot.id, turn.runId, "failed");
+    else if (isTerminalRunStatus(run.status)) yield* finishRun(bot.id, run.id, run.status);
+  }
+  yield* requestMemory();
+  for (const bot of yield* store.listBots()) yield* wake(bot.id);
+});
+
+const SeenInput = Schema.Struct({ botId: Schema.String });
+
+/** The user saw the bot's chat up to its latest message. */
+const markSeen = Effect.fn("ForkBot.markSeen")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(SeenInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  if (yield* (yield* runtime.store).markSeen(bot.id)) runtime.publish(bot.id, "chat");
+  return {};
+});
+
+const PauseInput = Schema.Struct({ botId: Schema.String, paused: Schema.Boolean });
+
+/** A paused bot keeps queuing what happens and runs nothing until resumed. */
+const setPaused = Effect.fn("ForkBot.setPaused")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(PauseInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  yield* (yield* runtime.store).setPaused(bot.id, decoded.paused);
+  runtime.publish(bot.id, "chat");
+  if (!decoded.paused) {
+    yield* requestMemory();
+    yield* wake(bot.id);
+  }
+  return {};
+});
+
+const Permission = Schema.Literals(["allow", "ask"]);
+const SettingsInput = Schema.Struct({
+  botId: Schema.String,
+  name: Schema.optional(Schema.String),
+  modelSelection: Schema.optional(Schema.Unknown),
+  settings: Schema.Struct({
+    turnsPerDay: Schema.Number,
+    runtimeMode: Schema.optional(RuntimeMode),
+    /** Left out keeps it; null runs its threads on its own model. */
+    threadModel: Schema.optional(Schema.NullOr(Schema.Unknown)),
+    memoryModel: Schema.optional(Schema.NullOr(Schema.Unknown)),
+    /** By instance id; instances left out keep what they had. */
+    connectors: Schema.optional(
+      Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          enabled: Schema.Boolean,
+          permissions: Schema.optional(Schema.Record(Schema.String, Permission)),
+          config: Schema.optional(Schema.Unknown),
+        }),
+      ),
+    ),
+  }),
+});
+
+/** Only the user sets these; the bot has no tool for them. */
+const saveSettings = Effect.fn("ForkBot.saveSettings")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(SettingsInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  const store = yield* runtime.store;
+  const { turnsPerDay } = decoded.settings;
+  const runtimeMode = decoded.settings.runtimeMode ?? bot.settings.runtimeMode;
+  if (!Number.isInteger(turnsPerDay) || turnsPerDay < 1 || turnsPerDay > 10_000) {
+    return yield* badRequest("Give 1 to 10,000 turns a day.", "turnsPerDay");
+  }
+  const name = decoded.name?.trim() ?? bot.name;
+  if (name === "" || name.length > NAME_CHARS) {
+    return yield* badRequest(`Name the bot in 1 to ${NAME_CHARS} characters.`, "name");
+  }
+  const pickModel = (value: unknown, field: string) =>
+    decode(ModelSelection, value).pipe(
+      Effect.mapError((error) => badRequest("Choose a model.", field, error.cause)),
+    );
+  const modelSelection =
+    decoded.modelSelection === undefined
+      ? bot.modelSelection
+      : yield* pickModel(decoded.modelSelection, "modelSelection");
+  const wantedThreadModel = decoded.settings.threadModel;
+  const threadModel =
+    wantedThreadModel === undefined
+      ? bot.settings.threadModel
+      : wantedThreadModel === null
+        ? null
+        : yield* pickModel(wantedThreadModel, "threadModel");
+  const wantedMemoryModel = decoded.settings.memoryModel;
+  const memoryModel =
+    wantedMemoryModel === undefined
+      ? bot.settings.memoryModel
+      : wantedMemoryModel === null
+        ? null
+        : yield* pickModel(wantedMemoryModel, "memoryModel");
+  const instances = yield* listInstances();
+  const now = yield* nowIso;
+  const connectors: Record<string, ConnectorSettings> = Object.fromEntries(
+    // Settings of instances the environment no longer has are dropped.
+    Object.entries(bot.settings.connectors).filter(([id]) =>
+      instances.some((entry) => entry.instance.id === id),
+    ),
+  );
+  const saved: Array<(typeof instances)[number]> = [];
+  for (const [instanceId, wanted] of Object.entries(decoded.settings.connectors ?? {})) {
+    const entry = instances.find((candidate) => candidate.instance.id === instanceId);
+    if (entry === undefined) return yield* badRequest(`No connector "${instanceId}" here.`);
+    const before = connectorSettings(bot.settings, instanceId);
+    const operations = new Set(entry.instance.operations.map((operation) => operation.id));
+    connectors[instanceId] = {
+      enabled: wanted.enabled,
+      permissions: Object.fromEntries(
+        Object.entries({ ...before.permissions, ...wanted.permissions }).filter(([operation]) =>
+          operations.has(operation),
+        ),
+      ),
+      config: yield* entry.connector.config(wanted.config ?? {}, {
+        before,
+        enabled: wanted.enabled,
+        now,
+      }),
+    };
+    saved.push(entry);
+  }
+  const settings: BotSettings = {
+    turnsPerDay,
+    runtimeMode,
+    threadModel,
+    memoryModel,
+    connectors,
+  };
+  yield* alignWorkThreadMode({ ...bot, modelSelection, settings }).pipe(
+    Effect.mapError((cause) => new BotOperationError({ stage: "set-runtime-mode", cause })),
+  );
+  yield* store.setSettings(bot.id, settings);
+  if (name !== bot.name || !sameModel(modelSelection, bot.modelSelection)) {
+    yield* store.setProfile(bot.id, name, modelSelection);
+  }
+  if (name !== bot.name) yield* renamed(bot, name);
+  for (const { connector, instance } of saved) {
+    if (connector.afterSave !== undefined) yield* connector.afterSave(bot.id, instance.id);
+  }
+  runtime.publish(
+    bot.id,
+    name !== bot.name || !sameModel(modelSelection, bot.modelSelection) ? undefined : "profile",
+  );
+  // A raised budget may let a held wake run now.
+  yield* wake(bot.id);
+  return {};
+});
+
+/**
+ * Its work thread's title follows the name. A running session met the bot under its old name,
+ * which only a fresh packet repeats, so it hears of the new one.
+ */
+const renamed = Effect.fn("ForkBot.renamed")(function* (bot: Bot, name: string) {
+  if (bot.workThreadId !== null && bot.workProjectId !== null) {
+    yield* (yield* ThreadManagement.ThreadManagementService)
+      .dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(newId("fork-bot")),
+        threadId: ThreadId.make(bot.workThreadId),
+        title: workThreadTitle(name),
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("A bot could not retitle its work thread.", { cause }),
+        ),
+      );
+  }
+  const runtime = yield* BotRuntime;
+  yield* runtime.memoryLock.withPermit(
+    Effect.gen(function* () {
+      const current = yield* (yield* runtime.store).getBot(bot.id);
+      if (!current?.memoryThreadId) return;
+      yield* (yield* ThreadManagement.ThreadManagementService)
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(newId("fork-bot")),
+          threadId: ThreadId.make(current.memoryThreadId),
+          title: memoryThreadTitle(current.name),
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("A bot could not retitle its memory thread.", { cause }),
+          ),
+        );
+    }),
+  );
+  yield* notify(bot.id, `The user renamed you from ${bot.name} to ${name}.`, false);
+});
+
+const HandBackInput = Schema.Struct({ botId: Schema.String, threadId: Schema.String });
+
+/** The user is done with a thread they took over; the bot owns it again from here. */
+const handBack = Effect.fn("ForkBot.handBack")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(HandBackInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  const store = yield* runtime.store;
+  const owned = yield* store.getThread(decoded.threadId);
+  if (owned === null || owned.botId !== bot.id) {
+    return yield* badRequest("That thread is not this bot's.", "threadId");
+  }
+  const handedBackAt = yield* nowIso;
+  yield* store.updateThread(owned.threadId, { takenOver: false, handedBackAt }, handedBackAt);
+  let reopenedItem = false;
+  if (owned.itemId !== null) {
+    const item = (yield* store.listItems(bot.id)).find(
+      (candidate) => candidate.id === owned.itemId,
+    );
+    if (
+      item &&
+      (item.status === "done" || item.setAside) &&
+      !(item.followUp && item.status === "done")
+    ) {
+      reopenedItem = yield* store.updateItem(bot.id, item.id, { status: "open" }, handedBackAt);
+    }
+  }
+  const itemLabel =
+    owned.itemId === null ? "" : ` (item #${owned.itemId}${reopenedItem ? ", reopened" : ""})`;
+  const guidance = reopenedItem
+    ? "Read it to see what they did, then decide whether to continue or mark the item done again."
+    : "Read it to see what they did, then carry on.";
+  yield* notify(
+    bot.id,
+    `The user handed thread ${owned.threadId}${itemLabel} back to you. ${guidance}`,
+    true,
+    owned.follow === "now" ? undefined : "profile",
+  );
+  return {};
+});
+
+const makeCore = Effect.gen(function* () {
+  const runtime = yield* BotRuntime;
+  const bind =
+    <Args extends ReadonlyArray<unknown>, A, E, R>(
+      operation: (...args: Args) => Effect.Effect<A, E, R>,
+    ) =>
+    (...args: Args) =>
+      operation(...args).pipe(Effect.provideService(BotRuntime, runtime));
+
+  return {
+    bind,
+    core: {
+      readWorkspace: bind(readWorkspace),
+      listBots: bind(listBots),
+      reorderBots: bind(reorderBots),
+      listHandlers: bind(listHandlers),
+      assignFollowUp: bind(assignFollowUp),
+      readBot: bind(readBot),
+      readChatView: bind(readChatView),
+      readProfile: bind(readProfile),
+      readChatPage: bind(readChatPage),
+      readWorkspaceFile: bind(readWorkspaceFile),
+      createBot: bind(createBot),
+      saveInstructions: bind(saveInstructions),
+      deleteBot: bind(deleteBot),
+      sendMessage: bind(sendMessage),
+      postError: bind(postError),
+      runtimeModeFor: bind(runtimeModeFor),
+      threadModelFor: bind(threadModelFor),
+      replyOf: bind(replyOf),
+      withShown: bind(withShown),
+      finishRun: bind(finishRun),
+      notify: bind(notify),
+      fireDueRoutines: bind(fireDueRoutines),
+      runRoutineNow: bind(runRoutineNow),
+      removeRoutine: bind(removeRoutine),
+      reopenItem: bind(reopenItem),
+      reconcile: bind(reconcile),
+      markSeen: bind(markSeen),
+      setPaused: bind(setPaused),
+      saveSettings: bind(saveSettings),
+      handBack: bind(handBack),
+    },
+  };
+});
+
+export type BotCore = Effect.Success<typeof makeCore>["core"];
+
+const make = Effect.gen(function* () {
+  const { bind, core } = yield* makeCore;
+  const tools = makeToolOperations(core);
+  return {
+    ...core,
+    authenticateTool: bind(tools.authenticateTool),
+    runTool: bind(tools.runTool),
+    answerQuestion: bind(tools.answerQuestion),
+    takenOverByUser: bind(tools.takenOverByUser),
+  };
+});
+
+export class BotOperations extends Context.Service<BotOperations, Effect.Success<typeof make>>()(
+  "t3/fork/bot/operations/BotOperations",
+) {}
+
+export const layer = Layer.effect(BotOperations, make);

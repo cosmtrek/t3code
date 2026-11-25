@@ -226,7 +226,7 @@ export function ChunkedMarkdown(props: {
   readonly loading?: boolean;
   readonly cwd: string;
   readonly relativePath: string;
-  readonly threadRef: ScopedThreadRef;
+  readonly threadRef: ScopedThreadRef | undefined;
   readonly workspaceMutationId: string | null;
   readonly onTaskListChange?:
     | ((input: { readonly markerOffset: number; readonly checked: boolean }) => void)
@@ -244,8 +244,8 @@ export function ChunkedMarkdown(props: {
     (config) => config?.environment.capabilities.windowsDrivePaths,
   );
   const positionKey = previewPositionKey(
-    props.threadRef.environmentId,
-    props.threadRef.threadId,
+    props.threadRef?.environmentId ?? "",
+    props.threadRef?.threadId ?? "",
     props.cwd,
     props.relativePath,
   );

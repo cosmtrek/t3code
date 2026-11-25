@@ -44,6 +44,7 @@ interface MarkdownFileLinkProps {
   isAppBundle?: boolean;
   workspaceRelativePath: string | null;
   panelPath: string | null;
+  panelAvailable?: boolean;
   label: string;
   /** Whether read aloud says this chip's file, rather than passing over it. */
   spoken: boolean;
@@ -77,6 +78,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   isAppBundle = false,
   workspaceRelativePath,
   panelPath,
+  panelAvailable = false,
   label,
   spoken,
   copyMarkdown,
@@ -139,7 +141,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   };
 
   const handleOpenInFilePreview = () => {
-    if (threadRef && panelPath) {
+    if ((threadRef || panelAvailable) && panelPath) {
       onOpenInPanel(panelPath, isDirectory);
       return;
     }
@@ -352,7 +354,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
 
   const canOpenInEditor = onOpen !== undefined;
   const canOpenInBrowser = onOpenInBrowser !== undefined;
-  const canOpenInPanel = threadRef !== undefined && Boolean(panelPath);
+  const canOpenInPanel = (threadRef !== undefined || panelAvailable) && Boolean(panelPath);
   const hasPrimaryAction = hasMarkdownFilePrimaryAction({
     canOpenInEditor,
     canOpenInBrowser,
@@ -482,6 +484,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.environmentId === next.environmentId &&
     previous.workspaceRelativePath === next.workspaceRelativePath &&
     previous.panelPath === next.panelPath &&
+    previous.panelAvailable === next.panelAvailable &&
     previous.label === next.label &&
     previous.spoken === next.spoken &&
     previous.copyMarkdown === next.copyMarkdown &&

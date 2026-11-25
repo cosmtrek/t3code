@@ -23,7 +23,7 @@ export function FileMarkdownPreview(props: {
   readonly cwd: string;
   readonly relativePath: string;
   readonly piece: MarkdownPiece;
-  readonly threadRef: ScopedThreadRef;
+  readonly threadRef: ScopedThreadRef | undefined;
   readonly workspaceMutationId: string | null;
   readonly onTaskListChange?:
     | ((input: { readonly markerOffset: number; readonly checked: boolean }) => void)

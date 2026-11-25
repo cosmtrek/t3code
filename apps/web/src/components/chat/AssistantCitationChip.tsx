@@ -9,11 +9,14 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { PencilIcon, QuoteIcon } from "lucide-react";
 import {
+  createContext,
+  use,
   useEffect,
   useEffectEvent,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type ContextType,
   type ReactNode,
 } from "react";
 import {
@@ -98,6 +101,15 @@ export function CitationCardTitle({ children }: { children: ReactNode }) {
   );
 }
 
+export const MarkdownQuoteContext = createContext<
+  | ((quote: {
+      readonly preview: string;
+      readonly content: ReactNode;
+      readonly inline: boolean;
+    }) => ReactNode)
+  | null
+>(null);
+
 /**
  * The card a response shows as inside a message. Clicking it goes to the source; a comment follows
  * as text. `leading` and `trailing` say it starts or ends its block, which already has spacing.
@@ -112,6 +124,7 @@ function ResponseCard({
   comment,
   leading,
   trailing,
+  disclosure,
 }: {
   citation: AssistantCitation;
   copyMarkdown: string;
@@ -122,29 +135,43 @@ function ResponseCard({
   comment?: string | undefined;
   leading: boolean;
   trailing: boolean;
+  disclosure?:
+    | {
+        readonly preview: string;
+        readonly render: NonNullable<ContextType<typeof MarkdownQuoteContext>>;
+      }
+    | undefined;
 }) {
   const linkProps = useCitationSourceLinkProps(citation);
+  const quote = (
+    <Link
+      {...linkProps}
+      // A selection inside the card's boundary copies the card here and the comment as text.
+      data-markdown-copy={cardCopyMarkdown}
+      // The response is findable in its own message; here it is clamped and mostly hidden.
+      data-thread-find-ignore
+      aria-label={label}
+      // The message's markdown styles colour and underline links; a card is neither.
+      className={citationCardClassName}
+    >
+      {title ? <CitationCardTitle>{title}</CitationCardTitle> : null}
+      <span
+        className={disclosure ? "block whitespace-pre-wrap" : "line-clamp-2"}
+        dir={textDirection(citation.text)}
+      >
+        {preview}
+      </span>
+    </Link>
+  );
   return (
     // One copy boundary for the card and its comment, so a copied card carries the comment once.
     <span
       data-markdown-copy={copyMarkdown}
       className={cn("block", !leading && "mt-[0.65rem]", !trailing && "mb-[0.65rem]")}
     >
-      <Link
-        {...linkProps}
-        // A selection inside the card's boundary copies the card here and the comment as text.
-        data-markdown-copy={cardCopyMarkdown}
-        // The response is findable in its own message; here it is clamped and mostly hidden.
-        data-thread-find-ignore
-        aria-label={label}
-        // The message's markdown styles colour and underline links; a card is neither.
-        className={citationCardClassName}
-      >
-        {title ? <CitationCardTitle>{title}</CitationCardTitle> : null}
-        <span className="line-clamp-2" dir={textDirection(citation.text)}>
-          {preview}
-        </span>
-      </Link>
+      {disclosure
+        ? disclosure.render({ preview: disclosure.preview, content: quote, inline: true })
+        : quote}
       {comment ? (
         <span className="mt-1.5 block whitespace-pre-wrap" dir={textDirection(comment)}>
           {comment}
@@ -165,6 +192,7 @@ export function AssistantCitationEmbed({
   trailing: boolean;
 }) {
   const gt = useGT();
+  const renderQuote = use(MarkdownQuoteContext);
   const wholeResponse = citation.prefix === "" && citation.suffix === "";
   const { comment, ...quoted } = citation;
   return (
@@ -176,8 +204,11 @@ export function AssistantCitationEmbed({
       comment={comment}
       leading={leading}
       trailing={trailing}
+      disclosure={renderQuote ? { preview: flat(citation.text), render: renderQuote } : undefined}
       preview={
-        wholeResponse ? (
+        renderQuote ? (
+          citation.text
+        ) : wholeResponse ? (
           flat(citation.text)
         ) : (
           <>

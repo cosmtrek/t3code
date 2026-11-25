@@ -42,6 +42,8 @@ export function useComposerAttachmentActions(props: {
   readonly locked?: boolean;
   /** A queued message being edited keeps its attachments outside the draft. */
   readonly queuedEditThreadKey?: string | null;
+  readonly existingAttachmentNames?: ReadonlyArray<string>;
+  readonly appendReference?: boolean;
 }) {
   const m = useMessages();
   const reservedNames = useRef(new Map<string, Set<string>>());
@@ -73,7 +75,7 @@ export function useComposerAttachmentActions(props: {
     const edit = moved ? null : readEdit();
     const { text } = getComposerDraftSnapshot(target);
     return appendComposerDraftAttachments(target, attachments, {
-      appendReference: true,
+      appendReference: props.appendReference ?? true,
       skipImageReferencesWithoutText: true,
       addition: operation.addition,
       // The selection was in the draft this left, so chips go after the new draft's text.

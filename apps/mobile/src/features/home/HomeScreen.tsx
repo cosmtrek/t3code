@@ -14,6 +14,7 @@ import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { RecentSearchList } from "./RecentSearchList";
+import { ForkBotsGroup } from "../../fork/bots/ForkBotsGroup";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
@@ -437,6 +438,25 @@ export function HomeScreen(props: HomeScreenProps) {
   const projectDisplayNameByKey = useMemo(
     () => homeProjectDisplayNamesByKey(projects, projectScopes),
     [projects, projectScopes],
+  );
+  const botEnvironmentIds =
+    props.selectedEnvironmentId !== null
+      ? [props.selectedEnvironmentId]
+      : (scopedProjectGroup?.projectRefs.map((projectRef) => projectRef.environmentId) ?? null);
+  const projectTitleByProjectKey = useMemo(
+    () =>
+      new Map(
+        projectScopes.flatMap((scope) =>
+          scope.projectRefs.map(
+            (projectRef) =>
+              [
+                scopedProjectKey(projectRef.environmentId, projectRef.projectId),
+                scope.title,
+              ] as const,
+          ),
+        ),
+      ),
+    [projectScopes],
   );
   const environmentLabelsById = useSavedEnvironmentLabels();
   const {
@@ -1079,6 +1099,7 @@ export function HomeScreen(props: HomeScreenProps) {
           }
         />
       ) : null}
+      <ForkBotsGroup searching={hasSearchQuery} environmentIds={botEnvironmentIds} />
     </>
   );
 
@@ -1126,6 +1147,8 @@ export function HomeScreen(props: HomeScreenProps) {
       <View className={containerClassName}>
         <ScreenContent surface="screen">
           <View className="flex-1">
+            {listHeader}
+            <ForkBotsGroup searching={hasSearchQuery} environmentIds={botEnvironmentIds} />
             <View
               className="flex-1 items-center justify-center px-4"
               style={{ paddingBottom: insets.bottom }}
