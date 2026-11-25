@@ -39,7 +39,7 @@ flowchart TB
   web -->|media ticket| routes
   inbox -->|"1: launchThread"| svc
   svc -->|"2: thread events, shells"| inbox
-  cli -->|"3: draft.md"| state
+  cli -->|"3: t3inbox"| routes
   inbox <-->|HTTP + SSE| adapter <--> im
 ```
 
@@ -49,8 +49,8 @@ flowchart TB
 - **The core does not know the inbox exists.** There are three touchpoints:
   1. The inbox starts an ordinary thread with `ThreadMessageIntake.launchThread`.
   2. It follows `streamDomainEvents` for run, archive, and delete events, and reads
-     `getThreadShell` and `getThreadRecords` when it fetches.
-  3. The agent reports back through files in the thread's context folder.
+     `getThreadShell` when it fetches.
+  3. The agent reads new chat messages and sends through the delegation-scoped Inbox CLI.
 - **No WebSocket RPC, no contracts.** Plain HTTP routes keep upstream syncs cheap. Because of
   this, the inbox has no shared client types and no MCP tools, and only web and desktop have a
   UI. Mobile could use the same routes and the same media ticket.
@@ -93,24 +93,26 @@ and mention summary. The other routes go through the same layers. `conversation`
 of a conversation's messages for the chat view. `delegation` reads what a delegation covers: a
 reply thread through `?root=`, or a range by paging the conversation back to its first message.
 `delegate` ends in `launchThread`, in the checkout the dialog chose; `send` ends in the adapter's
-`POST /messages`. The conversation with the agent has no inbox route: the delegation view embeds
-the thread's own chat, so requests, approvals, and launched threads read as they do in the thread.
+`POST /messages`. The delegation drawer links to the thread's own chat for Agent requests and
+approvals, or to the Bot chat for a Bot's worker threads.
 
 ## Change signals
 
-Nothing pushes data to the browser. Every source below only says that a channel changed, as
-`{ type: "inbox", channelId }` on `/api/fork/inbox/events`. The client waits 250 ms, then fetches
-again.
+The SSE stream at `/api/fork/inbox/events` sends invalidation signals. An `inbox` signal carries
+the channel ID and may carry a conversation ID from the adapter. The client waits 250 ms, then
+refreshes the channel's conversation list. Open conversation and delegation details refresh if
+the signal names their conversation or omits the conversation ID.
 
-| Source                                                                   | Raised by                    |
-| ------------------------------------------------------------------------ | ---------------------------- |
-| Adapter `/events` (any event, or a reconnect)                            | `ChannelHub.onEvent`         |
-| Channel status or health changed                                         | `ChannelHub.check`           |
-| Only `lastSyncAt` moved (sent as `{ type: "sync" }`)                     | `ChannelHub.check`           |
-| A listing the overview stopped waiting for landed (`{ type: "counts" }`) | `Inbox.overview`             |
-| A thread wrote to its context folder (300 ms debounce)                   | `fs.watch` in `InboxRuntime` |
-| A linked thread's run status changed, or it was archived or deleted      | `linkedThreads.ts`           |
-| Save, remove, delegate, send, read, seen, or read all                    | the operation itself         |
+| Source                                                                   | Raised by                        |
+| ------------------------------------------------------------------------ | -------------------------------- |
+| Adapter `/events` (any event, or a reconnect)                            | `ChannelHub.onEvent`             |
+| Channel status or health changed                                         | `ChannelHub.check`               |
+| Only `lastSyncAt` moved (sent as `{ type: "sync" }`)                     | `ChannelHub.check`               |
+| A listing the overview stopped waiting for landed (`{ type: "counts" }`) | `Inbox.overview`                 |
+| A thread wrote to its context folder (300 ms debounce)                   | `fs.watch` in `InboxRuntime`     |
+| A linked thread's run status changed, or it was archived or deleted      | `linkedThreads.ts`               |
+| A Bot workspace changes                                                  | Inbox follows Bot profile events |
+| Save, remove, delegate, send, read, seen, or read all                    | the operation itself             |
 
 State is derived on fetch. Requests for one channel share a derivation until the hub's
 `revision` for it moves (any signal above except `sync` and `counts`) or it is 10 s old, so a missed signal is
@@ -120,8 +122,8 @@ browser's revalidation gets a 304. `inbox.sqlite` stores only what cannot be der
 each conversation was read, the delegations, and links between delegations and threads.
 
 The overview waits 500 ms for each channel's listing. A slower one, such as a cold read from the
-adapter, answers with `unreadCount: null` so the sidebar entry does not wait on it; `counts`
-follows once the read lands, and the refetch reuses it.
+adapter, answers with `unreadCount: null` and `attention: null` so the sidebar does not wait on
+it; `counts` follows once the read lands, and the refetch reuses it.
 
 ## Two layers
 
@@ -134,8 +136,18 @@ one of them:
 - **Delegations** are T3 Code's. A delegation is a set of messages handed to a thread: a message
   and its replies (`chain`), or a message through a later one (`range`, fixed when delegated).
   Its id hashes the channel, conversation, and first message, so delegating the same messages
-  again is the same delegation with a new thread. Threads, drafts, and whether the
+  again is the same delegation with a new thread. Threads, send previews, and whether the
   user saw the latest run belong to the delegation.
+
+Each new Agent thread gets a `t3inbox` command in its context folder. Its token scopes the command
+to that delegation and becomes invalid when the current thread is replaced. The command can read
+new conversation messages and preview a reply received on stdin. Inbox stores the latest preview
+for the delegation. The agent copies the preview into its provider's question tool and sends the
+approved version. If the user wrote in the conversation after the preview, the send is refused.
+Inbox claims the preview before contacting the adapter. A claimed version stays unavailable
+for another send even when the adapter response or subsequent archive is incomplete.
+Open delegations get refreshed wrappers when the server starts. A delegation keeps its original
+conversation identity and reply rules even after the channel stops listing the conversation.
 
 A delegation made before protocol v2 was a v1 topic. Its topic id was its first message's id, so
 it kept its id and folder; it has no stored scope and reads as a reply thread, or in a DM as the
@@ -161,8 +173,9 @@ last looked. Each mark moves forward only and compares with one kind of time:
 
 The client reports reads; fetching never does, since polls and background tabs fetch too. A
 message that arrives while a conversation is open stays unread until the user acts on it again.
-The sidebar badge counts unread DMs, groups with an unread mention, and unseen agent results;
-groups with only new messages show in Unread but are not counted. It means "waiting on me".
+The overview count includes unmuted unread DMs and unread mentions, once per conversation.
+It also sends those conversations in `attention`. The sidebar shows the first three, unread
+DMs first and then mentions, each newest first.
 
 The Unread view follows the chat app instead: a muted conversation shows there only when it
 mentions me, and the tab counts unread messages, using the adapter's `unreadCount` and 1 when it
