@@ -65,6 +65,8 @@ const INVALID_THINKING_SIGNATURE =
 // The harness refuses a history whose inline media outgrew its request budget, before any model
 // call. The media sits in the native history, so every later prompt fails the same way.
 const INLINE_MEDIA_BUDGET_EXCEEDED = /\bmediaresolve: request inline media budget exceeded\b/;
+// The harness lost a checkpoint the session database still points at; every later prompt fails.
+const CHECKPOINT_CORRUPTED = /could not find doneCh for checkpoint/i;
 const RESET_TIMESTAMP = /\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)/;
 const RESET_DELAY =
   /\bquotaResetDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]",}])/;
@@ -307,6 +309,18 @@ function turnFailure(
         message:
           "Antigravity's saved conversation holds more images, audio or video than it can send to the model. The next message starts a fresh Antigravity session with this thread's context.",
         code: "INLINE_MEDIA_BUDGET_EXCEEDED",
+        retryable: true,
+      }),
+      threadDisposition: "broken",
+    };
+  }
+  if (CHECKPOINT_CORRUPTED.test(text)) {
+    return {
+      failure: makeProviderFailure({
+        class: "provider_error",
+        message:
+          "Antigravity lost this session's checkpoint. The next message starts a fresh Antigravity session with this thread's context.",
+        code: "SESSION_CORRUPTED",
         retryable: true,
       }),
       threadDisposition: "broken",
