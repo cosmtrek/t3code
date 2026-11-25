@@ -155,3 +155,10 @@ Read the matching doc before changing code in that area; code review enforces th
 - No continuously repainting animations; they peg the GPU on high-refresh displays.
 - Security matters, but do not over-index on dev-mode or maintainer-only features. Read [SECURITY.md](SECURITY.md) before auditing or triaging reports.
 - If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.
+
+## This fork
+
+This checkout is the `cosmtrek/t3code` fork. Before starting work, read
+[Working on a change](FORK.md#working-on-a-change): work on a new branch in its own worktree and
+remove both once merged, run checks through `heavy`, and keep browser and emulator testing off
+this host. Those defaults win where they differ from the sections above.
