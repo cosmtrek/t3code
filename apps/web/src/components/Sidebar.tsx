@@ -272,6 +272,7 @@ import {
   SidebarThreadGroup,
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
+import { ForkSidebarGroups, useBotSidebar } from "~/fork/sidebar/ForkSidebarGroups";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -1237,10 +1238,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
   const allThreads = useQuietThreadShells(isSearchingThreads);
-  const threads =
+  const visibleEnvThreads =
     excludedEnvironmentIds.size === 0
       ? allThreads
       : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
+  const { botListings, threads } = useBotSidebar(visibleEnvThreads);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -3910,6 +3912,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 </Button>
               </div>
             </>
+          ) : null}
+          {showThreadList ? (
+            <ForkSidebarGroups bots={botListings} projectScope={chosenProjectGroups} />
           ) : null}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
