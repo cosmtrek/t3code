@@ -608,6 +608,24 @@ const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterRuntimePolicy.m
   interactionMode: "default",
   cwd: "/workspace",
 });
+
+it("overrides both memory settings only on native starts with an opt-out", () => {
+  const input = {
+    threadId: ThreadId.make("memory-policy"),
+    mcpSession: undefined,
+    runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+  };
+  const defaults = CodexAdapter.codexThreadStartRuntimeParams(input).config;
+  assert.notProperty(defaults, "memories.use_memories");
+  assert.notProperty(defaults, "memories.generate_memories");
+  assert.deepEqual(
+    CodexAdapter.codexThreadStartRuntimeParams({
+      ...input,
+      runtimePolicy: { ...input.runtimePolicy, disableProviderMemory: true },
+    }).config,
+    { ...defaults, "memories.use_memories": false, "memories.generate_memories": false },
+  );
+});
 const T3_THREAD_ENV_KEY = "shell_environment_policy.set.T3CODE_THREAD_ID";
 const threadEnvOf = (params: unknown) =>
   Predicate.hasProperty(params, "config") && Predicate.hasProperty(params.config, T3_THREAD_ENV_KEY)

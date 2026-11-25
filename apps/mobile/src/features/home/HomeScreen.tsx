@@ -5,6 +5,7 @@ import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { RecentSearchList } from "./RecentSearchList";
+import { ForkBotsGroup } from "../../fork/bots/ForkBotsGroup";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
@@ -425,6 +426,10 @@ export function HomeScreen(props: HomeScreenProps) {
     pickableProjectGroups(projectScopes),
     projectScopeKey,
   );
+  const botEnvironmentIds =
+    props.selectedEnvironmentId !== null
+      ? [props.selectedEnvironmentId]
+      : (scopedProjectGroup?.projectRefs.map((projectRef) => projectRef.environmentId) ?? null);
   const projectTitleByProjectKey = useMemo(
     () =>
       new Map(
@@ -1027,6 +1032,7 @@ export function HomeScreen(props: HomeScreenProps) {
           }
         />
       ) : null}
+      <ForkBotsGroup searching={hasSearchQuery} environmentIds={botEnvironmentIds} />
     </>
   );
 
@@ -1074,6 +1080,8 @@ export function HomeScreen(props: HomeScreenProps) {
       <View className={containerClassName}>
         <ScreenContent surface="screen">
           <View className="flex-1">
+            {listHeader}
+            <ForkBotsGroup searching={hasSearchQuery} environmentIds={botEnvironmentIds} />
             <View
               className="flex-1 items-center justify-center px-4"
               style={{ paddingBottom: insets.bottom }}

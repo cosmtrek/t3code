@@ -35,6 +35,7 @@ export function useComposerAttachmentActions(props: {
   readonly locked?: boolean;
   /** A queued message being edited keeps its attachments outside the draft. */
   readonly existingAttachmentNames?: ReadonlyArray<string>;
+  readonly appendReference?: boolean;
 }) {
   const m = useMessages();
   const reservedNames = useRef(new Map<string, Set<string>>());
@@ -54,7 +55,7 @@ export function useComposerAttachmentActions(props: {
       return 0;
     }
     return appendComposerDraftAttachments(key, attachments, {
-      appendReference: true,
+      appendReference: props.appendReference ?? true,
       skipImageReferencesWithoutText: true,
       insertion,
     });

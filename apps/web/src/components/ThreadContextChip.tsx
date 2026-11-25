@@ -5,6 +5,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import type { ThreadContextRecord, ProjectId } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
+import type { ReactElement, ReactNode } from "react";
 import { useGT } from "gt-react";
 
 import { useClientSettings } from "~/hooks/useSettings";
@@ -33,6 +34,8 @@ export function ThreadContextChip(props: {
   projectId?: ProjectId | null;
   copyMarkdown?: string;
   unreadable?: boolean;
+  trigger?: ReactElement;
+  status?: ReactNode;
 }) {
   const gt = useGT();
   const { environmentId, threadId } = props.record;
@@ -64,24 +67,26 @@ export function ThreadContextChip(props: {
             kind="thread"
             {...(props.unreadable ? { state: "invalid" as const } : {})}
             render={
-              <Link
-                to="/$environmentId/$threadId"
-                params={{ environmentId, threadId }}
-                onClick={(event) => {
-                  const shell = readThreadShell(threadRef);
-                  if (shell?.lineage.sideChat !== true || event.button !== 0) return;
-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                  // A side chat opens as a tab beside its parent, not as its own page.
-                  event.preventDefault();
-                  void navigate({
-                    to: "/$environmentId/$threadId",
-                    params: buildThreadRouteParams(
-                      resolveThreadOpenRoute(threadRef, shell, view !== window),
-                    ),
-                  });
-                }}
-                draggable={false}
-              />
+              props.trigger ?? (
+                <Link
+                  to="/$environmentId/$threadId"
+                  params={{ environmentId, threadId }}
+                  onClick={(event) => {
+                    const shell = readThreadShell(threadRef);
+                    if (shell?.lineage.sideChat !== true || event.button !== 0) return;
+                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                    // A side chat opens as a tab beside its parent, not as its own page.
+                    event.preventDefault();
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(
+                        resolveThreadOpenRoute(threadRef, shell, view !== window),
+                      ),
+                    });
+                  }}
+                  draggable={false}
+                />
+              )
             }
             aria-label={gt`Thread, ${{ title }}`}
             data-markdown-copy={props.copyMarkdown}
@@ -97,6 +102,7 @@ export function ThreadContextChip(props: {
               <MessagesSquareIcon />
             )}
             <ContextChipLabel dir={textDirection(title)}>{title}</ContextChipLabel>
+            {props.status}
           </ContextChip>
         }
       />

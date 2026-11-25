@@ -1973,6 +1973,21 @@ function codexUserMcpServers(
   );
 }
 
+export function codexThreadStartRuntimeParams(
+  input: Parameters<typeof codexThreadRuntimeParams>[0],
+) {
+  const params = codexThreadRuntimeParams(input);
+  if (input.runtimePolicy?.disableProviderMemory !== true) return params;
+  return {
+    ...params,
+    config: {
+      ...params.config,
+      "memories.use_memories": false,
+      "memories.generate_memories": false,
+    },
+  };
+}
+
 const decodeCodexResumeMetadata = Schema.decodeUnknownEffect(
   Schema.Struct({ thread: Schema.Struct({ id: Schema.String, updatedAt: Schema.Number }) }),
 );
@@ -9714,7 +9729,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               Effect.flatMap(([mcpSession, mcpServerNames, models, backgroundCompaction]) =>
                 client
                   .request("thread/start", {
-                    ...codexThreadRuntimeParams({
+                    ...codexThreadStartRuntimeParams({
                       backgroundCompaction,
                       lateBackgroundCompaction: supportsCompactionThreshold,
                       threadId: threadInput.threadId,

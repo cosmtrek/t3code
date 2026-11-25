@@ -1,9 +1,10 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import { toastManager } from "../../components/ui/toast";
-import { ForkApiError, forkRequest } from "../forkApiAccess";
+import { ForkApiError } from "@t3tools/fork-client/http";
+import { forkRequest } from "../forkApiAccess";
 import type { ConversationResponse, InboxConversation, Mention, SendResult } from "../types";
-import { mentionablePeople, mentionsIn } from "./inboxView";
+import { mentionablePeople, mentionsIn } from "@t3tools/fork-client/inbox-draft";
 
 type ConversationRef = Pick<InboxConversation, "channelId" | "id">;
 
@@ -26,19 +27,17 @@ export interface ReplyToSend {
   readonly conversation: ConversationRef;
   readonly text: string;
   readonly replyTo: { readonly messageId: string; readonly inThread: boolean | null } | null;
-  /** The delegation whose draft this is, edited or not. */
-  readonly delegationId: string | null;
   readonly markdown: boolean;
   /** Whom `@name` in the text may mention. */
   readonly people: ReadonlyArray<Mention>;
   readonly attachments: ReadonlyArray<{ readonly uploadId: string | null; readonly name: string }>;
 }
 
-/** Sends the reply and reports what only partly went out; resolves with the error to show. */
+/** Sends the reply and reports any failures after the channel confirms delivery. */
 export async function sendReply(
   environmentId: EnvironmentId,
   reply: ReplyToSend,
-): Promise<string | null> {
+): Promise<SendResult | { readonly failure: string }> {
   const mentioned = reply.text.includes("@") ? mentionsIn(reply.text, reply.people) : [];
   const result = await forkRequest<SendResult>(environmentId, "/inbox/send", {
     method: "POST",
@@ -47,7 +46,6 @@ export async function sendReply(
       conversationId: reply.conversation.id,
       ...(reply.replyTo ? { replyToId: reply.replyTo.messageId } : {}),
       ...(reply.replyTo?.inThread != null ? { inThread: reply.replyTo.inThread } : {}),
-      ...(reply.delegationId !== null ? { delegationId: reply.delegationId } : {}),
       text: reply.text,
       ...(mentioned.length > 0 ? { mentions: mentioned } : {}),
       ...(reply.markdown ? { format: "markdown" } : {}),
@@ -65,7 +63,7 @@ export async function sendReply(
           ? cause.message
           : String(cause),
   }));
-  if ("failure" in result) return result.failure;
+  if ("failure" in result) return result;
   if (result.failedAttachments.length > 0) {
     toastManager.add({
       type: "warning",
@@ -78,11 +76,5 @@ export async function sendReply(
       title: `Sent, but not everyone was notified: ${result.unresolvedMentions.join(", ")}.`,
     });
   }
-  if (result.archived === false) {
-    toastManager.add({
-      type: "warning",
-      title: "Sent, but the copy in the delegation's folder could not be saved.",
-    });
-  }
-  return null;
+  return result;
 }

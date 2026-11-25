@@ -15,20 +15,27 @@ import * as ByteSize from "effect/ByteSize";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import type * as PlatformError from "effect/PlatformError";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 
 import { authenticateMediaRequest } from "../auth/http.ts";
+import { ThreadLaunchBaseRefError } from "../orchestration-v2/ThreadLaunchService.ts";
 import { requestUrl } from "../requestUrl.ts";
-import { BotRuntime, type BotEvent, type BotRuntimeShape } from "./bot/BotRuntime.ts";
+import { BotRuntime, type BotEvent, type BotRuntimeError } from "./bot/BotRuntime.ts";
 import * as Bots from "./bot/operations.ts";
-import { answerQuestion, authenticateTool, runTool } from "./bot/tools.ts";
-import type { HubEvent } from "./channels/hub.ts";
+import { BotOperationError, BotRejection, describeBotError } from "./bot/errors.ts";
+import { isChannelConfigError } from "./channels/config.ts";
+import { isAdapterRequestError, isChannelUnavailableError, type HubEvent } from "./channels/hub.ts";
 import { InboxRuntime, type InboxRuntimeShape } from "./inbox/InboxRuntime.ts";
+import * as Artifacts from "./inbox/artifacts.ts";
 import * as Inbox from "./inbox/operations.ts";
+import type * as BotStore from "./bot/store.ts";
+import type * as InboxStore from "./inbox/store.ts";
 
 const FORK_ROUTE_PREFIX = "/api/fork";
 const CHANNELS = `${FORK_ROUTE_PREFIX}/channels`;
@@ -37,18 +44,125 @@ const BOTS = `${FORK_ROUTE_PREFIX}/bots`;
 
 const NO_STORE = { "cache-control": "no-store" };
 const JSON_MAX_BODY_BYTES = 256 * 1024;
-const TOO_LARGE = new Inbox.ForkHttpError({
+class ForkRequestError extends Schema.TaggedError<
+  ForkRequestError,
+  { readonly brand: unique symbol }
+>()("ForkRequestError", {
+  status: Schema.Number,
+  code: Schema.String,
+  detail: Schema.String,
+}) {}
+
+const TOO_LARGE = new ForkRequestError({
   status: 413,
   code: "too_large",
   detail: "The file is larger than 100 MB.",
 });
 const HEARTBEAT_INTERVAL = Duration.seconds(20);
 
-const errorResponse = (error: Inbox.ForkHttpError) =>
+const errorResponse = (error: {
+  readonly status: number;
+  readonly code: string;
+  readonly detail: string;
+  readonly field?: string | undefined;
+}) =>
   HttpServerResponse.jsonUnsafe(
     { code: error.code, message: error.detail, ...(error.field ? { field: error.field } : {}) },
     { status: error.status, headers: NO_STORE },
   );
+
+const inboxRejectionStatus = {
+  bad_request: 400,
+  unauthorized: 401,
+  missing: 404,
+  scope_too_long: 422,
+  empty_scope: 422,
+  delivery_unknown: 502,
+  upload_failed: 502,
+} satisfies Record<Inbox.InboxRejection["code"], number>;
+
+const isBaseRefError = Schema.is(ThreadLaunchBaseRefError);
+
+export const inboxErrorResponse = (error: Inbox.InboxOperationError | Inbox.InboxRejection) => {
+  const detail = Inbox.describeInboxError(error);
+  if (error._tag === "InboxRejection") {
+    return errorResponse({
+      status: inboxRejectionStatus[error.code],
+      code: error.code === "empty_scope" ? "missing" : error.code,
+      field: error.field,
+      detail,
+    });
+  }
+  const { cause } = error;
+  if (isChannelUnavailableError(cause)) {
+    return errorResponse({
+      status: cause.status === "missing" ? 404 : 409,
+      code: cause.status,
+      detail,
+    });
+  }
+  if (isAdapterRequestError(cause)) return errorResponse({ status: 502, code: cause.code, detail });
+  if (isBaseRefError(cause)) {
+    return errorResponse({ status: 400, code: "bad_request", field: "workspaceStrategy", detail });
+  }
+  if (isChannelConfigError(cause)) {
+    return errorResponse({ status: 400, code: "invalid_config", field: cause.field, detail });
+  }
+  return errorResponse({ status: 500, code: "internal", detail });
+};
+
+const botRejectionStatus = {
+  bad_request: 400,
+  not_found: 404,
+  scratch_unavailable: 409,
+  work_thread_no_run: 500,
+  unauthorized: 401,
+  tool_error: 400,
+  question_closed: 409,
+  channel_off: 409,
+  no_bot: 404,
+} satisfies Record<BotRejection["code"], number>;
+
+export const botErrorResponse = (error: BotRejection | BotOperationError) => {
+  const detail = describeBotError(error);
+  if (error._tag === "BotRejection") {
+    return errorResponse({
+      status: botRejectionStatus[error.code],
+      code: error.code === "work_thread_no_run" ? "internal" : error.code,
+      field: error.field,
+      detail,
+    });
+  }
+  switch (error.stage) {
+    case "set-runtime-mode":
+      return errorResponse({ status: 400, code: "bad_request", field: "runtimeMode", detail });
+    case "launch-owned-thread":
+    case "send-to-owned-thread":
+    case "read-owned-thread":
+      return errorResponse({ status: 400, code: "tool_error", detail });
+    default:
+      return errorResponse({ status: 500, code: "internal", detail });
+  }
+};
+
+const forkErrorHandlers = {
+  ForkRequestError: (error: ForkRequestError) => Effect.succeed(errorResponse(error)),
+  BotRejection: (error: BotRejection) => Effect.succeed(botErrorResponse(error)),
+  BotOperationError: (error: BotOperationError) => Effect.succeed(botErrorResponse(error)),
+  InboxOperationError: (error: Inbox.InboxOperationError) =>
+    Effect.succeed(inboxErrorResponse(error)),
+  InboxRejection: (error: Inbox.InboxRejection) => Effect.succeed(inboxErrorResponse(error)),
+  InboxContextError: (error: Inbox.InboxContextError) =>
+    error.stage === "thread-tool"
+      ? Effect.succeed(
+          errorResponse({
+            status: 500,
+            code: "internal",
+            detail: "The Inbox thread tool could not read its context.",
+          }),
+        )
+      : Effect.fail(error),
+};
 
 const ok = (value: unknown) => HttpServerResponse.jsonUnsafe(value, { headers: NO_STORE });
 
@@ -86,7 +200,7 @@ const body = Effect.gen(function* () {
   return yield* request.json.pipe(
     Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(JSON_MAX_BODY_BYTES)),
     Effect.mapError(
-      () => new Inbox.ForkHttpError({ status: 400, code: "bad_request", detail: "Send JSON." }),
+      () => new ForkRequestError({ status: 400, code: "bad_request", detail: "Send JSON." }),
     ),
   );
 });
@@ -107,13 +221,30 @@ const fileBody = Effect.gen(function* () {
   );
 });
 
-const makeRoute =
-  (runtime: InboxRuntimeShape, bots: BotRuntimeShape) =>
+export const makeRoute =
+  (
+    runtime: InboxRuntimeShape,
+    bots: BotRuntime["Service"],
+    contextFiles: Artifacts.Artifacts["Service"],
+  ) =>
   <A, R>(
     method: "GET" | "POST",
     path: HttpRouter.PathInput,
     scope: AuthEnvironmentScope,
-    handle: Effect.Effect<A, Inbox.ForkHttpError, R>,
+    handle: Effect.Effect<
+      A,
+      | ForkRequestError
+      | BotRejection
+      | BotOperationError
+      | Inbox.InboxContextError
+      | Inbox.InboxOperationError
+      | Inbox.InboxRejection
+      | BotRuntimeError
+      | PlatformError.PlatformError
+      | InboxStore.InboxStoreError
+      | BotStore.BotStoreError,
+      R
+    >,
   ) =>
     HttpRouter.add(
       method,
@@ -124,6 +255,7 @@ const makeRoute =
         return yield* handle.pipe(
           Effect.provideService(InboxRuntime, runtime),
           Effect.provideService(BotRuntime, bots),
+          Effect.provideService(Artifacts.Artifacts, contextFiles),
           Effect.map((value) =>
             HttpServerResponse.isHttpServerResponse(value)
               ? value
@@ -131,7 +263,7 @@ const makeRoute =
                 ? okRevalidated(value, request.headers["if-none-match"])
                 : ok(value),
           ),
-          Effect.catchTags({ ForkHttpError: (error) => Effect.succeed(errorResponse(error)) }),
+          Effect.catchTags(forkErrorHandlers),
         );
       }),
     );
@@ -140,11 +272,11 @@ const channelIdOf = (input: unknown) =>
   typeof input === "object" && input !== null && typeof Reflect.get(input, "channelId") === "string"
     ? Effect.succeed(Reflect.get(input, "channelId") as string)
     : Effect.fail(
-        new Inbox.ForkHttpError({ status: 400, code: "bad_request", detail: "Name a channel." }),
+        new ForkRequestError({ status: 400, code: "bad_request", detail: "Name a channel." }),
       );
 
 /** One stream for every fork view: inbox and channel changes, and which bot changed. */
-const eventsRoute = (runtime: InboxRuntimeShape, bots: BotRuntimeShape) =>
+const eventsRoute = (runtime: InboxRuntimeShape, bots: BotRuntime["Service"]) =>
   HttpRouter.add(
     "GET",
     `${INBOX}/events`,
@@ -152,16 +284,13 @@ const eventsRoute = (runtime: InboxRuntimeShape, bots: BotRuntimeShape) =>
       yield* authenticateMediaRequest(AuthOrchestrationReadScope);
       const events = Stream.callback<HubEvent | BotEvent>((queue) =>
         Effect.acquireRelease(
-          Effect.sync(() => {
+          Effect.gen(function* () {
             const offer = (event: HubEvent | BotEvent) => Queue.offerUnsafe(queue, event);
-            const stopInbox = runtime.subscribe(offer);
+            const stopInbox = yield* runtime.subscribe(offer);
             const stopBots = bots.subscribe(offer);
-            return () => {
-              stopInbox();
-              stopBots();
-            };
+            return stopInbox.pipe(Effect.andThen(Effect.sync(stopBots)));
           }),
-          (unsubscribe) => Effect.sync(unsubscribe),
+          (unsubscribe) => unsubscribe,
         ),
       ).pipe(Stream.map((event) => `data: ${JSON.stringify(event)}\n\n`));
       const heartbeat = Stream.tick(HEARTBEAT_INTERVAL).pipe(Stream.map(() => ": ping\n\n"));
@@ -179,19 +308,27 @@ const eventsRoute = (runtime: InboxRuntimeShape, bots: BotRuntimeShape) =>
   );
 
 /** The `t3bot` CLI in a bot's work thread: no session, the bot's own token instead. */
-const toolRoute = (runtime: InboxRuntimeShape, bots: BotRuntimeShape) =>
+const toolRoute = (
+  bot: Bots.BotOperations["Service"],
+  inbox: Inbox.InboxOperations["Service"],
+  runtime: InboxRuntimeShape,
+  bots: BotRuntime["Service"],
+  contextFiles: Artifacts.Artifacts["Service"],
+) =>
   HttpRouter.add(
     "POST",
     `${BOTS}/tool`,
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* body;
-      const tool = yield* authenticateTool(request.headers["authorization"], input);
-      return ok({ output: yield* runTool(tool) });
+      const tool = yield* bot.authenticateTool(request.headers["authorization"], input);
+      return ok({ output: yield* bot.runTool(tool) });
     }).pipe(
       Effect.provideService(BotRuntime, bots),
+      Effect.provideService(Artifacts.Artifacts, contextFiles),
       Effect.provideService(InboxRuntime, runtime),
-      Effect.catchTags({ ForkHttpError: (error) => Effect.succeed(errorResponse(error)) }),
+      Effect.provideService(Inbox.InboxOperations, inbox),
+      Effect.catchTags(forkErrorHandlers),
     ),
   );
 
@@ -199,14 +336,14 @@ const toolRoute = (runtime: InboxRuntimeShape, bots: BotRuntimeShape) =>
 export const attachmentDisposition = (name: string) =>
   `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 
-const mediaRoute = (route: ReturnType<typeof makeRoute>) =>
+const mediaRoute = (route: ReturnType<typeof makeRoute>, inbox: Inbox.InboxOperations["Service"]) =>
   route(
     "GET",
     `${INBOX}/media`,
     AuthOrchestrationReadScope,
     Effect.gen(function* () {
       const params = yield* query;
-      const response = yield* Inbox.media(params);
+      const response = yield* inbox.media(params);
       const name = params.get("name");
       return HttpServerResponse.uint8Array(response.body, {
         contentType: response.contentType ?? "application/octet-stream",
@@ -221,10 +358,16 @@ const mediaRoute = (route: ReturnType<typeof makeRoute>) =>
     }),
   );
 
-const routes = (runtime: InboxRuntimeShape, bots: BotRuntimeShape) => {
-  const route = makeRoute(runtime, bots);
+const routes = (
+  bot: Bots.BotOperations["Service"],
+  inbox: Inbox.InboxOperations["Service"],
+  runtime: InboxRuntimeShape,
+  bots: BotRuntime["Service"],
+  contextFiles: Artifacts.Artifacts["Service"],
+) => {
+  const route = makeRoute(runtime, bots, contextFiles);
   return Layer.mergeAll(
-    route("GET", CHANNELS, AuthOrchestrationReadScope, Inbox.listChannels()),
+    route("GET", CHANNELS, AuthOrchestrationReadScope, inbox.listChannels()),
     route(
       "POST",
       `${CHANNELS}/save`,
@@ -233,198 +376,270 @@ const routes = (runtime: InboxRuntimeShape, bots: BotRuntimeShape) => {
         const input = yield* body;
         const create =
           typeof input === "object" && input !== null && Reflect.get(input, "create") === true;
-        return yield* Inbox.saveChannel(Reflect.get(input as object, "channel"), { create });
+        return yield* inbox.saveChannel(Reflect.get(input as object, "channel"), { create });
       }),
     ),
     route(
       "POST",
       `${CHANNELS}/remove`,
       AuthSettingsWriteScope,
-      body.pipe(Effect.flatMap(channelIdOf), Effect.flatMap(Inbox.removeChannel)),
+      body.pipe(Effect.flatMap(channelIdOf), Effect.flatMap(inbox.removeChannel)),
     ),
     route(
       "POST",
       `${CHANNELS}/probe`,
       AuthSettingsWriteScope,
-      body.pipe(Effect.flatMap(Inbox.probeChannel)),
+      body.pipe(Effect.flatMap(inbox.probeChannel)),
     ),
     route(
       "POST",
       `${CHANNELS}/simulate`,
       AuthSettingsWriteScope,
-      body.pipe(Effect.flatMap(Inbox.simulateChannel)),
+      body.pipe(Effect.flatMap(inbox.simulateChannel)),
     ),
     route(
       "POST",
       `${CHANNELS}/test`,
       AuthOrchestrationReadScope,
-      body.pipe(Effect.flatMap(channelIdOf), Effect.flatMap(Inbox.testChannel)),
+      body.pipe(Effect.flatMap(channelIdOf), Effect.flatMap(inbox.testChannel)),
     ),
-    route("GET", `${INBOX}/overview`, AuthOrchestrationReadScope, Inbox.overview()),
+    route("GET", `${INBOX}/overview`, AuthOrchestrationReadScope, inbox.overview()),
     route(
       "GET",
       `${INBOX}/conversations`,
       AuthOrchestrationReadScope,
       query.pipe(
         Effect.flatMap((params) => channelIdOf({ channelId: params.get("channelId") })),
-        Effect.flatMap(Inbox.listInbox),
+        Effect.flatMap(inbox.listInbox),
       ),
     ),
     route(
       "GET",
       `${INBOX}/delegation`,
       AuthOrchestrationReadScope,
-      query.pipe(Effect.flatMap(Inbox.readDelegation)),
+      query.pipe(Effect.flatMap(inbox.readDelegation)),
     ),
     route(
       "GET",
       `${INBOX}/conversation`,
       AuthOrchestrationReadScope,
-      query.pipe(Effect.flatMap(Inbox.readConversation)),
+      query.pipe(Effect.flatMap(inbox.readConversation)),
     ),
     route(
       "GET",
       `${INBOX}/delegate-options`,
       AuthOrchestrationReadScope,
-      query.pipe(Effect.flatMap(Inbox.delegateOptions)),
+      query.pipe(Effect.flatMap(inbox.delegateOptions)),
     ),
     route(
       "POST",
       `${INBOX}/read`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Inbox.setRead)),
+      body.pipe(Effect.flatMap(inbox.setRead)),
     ),
     route(
       "POST",
       `${INBOX}/seen`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Inbox.markSeen)),
+      body.pipe(Effect.flatMap(inbox.markSeen)),
     ),
     route(
       "POST",
       `${INBOX}/settle`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Inbox.settle)),
+      body.pipe(Effect.flatMap(inbox.settle)),
     ),
     route(
       "POST",
       `${INBOX}/read-all`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Inbox.markAllRead)),
+      body.pipe(Effect.flatMap(inbox.markAllRead)),
     ),
     route(
       "POST",
       `${INBOX}/delegate`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Inbox.delegate)),
+      body.pipe(Effect.flatMap(inbox.delegate)),
     ),
     route(
       "POST",
       `${INBOX}/send`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Inbox.send)),
-    ),
-    route(
-      "POST",
-      `${INBOX}/discard-draft`,
-      AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Inbox.discardDraft)),
+      body.pipe(Effect.flatMap(inbox.send)),
     ),
     route(
       "POST",
       `${INBOX}/upload`,
       AuthOrchestrationOperateScope,
       Effect.all([query, fileBody]).pipe(
-        Effect.flatMap(([params, bytes]) => Inbox.upload(params, bytes)),
+        Effect.flatMap(([params, bytes]) => inbox.upload(params, bytes)),
       ),
     ),
-    mediaRoute(route),
-    route("GET", BOTS, AuthOrchestrationReadScope, Bots.listBots()),
+    mediaRoute(route, inbox),
+    route(
+      "GET",
+      `${BOTS}/handlers`,
+      AuthOrchestrationOperateScope,
+      query.pipe(Effect.flatMap(bot.listHandlers)),
+    ),
+    route(
+      "POST",
+      `${BOTS}/follow-up`,
+      AuthOrchestrationOperateScope,
+      body.pipe(
+        Effect.flatMap(bot.assignFollowUp),
+        Effect.provideService(Inbox.InboxOperations, inbox),
+        Effect.catchTags({
+          InboxRejection: (error) =>
+            error.code === "empty_scope"
+              ? Effect.succeed(
+                  errorResponse({ status: 422, code: error.code, detail: error.message }),
+                )
+              : Effect.fail(error),
+        }),
+      ),
+    ),
+    route("GET", BOTS, AuthOrchestrationReadScope, bot.listBots()),
+    route(
+      "POST",
+      `${BOTS}/reorder`,
+      AuthOrchestrationOperateScope,
+      body.pipe(Effect.flatMap(bot.reorderBots)),
+    ),
     route(
       "GET",
       `${BOTS}/bot`,
       AuthOrchestrationReadScope,
-      query.pipe(Effect.flatMap(Bots.readBot)),
+      query.pipe(
+        Effect.flatMap((params) =>
+          params.get("view") === "chat" ? bot.readChatView(params) : bot.readBot(params),
+        ),
+      ),
+    ),
+    route(
+      "GET",
+      `${BOTS}/profile`,
+      AuthOrchestrationReadScope,
+      query.pipe(Effect.flatMap(bot.readProfile)),
+    ),
+    route(
+      "GET",
+      `${BOTS}/chat`,
+      AuthOrchestrationReadScope,
+      query.pipe(Effect.flatMap(bot.readChatPage)),
     ),
     route(
       "POST",
       `${BOTS}/create`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Bots.createBot)),
+      body.pipe(Effect.flatMap(bot.createBot)),
     ),
     route(
       "POST",
-      `${BOTS}/role`,
+      `${BOTS}/instructions`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Bots.saveRole)),
+      body.pipe(Effect.flatMap(bot.saveInstructions)),
     ),
     route(
       "POST",
       `${BOTS}/delete`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Bots.deleteBot)),
+      body.pipe(Effect.flatMap(bot.deleteBot)),
     ),
     route(
       "POST",
       `${BOTS}/send`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Bots.sendMessage)),
+      body.pipe(Effect.flatMap(bot.sendMessage)),
     ),
     route(
       "POST",
       `${BOTS}/routine/run`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Bots.runRoutineNow)),
+      body.pipe(Effect.flatMap(bot.runRoutineNow)),
+    ),
+    route(
+      "POST",
+      `${BOTS}/routine/remove`,
+      AuthOrchestrationOperateScope,
+      body.pipe(Effect.flatMap(bot.removeRoutine)),
     ),
     route(
       "POST",
       `${BOTS}/item/reopen`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Bots.reopenItem)),
+      body.pipe(Effect.flatMap(bot.reopenItem)),
     ),
     route(
       "GET",
-      `${BOTS}/note`,
+      `${BOTS}/file`,
       AuthOrchestrationReadScope,
-      query.pipe(Effect.flatMap(Bots.readNote)),
+      query.pipe(Effect.flatMap(bot.readWorkspaceFile)),
     ),
     route(
       "POST",
       `${BOTS}/seen`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Bots.markSeen)),
+      body.pipe(Effect.flatMap(bot.markSeen)),
     ),
     route(
       "POST",
       `${BOTS}/pause`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Bots.setPaused)),
+      body.pipe(Effect.flatMap(bot.setPaused)),
     ),
     route(
       "POST",
       `${BOTS}/settings`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Bots.saveSettings)),
+      body.pipe(Effect.flatMap(bot.saveSettings)),
     ),
     route(
       "POST",
       `${BOTS}/thread/handback`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(Bots.handBack)),
+      body.pipe(Effect.flatMap(bot.handBack)),
     ),
     route(
       "POST",
       `${BOTS}/question/answer`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(answerQuestion)),
+      body.pipe(
+        Effect.flatMap(bot.answerQuestion),
+        Effect.provideService(Inbox.InboxOperations, inbox),
+      ),
     ),
-    toolRoute(runtime, bots),
+    toolRoute(bot, inbox, runtime, bots, contextFiles),
+    HttpRouter.add(
+      "POST",
+      `${INBOX}/tool`,
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        return ok({
+          output: yield* inbox.runThreadTool(request.headers["authorization"], yield* body),
+        });
+      }).pipe(
+        Effect.provideService(Artifacts.Artifacts, contextFiles),
+        Effect.catchTags({
+          ForkRequestError: forkErrorHandlers.ForkRequestError,
+          InboxOperationError: forkErrorHandlers.InboxOperationError,
+          InboxRejection: forkErrorHandlers.InboxRejection,
+          InboxContextError: forkErrorHandlers.InboxContextError,
+        }),
+      ),
+    ),
     eventsRoute(runtime, bots),
   );
 };
 
 export const routesLayer = Layer.unwrap(
   Effect.gen(function* () {
-    return routes(yield* InboxRuntime, yield* BotRuntime);
+    return routes(
+      yield* Bots.BotOperations,
+      yield* Inbox.InboxOperations,
+      yield* InboxRuntime,
+      yield* BotRuntime,
+      yield* Artifacts.Artifacts,
+    );
   }),
-);
+).pipe(Layer.provide(Layer.merge(Inbox.layer, Bots.layer)));
