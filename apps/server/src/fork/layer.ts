@@ -4,32 +4,41 @@
  */
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
+import { layerEventSink } from "../orchestration-v2/runtimeLayer.ts";
+import * as BotFiles from "./bot/BotFiles.ts";
 import * as BotRuntime from "./bot/BotRuntime.ts";
+import { startConnectors } from "./bot/connectors/registry.ts";
 import { followThreads, reconcileThreads } from "./bot/events.ts";
-import { fireDueRoutines, reconcile } from "./bot/operations.ts";
+import * as Bots from "./bot/operations.ts";
+import * as ChannelHub from "./channels/hub.ts";
 import { routesLayer } from "./http.ts";
+import * as Artifacts from "./inbox/artifacts.ts";
 import * as InboxRuntime from "./inbox/InboxRuntime.ts";
 import { followLinkedThreads } from "./inbox/linkedThreads.ts";
+import * as Inbox from "./inbox/operations.ts";
 
 const linkedThreadsLayer = Layer.effectDiscard(
   Effect.gen(function* () {
-    const threads = yield* ThreadManagementService;
+    const sink = yield* EventSinkV2;
     // From the latest event on: the inbox reads current state on every fetch.
-    yield* followLinkedThreads(threads.streamDomainEvents).pipe(
+    yield* followLinkedThreads(sink.stream({ afterSequence: yield* sink.latestSequence() })).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("The inbox stopped following linked threads.", { cause }),
       ),
       Effect.forkScoped,
     );
   }),
-);
+).pipe(Layer.provide(layerEventSink));
 
 const botsLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     const threads = yield* ThreadManagementService;
     const runtime = yield* BotRuntime.BotRuntime;
+    const bots = yield* Bots.BotOperations;
     // Nothing runs until a bot exists.
     yield* runtime.active.await.pipe(
       Effect.andThen(
@@ -38,7 +47,7 @@ const botsLayer = Layer.effectDiscard(
           [
             followThreads(threads.streamDomainEvents),
             Effect.yieldNow.pipe(
-              Effect.andThen(reconcile()),
+              Effect.andThen(bots.reconcile()),
               Effect.andThen(reconcileThreads()),
               // Catching up is best effort; it must not stop the following beside it.
               Effect.catchCause((cause) =>
@@ -46,13 +55,14 @@ const botsLayer = Layer.effectDiscard(
               ),
             ),
             // Routines are checked twice a minute against their stored due times.
-            Effect.suspend(() => fireDueRoutines()).pipe(
+            Effect.suspend(() => bots.fireDueRoutines()).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("Bot routines failed to fire.", { cause }),
               ),
               Effect.andThen(Effect.sleep("30 seconds")),
               Effect.forever,
             ),
+            Effect.scoped(startConnectors),
           ],
           { concurrency: "unbounded", discard: true },
         ),
@@ -65,6 +75,22 @@ const botsLayer = Layer.effectDiscard(
   }),
 );
 
-export const layer = Layer.mergeAll(routesLayer, linkedThreadsLayer, botsLayer).pipe(
-  Layer.provide(Layer.merge(InboxRuntime.layer, BotRuntime.layer)),
+export const layer = Layer.mergeAll(
+  routesLayer,
+  linkedThreadsLayer,
+  Layer.effectDiscard(Inbox.followBotFollowUps()),
+  Layer.effectDiscard(
+    Inbox.refreshThreadTools().pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not list Inbox thread tools to refresh.", { cause }),
+      ),
+    ),
+  ),
+  botsLayer.pipe(Layer.provide(Layer.merge(Inbox.layer, Bots.layer))),
+).pipe(
+  Layer.provide(Artifacts.layer),
+  Layer.provide(
+    Layer.merge(InboxRuntime.layer, BotRuntime.layer.pipe(Layer.provide(BotFiles.layer))),
+  ),
+  Layer.provide(ChannelHub.layer.pipe(Layer.provide(FetchHttpClient.layer))),
 );

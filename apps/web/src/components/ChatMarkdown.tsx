@@ -76,6 +76,7 @@ import { mediaUrlReference } from "@t3tools/client-runtime/media-reference";
 import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
+import { OpenFileInPanelContext } from "../fork/openFileInPanel";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -95,7 +96,7 @@ import React, {
 import { parseAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { parseComposerContextHref } from "@t3tools/shared/composerContextReferences";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
-import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
+import { AssistantCitationEmbed, MarkdownQuoteContext } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
 import {
@@ -262,6 +263,7 @@ interface ChatMarkdownProps {
   /** Folders the agent worked in before writing `text`, the latest first; read when a link opens. */
   agentDirectories?: (() => ReadonlyArray<string>) | undefined;
   threadRef?: ScopedThreadRef | undefined;
+  onOpenFileInPanel?: ((path: string, line?: number) => void) | undefined;
   pullRequestPanelRef?: ScopedThreadRef | undefined;
   environmentId?: EnvironmentId | undefined;
   onTaskListChange?: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
@@ -604,6 +606,7 @@ function useChatMarkdownState(
     inline = false,
     cwd,
     agentDirectories,
+    onOpenFileInPanel: explicitOpenFileInPanel,
     threadRef,
     pullRequestPanelRef,
     environmentId: explicitEnvironmentId,
@@ -625,10 +628,18 @@ function useChatMarkdownState(
 ) {
   const gt = useGT();
   const messages = useMessages();
+  const hostOpenFileInPanel = use(OpenFileInPanelContext);
+  const onOpenFileInPanel =
+    explicitOpenFileInPanel ??
+    (hostOpenFileInPanel
+      ? (path: string, line?: number) =>
+          hostOpenFileInPanel(cwd ? resolveWorkspaceFilePath(path, cwd) : path, line)
+      : undefined);
   const resolvedTheme = useRenderedAppearance();
   const diffThemeName = useDiffThemeName(resolvedTheme);
   const markdownRef = useRef<HTMLElement>(null);
   const mediaRequestId = useRef(0);
+  const fileRequestId = useRef(0);
   const mediaScopeKey = [
     threadRef?.environmentId,
     threadRef?.threadId,
@@ -656,6 +667,7 @@ function useChatMarkdownState(
   useLayoutEffect(
     () => () => {
       mediaRequestId.current += 1;
+      fileRequestId.current += 1;
     },
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Leaving the scope invalidates media requests still loading for it.
     [mediaScopeKey],
@@ -992,6 +1004,22 @@ function useChatMarkdownState(
     return findAgentDirectoryMatch(workspaceRelativePath, agentRoots, searchRoot);
   };
   const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
+    if (onOpenFileInPanel) {
+      const request = ++fileRequestId.current;
+      if (
+        fileLinkMeta.workspaceLookupPath === null ||
+        !cwd ||
+        workspaceLinkLookupQuery(panelPath, cwd) === null
+      ) {
+        onOpenFileInPanel(panelPath, fileLinkMeta.line);
+      } else {
+        void findWorkspaceFileMatch(fileLinkMeta).then((match) => {
+          if (fileRequestId.current === request)
+            onOpenFileInPanel(match ?? panelPath, fileLinkMeta.line);
+        });
+      }
+      return;
+    }
     if (!threadRef) return;
     // The panel reads relative paths from the thread's folder. A pull request body's `cwd` is the
     // checkout of its repository, which can be another folder.
@@ -1075,7 +1103,14 @@ function useChatMarkdownState(
         }
         isAppBundle={isAppBundle}
         workspaceRelativePath={fileLinkMeta.workspaceRelativePath}
-        panelPath={isAppBundle ? null : panelPath}
+        panelPath={
+          isAppBundle
+            ? null
+            : onOpenFileInPanel
+              ? (fileLinkMeta.workspaceRelativePath ?? fileLinkMeta.filePath)
+              : panelPath
+        }
+        panelAvailable={onOpenFileInPanel !== undefined}
         line={fileLinkMeta.line}
         label={fileLinkLabel(
           {
@@ -1141,8 +1176,10 @@ function useChatMarkdownState(
     );
   };
 
+  const collapseBlockquotes = use(MarkdownQuoteContext) !== null;
   const componentState = {
     agentDirectories,
+    collapseBlockquotes,
     canOperateHost,
     canOperatePreview,
     cwd,
@@ -1281,12 +1318,15 @@ const CHAT_MARKDOWN_COMPONENTS = {
       </p>
     );
   },
-  blockquote: function MarkdownBlockquote({ node: _node, children, ...props }) {
+  blockquote: function MarkdownBlockquote({ node, children, ...props }) {
+    const renderQuote = use(MarkdownQuoteContext);
     const m = useMessages();
     const alertKind = String((props as Record<string, unknown>)["data-alert"] ?? "");
     const alert = GITHUB_ALERT_PRESENTATIONS[alertKind];
     if (!alert) {
-      return <blockquote {...props}>{children}</blockquote>;
+      const quote = <blockquote {...props}>{children}</blockquote>;
+      const preview = renderQuote && hastPlainTextDeep(node);
+      return preview ? renderQuote({ preview, content: quote, inline: false }) : quote;
     }
     return (
       <div
@@ -2178,6 +2218,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
   const cached = markdownIslandOptionsByState.get(state);
   if (cached) return cached;
   const {
+    collapseBlockquotes,
     cwd,
     headingLevelOffset,
     imageBaseDir,
@@ -2197,7 +2238,10 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
         case "table":
           return true;
         case "blockquote":
-          return GITHUB_ALERT_PRESENTATIONS[String(node.properties.dataAlert ?? "")] !== undefined;
+          return (
+            collapseBlockquotes ||
+            GITHUB_ALERT_PRESENTATIONS[String(node.properties.dataAlert ?? "")] !== undefined
+          );
         case "div":
           return artifactTemplateFromHastProperties(node.properties) !== null;
         case "input":

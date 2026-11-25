@@ -799,7 +799,7 @@ function MessageAttachmentImage(props: {
   );
 }
 
-function isImageAttachment(attachment: ChatAttachment): attachment is ChatImageAttachment {
+export function isImageAttachment(attachment: ChatAttachment): attachment is ChatImageAttachment {
   return attachment.type === "image" || imageMimeType(attachment) !== null;
 }
 
@@ -814,20 +814,26 @@ function isMediaAttachment(attachment: ChatAttachment): boolean {
   );
 }
 
-function MessageAttachmentFile(props: {
+function MessageAttachmentFile(props: Parameters<typeof MessageAttachmentFileCard>[0]) {
+  const { selectedThread } = useThreadSelection();
+  return <MessageAttachmentFileCard {...props} threadId={selectedThread?.id} />;
+}
+
+export function MessageAttachmentFileCard(props: {
   readonly environmentId: EnvironmentId;
   readonly attachment: ChatFileAttachment;
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onPlaybackStart: () => void;
   readonly standaloneFile?: boolean;
   readonly available?: boolean;
+  readonly threadId?: ThreadId | undefined;
+  readonly attachmentScreenOnly?: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
   const locale = useFormattingLocale();
   const sourceIdentifier = useId();
   const navigation = useNavigation();
-  const { selectedThread } = useThreadSelection();
   const createAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
     refresh: true,
     reportFailure: false,
@@ -908,7 +914,7 @@ function MessageAttachmentFile(props: {
   };
 
   const openAttachment = () =>
-    isPdf
+    isPdf && !props.attachmentScreenOnly
       ? props.onPressPreview({
           kind: "pdf",
           name: attachment.name,
@@ -923,14 +929,14 @@ function MessageAttachmentFile(props: {
         })
       : navigation.navigate("ThreadAttachment", {
           environmentId: String(props.environmentId),
-          ...(selectedThread ? { threadId: String(selectedThread.id) } : {}),
+          ...(props.threadId === undefined ? {} : { threadId: String(props.threadId) }),
           attachmentId: attachment.id,
           name: attachment.name,
           mimeType: attachment.mimeType,
           sizeBytes: String(attachment.sizeBytes),
         });
   const inlineKind = inlineFilePreviewKind(attachment);
-  if (inlineKind) {
+  if (inlineKind && !props.attachmentScreenOnly) {
     return (
       <PresentationSource identifier={sourceIdentifier}>
         <ThreadInlineFilePreview
@@ -957,7 +963,7 @@ function MessageAttachmentFile(props: {
     );
   }
 
-  if (videoType !== null) {
+  if (videoType !== null && !props.attachmentScreenOnly) {
     return (
       <View className="my-1" style={{ width: 224, maxWidth: "100%" }}>
         <ThreadMarkdownVideo
@@ -1027,19 +1033,22 @@ function MessageAttachmentFile(props: {
 
 const handoffProps = (handoff: SentImageHandoff | undefined) => (handoff ? { handoff } : {});
 
-function UserMessageMedia(props: {
+export function UserMessageMedia(props: {
   readonly messageId: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly pendingAttachments: QueuedThreadMessage["attachments"];
   readonly environmentId: EnvironmentId;
-  readonly maxWidth: number;
+  readonly maxWidth?: number;
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onPlaybackStart: () => void;
 }) {
   const attachments = [...props.pendingAttachments, ...props.attachments];
   const collage = attachments.length > 1 && attachments.every(isImageAttachment);
   const imageProps = (index: number) => ({
-    className: "w-full bg-user-bubble-foreground/15",
+    className: cn(
+      "w-full bg-user-bubble-foreground/15",
+      !collage && props.maxWidth === undefined && "aspect-[1.3]",
+    ),
     maxWidth: collage ? undefined : props.maxWidth,
     height: !collage
       ? undefined
@@ -1151,7 +1160,10 @@ function UserMessageMedia(props: {
           // oxlint-disable-next-line react/no-array-index-key -- delivery re-ids attachments; a new key would remount the media
           key={index}
           className="overflow-hidden rounded-[20px]"
-          style={{ width: item.image ? undefined : 320, maxWidth: "100%" }}
+          style={{
+            width: item.image ? (props.maxWidth === undefined ? "100%" : undefined) : 320,
+            maxWidth: "100%",
+          }}
         >
           {item.content}
           <View
@@ -1345,7 +1357,7 @@ function ThreadMediaVisibility(props: {
 /** The reply a link sits in; a file it cites may be where the agent worked before writing it. */
 type MarkdownLinkReply = Pick<OrchestrationV2ProjectedTurnItem, "sourceThreadId" | "sourceItemId">;
 
-interface MarkdownLinkHandlers {
+export interface MarkdownLinkHandlers {
   readonly onLinkPress: (href: string, reply?: MarkdownLinkReply) => void;
   readonly fileContextMenu: (href: string) => MarkdownFileContextMenu | undefined;
   readonly onFileContextMenuAction: (
@@ -1428,9 +1440,10 @@ function ArtifactTemplateCard(props: {
   );
 }
 
-const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
+export const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly markdown: string;
   readonly environmentId: EnvironmentId;
+  readonly preserveUnresolvedThreadLinks?: boolean;
   readonly citationSource?: Pick<AssistantCitation, "threadId" | "messageId">;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
   readonly markdownStyles: MarkdownStyleSet;
@@ -1452,6 +1465,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
       hasThreadLinks(props.markdown) ? props.environmentId : null,
       linkedThreadEnvironmentIds(props.markdown, props.environmentId),
     ),
+    { preserveUnresolved: props.preserveUnresolvedThreadLinks ?? false },
   );
   const [quoteSelection, setQuoteSelection] = useState<{
     markdown: string;

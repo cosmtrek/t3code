@@ -28,7 +28,10 @@ import {
 } from "@t3tools/contracts";
 import { onTestFinished, vi } from "vite-plus/test";
 
+import { botDraftKey } from "../fork/bots/botDraftKey";
 import { buildIncomingShareDraft } from "../features/sharing/incoming-share-model";
+import { composerDraftEnvironmentId } from "../lib/composerAttachmentUploadQueue";
+import { scopedThreadKey } from "../lib/scopedEntities";
 import { composerContextSendBlockReason } from "../lib/composerContext";
 
 const composerDraftFileMocks = vi.hoisted(() => {
@@ -188,6 +191,7 @@ import {
   getComposerDraftAfterSelection,
   archiveCloudComposerDrafts,
   clearComposerDraftContent,
+  clearComposerDraft,
   clearComposerDraftContentState,
   subscribeComposerDraftModelReconciliation,
   clearComposerDraftsEnvironment,
@@ -1038,6 +1042,39 @@ describe("mobile composer drafts", () => {
     appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {});
     await releaseUnusedComposerAttachmentFiles([image]);
     expect(composerAttachmentCleanupMocks.remove).toHaveBeenCalledExactlyOnceWith(image.fileUri);
+  });
+
+  it("resolves a bot attachment draft to its environment and keeps it when its work thread is deleted", () => {
+    const environmentId = EnvironmentId.make("environment:remote");
+    const botId = "work-thread:1";
+    const key = botDraftKey(environmentId, botId);
+    const threadKey = scopedThreadKey(environmentId, ThreadId.make(botId));
+    const attachment = {
+      id: "photo",
+      type: "image" as const,
+      name: "photo.png",
+      mimeType: "image/png",
+      sizeBytes: 3,
+      dataUrl: "data:image/png;base64,YWJj",
+      previewUri: "file:///photo.png",
+    };
+    const draft = { text: "", attachments: [attachment] };
+    appAtomRegistry.set(composerDraftsAtom, { [key]: draft, [threadKey]: DRAFT });
+
+    expect(
+      composerDraftEnvironmentId(
+        key,
+        [
+          EnvironmentId.make("environment"),
+          environmentId,
+          EnvironmentId.make(`${environmentId}:bot`),
+        ],
+        [],
+      ),
+    ).toBe(environmentId);
+    clearComposerDraft(threadKey);
+
+    expect(appAtomRegistry.get(composerDraftsAtom)).toEqual({ [key]: draft });
   });
 
   it("retains offline image bytes and newer edits when an early upload finishes", async () => {

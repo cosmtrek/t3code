@@ -84,6 +84,7 @@ import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
 
 const managedWorktreesDir = "/tmp/provider-turn-start-worktrees";
+const stateDir = "/tmp/provider-turn-start-state";
 // fs.realpath applies `..` and `.` before following symlinks.
 const normalize = (target: string) => {
   const parts: Array<string> = [];
@@ -99,7 +100,7 @@ const layerWorktreeLocation = (worktreesDir = managedWorktreesDir) =>
     NodeCrypto.layer,
     Layer.mock(ServerConfig.ServerConfig)({
       worktreesDir,
-      stateDir: "/tmp/provider-turn-start-state",
+      stateDir,
     } as ServerConfig.ServerConfig["Service"]),
     ServerSettings.layerTest(),
   );
@@ -1880,6 +1881,29 @@ effectIt.effect(
         expect(harness.projection().runs.at(-1)?.status).toBe("running");
       }
     }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+effectIt.effect.each([
+  ["bots/id/workspace", true],
+  ["bots/id/workspace/memory", true],
+  ["projects/worker", undefined],
+] as const)("resolves provider memory policy for cwd %s", ([relative, expected]) =>
+  Effect.gen(function* () {
+    const worktreePath = `${stateDir}/${relative}`;
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      worktreePath,
+      failReadsAfterRunning: true,
+    });
+    yield* harness.start;
+    expect(harness.startRootRun).toHaveBeenCalledOnce();
+    expect(harness.startRootRun.mock.calls[0]?.[0].runtimePolicy).toMatchObject({
+      cwd: worktreePath,
+    });
+    expect(harness.startRootRun.mock.calls[0]?.[0].runtimePolicy.disableProviderMemory).toBe(
+      expected,
+    );
+  }),
 );
 
 effectIt.effect("leaves a managed worktree folder without .git that holds user files", () =>

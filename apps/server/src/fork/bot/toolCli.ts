@@ -1,0 +1,95 @@
+// @effect-diagnostics globalFetch:off - Serialized into a standalone script that runs without Effect.
+/**
+ * The bot tool's client: reads the bot's token and the server's current address, then posts the
+ * command to the running server. Plain Node builds run it from the written `t3bot.mjs`, single
+ * executables through `<t3> __bot-tool`.
+ */
+type ReadFileSync = (path: string | number, encoding: "utf8") => string;
+
+// Serialized into `t3bot.mjs` with toString(), so it may use only its arguments and globals.
+export async function runBotTool(
+  botsDir: string,
+  stateDir: string,
+  argv: ReadonlyArray<string>,
+  readFileSync: ReadFileSync,
+): Promise<void> {
+  let args = [...argv];
+  let bot: string | undefined;
+  if (args[0] === "--bot") {
+    bot = args[1];
+    args.splice(0, 2);
+  } else if (args[0]?.startsWith("--bot=")) {
+    bot = args[0].slice("--bot=".length);
+    args.splice(0, 1);
+  }
+  const fail = (message: string): never => {
+    process.stderr.write(`t3bot: ${message}\n`);
+    process.exit(1);
+  };
+  if (!bot) return fail("missing --bot <id>");
+  let token: string;
+  let origin: string;
+  try {
+    token = readFileSync(`${botsDir}/${bot}/token`, "utf8").trim();
+    origin = JSON.parse(readFileSync(`${stateDir}/server-runtime.json`, "utf8")).origin;
+  } catch (error) {
+    return fail(`cannot reach the T3 server: ${(error as Error).message}`);
+  }
+  // Paths mean the shell's working directory, which only this side knows. A prompt file is read
+  // here and sent as stdin, so a command that waits for approval keeps the text it was given.
+  const bare = args.indexOf("--");
+  const head = bare === -1 ? args : args.slice(0, bare);
+  const words: string[] = [];
+  let promptFile: string | undefined;
+  for (let index = 0; index < head.length; index += 1) {
+    const arg = head[index]!;
+    const equals = arg.indexOf("=");
+    const name = arg.startsWith("--") && equals > 0 ? arg.slice(0, equals) : arg;
+    if (name !== "--attach" && name !== "--prompt-file") {
+      words.push(arg);
+      continue;
+    }
+    const value = name === arg ? head[(index += 1)] : arg.slice(equals + 1);
+    if (!value) return fail(`${name} needs a path.`);
+    const path = value.startsWith("/")
+      ? value
+      : value.startsWith("~/")
+        ? `${process.env.HOME}${value.slice(1)}`
+        : `${process.cwd()}/${value}`;
+    if (name === "--attach") words.push(`--attach=${path}`);
+    else if (promptFile !== undefined || head.includes("-")) {
+      return fail("give the text once: - or --prompt-file.");
+    } else {
+      promptFile = path;
+      words.push("-");
+    }
+  }
+  args = bare === -1 ? words : [...words, ...args.slice(bare)];
+  let stdin = "";
+  try {
+    if (promptFile !== undefined) stdin = readFileSync(promptFile, "utf8");
+    else if (args.includes("-") && !process.stdin.isTTY) stdin = readFileSync(0, "utf8");
+  } catch (error) {
+    return fail(`cannot read ${promptFile ?? "stdin"}: ${(error as Error).message}`);
+  }
+  let response: Response;
+  try {
+    response = await fetch(new URL("/api/fork/bots/tool", origin), {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ bot, argv: args, stdin }),
+    });
+  } catch (error) {
+    return fail(`cannot reach the T3 server: ${(error as Error).message}`);
+  }
+  const status = response.status;
+  const body = (await response
+    .json()
+    .catch(() => ({ message: `the server answered ${status}` }))) as {
+    message?: string;
+    output?: unknown;
+  };
+  if (!response.ok) return fail(body.message ?? `the server answered ${status}`);
+  const output = String(body.output ?? "");
+  process.stdout.write(output.endsWith("\n") ? output : `${output}\n`);
+}
