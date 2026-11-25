@@ -20,6 +20,24 @@ git remote -v                   # origin = cosmtrek/t3code, upstream = pingdotgg
 git config rerere.enabled true  # resolve a repeated conflict once
 ```
 
+## Working on a change
+
+The fork's dev host is small (4 CPU, 7.7 GiB RAM) and shared by several agents. These defaults
+override the upstream [Verifying](AGENTS.md#verifying) steps where they differ:
+
+- **Branch first.** Implement each request on its own `r/<name>` branch bound to a new worktree
+  next to this checkout (`git worktree add -b r/<name> ../t3code-<name> r/main`), never directly
+  on `r/main`. It lands on `r/main` only when the developer says so. Once it has landed, remove
+  the worktree and delete the branch (`git worktree remove ../t3code-<name>`,
+  `git branch -d r/<name>`), and settle the thread that did the work (`t3_thread_organize` with
+  `action: "settle"`).
+- **Check remotely.** Run typecheck, `vp test`, knip, lint and builds through `heavy`, which sends
+  read-only checks to the remote check host via `t3check` and falls back to a capped local queue.
+  Do not run repo-wide checks or `vp run check:changed` unless asked.
+- **No local browsers or emulators.** Do not run browser tests, `test-t3-app`, or iOS/Android
+  emulators on this host. Use the remote device host listed in `deviceHosts`, or say the UI was not
+  checked in a real client.
+
 ## Syncing upstream
 
 ```bash
@@ -32,6 +50,17 @@ git push --force-with-lease origin r/main
 ```
 
 Then run `git rebase r/main` on any personal branch that has not landed yet.
+
+Before pushing, hold the fork's code to upstream's current rules. Run typecheck, lint and knip
+on the result, then list every rule opt-out the fork adds:
+
+```bash
+git diff v0.1.9 r/main -U0 | grep -E '^\+\+\+|^\+.*(@effect-diagnostics|oxlint-disable|@ts-expect-error|as any)'
+```
+
+Rewrite code to follow the rule wherever it can. Keep an opt-out only when the code cannot follow
+the rule (a script serialized to run without Effect, say), and say why in the comment, as upstream
+does.
 
 Every sync ends with a release on all three surfaces: the server CLI and macOS desktop
 (`X.Y.Z-r.1`, see Releases) and the Android app (next mobile version, see Android builds).
@@ -127,14 +156,21 @@ gh variable set T3CODE_APP_ICON -R cosmtrek/t3code --body nightly
 
 ## Android builds (GitHub Actions)
 
-Workflow: `.github/workflows/fork-android-apk.yml`, manual trigger only. It runs on the Namespace
-profile `namespace-profile-default` (Linux).
+Workflow: `.github/workflows/fork-android-apk.yml`, manual trigger only. It runs on the
+self-hosted `t3-gcp` runner (see [Self-hosted runner](#self-hosted-runner)).
 
 ```bash
 gh workflow run fork-android-apk.yml --ref r/main -f version=1.0.0
 gh run watch                        # wait for the build
 gh run download --name t3code-production-1.0.0-arm64-v8a
 ```
+
+Each `arm64-v8a` build is also published as release `android-v<version>` (`android-preview-v<version>`
+for preview), not marked latest. Open its APK link on the phone to install; Actions artifacts need a
+GitHub sign-in and arrive zipped. `t3fork release --android` prints that link (add `--no-cli` to
+build only Android). `scripts/fork-android-release-notes.sh` writes its notes the way the CLI
+release does: patches new since the previous Android tag of the same variant, matched by patch-id,
+with upstream history and `(fork)`-scoped commits left out.
 
 Install `production` for daily use. Android cannot downgrade without uninstalling, which drops the
 app's data, so try a risky build (native changes, a MINOR bump) as `-f variant=preview` first: it
@@ -185,8 +221,15 @@ both as release `vX.Y.Z-r.N` with a `SHA256SUMS` file, the layout `t3 update` ex
 previous `-r.N` release, matched by patch-id so a rebase onto a new upstream tag does not relist
 them. `(fork)`-scoped commits are left out, so keep that scope for fork-only docs and CI.
 
+`scripts/t3fork` wraps the release and the local switch below. `t3fork release` checks that local
+`r/main` matches origin, picks the next `X.Y.Z-r.N` (and, with `--android`, the next mobile patch
+version), and starts the workflows; `--dry-run` prints the plan, `--watch` waits for the runs.
+`t3fork upgrade [version]` switches this machine's service to a fork release (latest by default) in
+a detached unit, because the restart ends the session that started it; `t3fork status` checks it.
+
 ```bash
-gh workflow run fork-cli-release.yml -R cosmtrek/t3code --ref r/main -f version=0.1.9-r.1
+scripts/t3fork release --android --dry-run
+gh workflow run fork-cli-release.yml -R cosmtrek/t3code --ref r/main -f version=0.1.9-r.1  # by hand
 gh run watch -R cosmtrek/t3code
 ```
 
@@ -211,6 +254,30 @@ Release the CLI archive along with the desktop app, or SSH connections fail on h
 
 ## GitHub Actions in the fork
 
+### Self-hosted runner
+
+The Linux jobs of the fork's release workflows (`cli` and `publish` in `fork-cli-release.yml`, and
+`fork-android-apk.yml`) run on two self-hosted runners labelled `t3-gcp`, on the owner's GCP Spot
+VM. The VM keeps Gradle, Cargo and pnpm caches between runs, so a warm Android build takes about 7
+minutes instead of 18; the first build after its Gradle cache is lost is as slow as a hosted one.
+The VM powers off when idle, so `t3fork release` starts it before dispatching; a job dispatched by
+hand while it is off waits in the queue until it is up. The macOS desktop job stays on Namespace.
+
+The repository is public and the VM is persistent, so the runner must only run the owner's jobs.
+Hosted runners (upstream's Blacksmith, Namespace) can run anyone's pull request because each job gets
+a throwaway VM; this one cannot. Two gates, either of which is enough on its own:
+
+- Only collaborators can open pull requests (`pull_request_creation_policy: collaborators_only`), and
+  fork pull request workflows need approval for every external contributor. A pull request is the
+  only way someone else's workflow file runs in this repository: a fork's own runs stay in the fork,
+  where this repository-level runner does not exist.
+- The runner's job-started hook refuses any job that is not a `workflow_dispatch` of
+  `cosmtrek/t3code` on `refs/heads/r/main` by `cosmtrek`, before its first step. It lives on the VM
+  and is owned by root, so neither a workflow edit nor a settings change bypasses it.
+
+The runners run as an unprivileged user with no sudo and no access to the VM's other users. An `if:`
+on a job is not a gate: a pull request can edit it.
+
 Most upstream workflows run on Blacksmith runners, which a fork does not have, so their jobs stay
 queued (for example `CI` on a push to `main`). Disable the ones you do not need and re-enable them
 when you do:
@@ -232,6 +299,7 @@ Review this list after every sync, and upstream whatever upstream would take.
 | Patch                                                  | Files                                    | Upstreamable                   |
 | ------------------------------------------------------ | ---------------------------------------- | ------------------------------ |
 | Fork maintenance guide                                 | `FORK.md`                                | No                             |
+| Agents follow the fork's dev workflow                  | `AGENTS.md` (last section)               | No                             |
 | Android APK build workflow                             | `.github/workflows/fork-android-apk.yml` | No                             |
 | `T3CODE_ANDROID_PACKAGE` overrides the Android package | `apps/mobile/app.config.ts` and its test | Yes, as a fork-friendly option |
 | `T3CODE_APP_NAME` and `T3CODE_APP_ICON` for mobile     | `apps/mobile/app.config.ts`, brand mark  | Yes, as a fork-friendly option |
@@ -251,13 +319,16 @@ Review this list after every sync, and upstream whatever upstream would take.
 | `apps/web/src/components/ChatMarkdown.tsx`                                | Accept a file-panel opener for bot chats, preserving workspace lookup and invalidating stale requests.                                                                                                                                                     |
 | `apps/web/src/components/chat/MarkdownFileLink.tsx`                       | Allow a supplied panel opener without a work thread, including the context menu.                                                                                                                                                                           |
 | `apps/web/src/components/files/FilePreviewPanel.tsx`                      | Use draft workspace assets without a thread, disable thread-only browser opening, and omit draft Markdown thread refs; non-document drafts use `draft-workspace-file` with attachment disposition, also fixing binary downloads in ordinary draft threads. |
+| `apps/web/src/components/chat/ComposerAttachmentStrip.tsx`                | `onSaveImageEdit` is optional, so the bot composer shows images without an editor.                                                                                                                                                                         |
 | `apps/web/src/components/files/ChunkedMarkdown.tsx`                       | Accept an absent thread ref for draft Markdown assets.                                                                                                                                                                                                     |
 | `apps/web/src/components/files/FileMarkdownPreview.tsx`                   | Accept an absent thread ref for draft Markdown assets.                                                                                                                                                                                                     |
 | `apps/web/src/components/files/LargeFilePreview.tsx`                      | Pass an optional thread ref through large draft Markdown previews.                                                                                                                                                                                         |
 | `apps/mobile/src/Stack.tsx`                                               | Register the Bot route and its environment/bot deep link.                                                                                                                                                                                                  |
 | `apps/mobile/src/features/home/HomeRouteScreen.tsx`                       | Filter bot work threads from the main thread list.                                                                                                                                                                                                         |
 | `apps/mobile/src/features/home/HomeScreen.tsx`                            | Mount ForkBotsGroup above the thread list.                                                                                                                                                                                                                 |
-| `apps/mobile/src/features/issues/IssueCommentComposer.tsx`                | Accept optional copy so the bot composer can reuse the component.                                                                                                                                                                                          |
+| `apps/mobile/src/features/threads/ThreadFeed.tsx`                         | Export message image tiles and file cards usable without a thread.                                                                                                                                                                                         |
+| `apps/mobile/src/state/use-composer-attachment-actions.ts`                | Allow attachment intake without inserting inline references into the draft.                                                                                                                                                                                |
+| `apps/mobile/vite.config.ts`                                              | Run the bot attachment rendering test in the mobile React test project.                                                                                                                                                                                    |
 | `apps/mobile/src/features/layout/workspace/workspace-detail-selection.ts` | Add Bot identity and workspace detail selection/deep-link handling.                                                                                                                                                                                        |
 | `apps/mobile/src/features/threads/thread-list-v2-items.tsx`               | Export the section header and status appearance map for bot rows.                                                                                                                                                                                          |
 | `apps/mobile/src/lib/android-workspace-navigation.ts`                     | Treat Bot as a detail pane replacement for Android split-view animations.                                                                                                                                                                                  |
@@ -265,11 +336,16 @@ Review this list after every sync, and upstream whatever upstream would take.
 | `apps/server/package.json`                                                | Add the fork-client workspace dependency.                                                                                                                                                                                                                  |
 | `apps/web/package.json`                                                   | Add the fork-client workspace dependency.                                                                                                                                                                                                                  |
 | `.vite-hooks/pre-commit`                                                  | Run vp staged through heavy when the host provides it, queuing expensive checks.                                                                                                                                                                           |
+| `apps/server/src/orchestration-v2/ProviderTurnStartService{,.test}.ts`    | Ask the fork to match the resolved cwd against bot work and memory directories, then opt those turns out of provider memory.                                                                                                                               |
+| `packages/provider-core/src/server/ProviderAdapter.ts`                    | Add the optional provider memory opt-out to the server-side adapter policy.                                                                                                                                                                                |
+| `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2{,.test}.ts`    | Disable auto memory in the query environment for opted-out threads.                                                                                                                                                                                        |
+| `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2{,.test}.ts`     | Disable memory use and generation on new native threads that opt out.                                                                                                                                                                                      |
+| `evals/{README.md,package.json}`                                          | Document the fork's bot workspace and inbox thread evals and register them.                                                                                                                                                                                |
 
 ## Inbox and channels
 
 The inbox (`/inbox`) mirrors the conversations an external chat adapter collects, delegates
-messages to a thread, and sends the thread's draft back. Settings → Channels configures adapters per
+messages to a thread, and lets the thread send an approved reply. Settings → Channels configures adapters per
 environment. Everything lives in fork-only directories:
 
 - Server: `apps/server/src/fork/` (`layer.ts` merges it all; `channels/` holds the protocol client,
@@ -300,6 +376,7 @@ Upstream files the inbox touches. Keep these in one `fork(inbox): wire seams` co
 | File                                                      | Change                                                               |
 | --------------------------------------------------------- | -------------------------------------------------------------------- |
 | `apps/server/src/server.ts`                               | Import `ForkExtensions`; `ForkExtensions.layer` in `layerMakeRoutes` |
+| `apps/server/src/bin.ts`                                  | `__inbox-tool` branch runs `t3inbox` from single executables         |
 | `apps/web/src/components/settings/settingsSearch.ts`      | `ForkSettingsPath` in `SettingsPath`; spread the four fork tables    |
 | `apps/web/src/components/settings/SettingsSidebarNav.tsx` | Spread `FORK_SETTINGS_ICONS`                                         |
 | `apps/web/src/components/Sidebar.tsx`                     | `<ForkSidebarGroups>` above projects; bot work threads left out      |
@@ -337,37 +414,24 @@ seam files. Then try the example channel end to end in a browser before releasin
   the shared `resolveNewThreadModelSelection`, else the first ready provider's default model. The
   title is `<sender>: <summary>`, cut at a word or sentence near 48 characters.
 - The first message is T3's: the context file, the user's request from the dialog, the link,
-  and the draft rule. There are no adapter templates; a fixed prompt fought the request the user
+  and the thread reply workflow. There are no adapter templates; a fixed prompt fought the request the user
   writes anyway. "Do not change anything" in the default request is an instruction to the agent;
   the thread runs in the project's default runtime mode.
 - Each thread gets its own context folder, `items/<delegationId>/<thread>/`, so a newer thread
   never shows an older thread's files and an older thread that finishes late cannot overwrite
-  them. Only the delegation's current thread drives its state and offers its draft. One launch per delegation runs at a time, and
+  them. Only the delegation's current thread drives its state. One launch per delegation runs at a time, and
   "Start a new thread" replaces only the thread the dialog showed. A reply thread longer than the
   page cap, or a range whose first message is further back than the inbox reads, is refused
   rather than delegated with part of it.
 - The dialog chooses the thread's checkout: the project's, a new worktree, or an existing one.
   Delegating the same messages again defaults to the worktree its last thread worked in, read
   from that thread rather than stored.
-- The delegation pane embeds the thread's own chat (`ChatView`, as a side chat is), so the
-  findings, requests, approvals, and launched threads read as they do in the thread, and the user
-  talks to the agent in its own composer. The inbox adds only the draft; the delegated messages
-  are the conversation beside it, not repeated in the pane. The first message carries
-  one rule: write `draft.md` only when a message asks
-  for the reply. The delegation shows the draft in an editable box and sends it from there, to
-  the message it answers. When the thread cannot
-  write there (a sandbox limited to the workspace), it ends its reply with `<draft>` tags; the inbox
-  reads each finished run once and writes the file (`.fallback.json` records the run and what it
-  wrote). A later run's tags replace an earlier run's; a draft the thread wrote itself always
-  wins.
-- A reply sent from a delegation's draft is kept as `items/<delegationId>/sent.<time>.<hash>.md`: the text as sent, its message
-  id, and whether it was the draft, an edited draft, or typed. An adapter answer without a message
-  id leaves the draft in place and reports the delivery as unknown. A send whose copy cannot be
-  written still succeeds and says so. The newest record marks the delegation as replied.
+- See [Inbox design](docs/fork/inbox-design.md#follow-ups) for the delegation pane and thread
+  reply workflow. Confirmed replies are archived under the delegation with their message IDs.
 - What a reply can carry depends on the adapter's `capabilities`. With `mentions`, it mentions
   whoever its `@Name` matches among the people who wrote in the conversation; the reply box shows
   who will be notified before sending, and a mention the chat app refused is reported after. With
-  `markdown`, a draft is asked for and sent as Markdown, and typed text stays text unless
+  `markdown`, an approved Agent reply goes out as Markdown, and typed text stays text unless
   switched. With `attachments`, picked or pasted files are uploaded to the adapter at once and
   named in the send; they are not kept with the saved reply.
 - Replies the chat app keeps inside a thread (`inThread`) are folded under their root in the chat
@@ -375,5 +439,3 @@ seam files. Then try the example channel end to end in a browser before releasin
 - Linked threads' run, archive, and delete events refresh the inbox; nothing else in orchestration
   is followed.
 - The example channel's settings offer **Simulate**, to see each adapter state in the browser.
-- Which providers can write to `<stateDir>/channels/items/` from their sandbox has not been
-  measured yet. Record it here per provider and mode once tried.
