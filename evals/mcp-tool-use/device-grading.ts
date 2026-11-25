@@ -259,6 +259,7 @@ const shells = new Set(["bash", "sh", "zsh"]);
 const AGENT_DEVICE_ERROR = /\bError \([A-Z_]+\):|"success"\s*:\s*false/;
 
 export type ShellInvocation = {
+  readonly stdin?: string;
   readonly words: ReadonlyArray<string>;
   readonly remote: boolean;
   readonly raw: boolean;
@@ -733,6 +734,7 @@ export function shellInvocations(
     const agent = ["agent-device", "mac_agent_device"].includes(cli) && deviceOperation(normalized);
     actions.push({
       words,
+      ...(input === undefined ? {} : { stdin: input }),
       remote,
       executed: currentCertain,
       unmasked: currentUnmasked,
