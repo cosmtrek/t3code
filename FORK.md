@@ -20,6 +20,24 @@ git remote -v                   # origin = cosmtrek/t3code, upstream = pingdotgg
 git config rerere.enabled true  # resolve a repeated conflict once
 ```
 
+## Working on a change
+
+The fork's dev host is small (4 CPU, 7.7 GiB RAM) and shared by several agents. These defaults
+override the upstream [Verifying](AGENTS.md#verifying) steps where they differ:
+
+- **Branch first.** Implement each request on its own `r/<name>` branch bound to a new worktree
+  next to this checkout (`git worktree add -b r/<name> ../t3code-<name> r/main`), never directly
+  on `r/main`. It lands on `r/main` only when the developer says so. Once it has landed, remove
+  the worktree and delete the branch (`git worktree remove ../t3code-<name>`,
+  `git branch -d r/<name>`), and settle the thread that did the work (`t3_thread_organize` with
+  `action: "settle"`).
+- **Check remotely.** Run typecheck, `vp test`, knip, lint and builds through `heavy`, which sends
+  read-only checks to the remote check host via `t3check` and falls back to a capped local queue.
+  Do not run repo-wide checks or `vp run check:changed` unless asked.
+- **No local browsers or emulators.** Do not run browser tests, `test-t3-app`, or iOS/Android
+  emulators on this host. Use the remote device host listed in `deviceHosts`, or say the UI was not
+  checked in a real client.
+
 ## Syncing upstream
 
 ```bash
@@ -32,6 +50,17 @@ git push --force-with-lease origin r/main
 ```
 
 Then run `git rebase r/main` on any personal branch that has not landed yet.
+
+Before pushing, hold the fork's code to upstream's current rules. Run typecheck, lint and knip
+on the result, then list every rule opt-out the fork adds:
+
+```bash
+git diff v0.1.9 r/main -U0 | grep -E '^\+\+\+|^\+.*(@effect-diagnostics|oxlint-disable|@ts-expect-error|as any)'
+```
+
+Rewrite code to follow the rule wherever it can. Keep an opt-out only when the code cannot follow
+the rule (a script serialized to run without Effect, say), and say why in the comment, as upstream
+does.
 
 Every sync ends with a release on all three surfaces: the server CLI and macOS desktop
 (`X.Y.Z-r.1`, see Releases) and the Android app (next mobile version, see Android builds).
@@ -136,6 +165,13 @@ gh run watch                        # wait for the build
 gh run download --name t3code-production-1.0.0-arm64-v8a
 ```
 
+Each `arm64-v8a` build is also published as release `android-v<version>` (`android-preview-v<version>`
+for preview), not marked latest. Open its APK link on the phone to install; Actions artifacts need a
+GitHub sign-in and arrive zipped. `t3fork release --android` prints that link (add `--no-cli` to
+build only Android). `scripts/fork-android-release-notes.sh` writes its notes the way the CLI
+release does: patches new since the previous Android tag of the same variant, matched by patch-id,
+with upstream history and `(fork)`-scoped commits left out.
+
 Install `production` for daily use. Android cannot downgrade without uninstalling, which drops the
 app's data, so try a risky build (native changes, a MINOR bump) as `-f variant=preview` first: it
 installs beside production and leaves it untouched.
@@ -185,8 +221,15 @@ both as release `vX.Y.Z-r.N` with a `SHA256SUMS` file, the layout `t3 update` ex
 previous `-r.N` release, matched by patch-id so a rebase onto a new upstream tag does not relist
 them. `(fork)`-scoped commits are left out, so keep that scope for fork-only docs and CI.
 
+`scripts/t3fork` wraps the release and the local switch below. `t3fork release` checks that local
+`r/main` matches origin, picks the next `X.Y.Z-r.N` (and, with `--android`, the next mobile patch
+version), and starts the workflows; `--dry-run` prints the plan, `--watch` waits for the runs.
+`t3fork upgrade [version]` switches this machine's service to a fork release (latest by default) in
+a detached unit, because the restart ends the session that started it; `t3fork status` checks it.
+
 ```bash
-gh workflow run fork-cli-release.yml -R cosmtrek/t3code --ref r/main -f version=0.1.9-r.1
+scripts/t3fork release --android --dry-run
+gh workflow run fork-cli-release.yml -R cosmtrek/t3code --ref r/main -f version=0.1.9-r.1  # by hand
 gh run watch -R cosmtrek/t3code
 ```
 
@@ -232,6 +275,7 @@ Review this list after every sync, and upstream whatever upstream would take.
 | Patch                                                  | Files                                    | Upstreamable                   |
 | ------------------------------------------------------ | ---------------------------------------- | ------------------------------ |
 | Fork maintenance guide                                 | `FORK.md`                                | No                             |
+| Agents follow the fork's dev workflow                  | `AGENTS.md` (last section)               | No                             |
 | Android APK build workflow                             | `.github/workflows/fork-android-apk.yml` | No                             |
 | `T3CODE_ANDROID_PACKAGE` overrides the Android package | `apps/mobile/app.config.ts` and its test | Yes, as a fork-friendly option |
 | `T3CODE_APP_NAME` and `T3CODE_APP_ICON` for mobile     | `apps/mobile/app.config.ts`, brand mark  | Yes, as a fork-friendly option |
@@ -251,13 +295,16 @@ Review this list after every sync, and upstream whatever upstream would take.
 | `apps/web/src/components/ChatMarkdown.tsx`                                | Accept a file-panel opener for bot chats, preserving workspace lookup and invalidating stale requests.                                                                                                                                                     |
 | `apps/web/src/components/chat/MarkdownFileLink.tsx`                       | Allow a supplied panel opener without a work thread, including the context menu.                                                                                                                                                                           |
 | `apps/web/src/components/files/FilePreviewPanel.tsx`                      | Use draft workspace assets without a thread, disable thread-only browser opening, and omit draft Markdown thread refs; non-document drafts use `draft-workspace-file` with attachment disposition, also fixing binary downloads in ordinary draft threads. |
+| `apps/web/src/components/chat/ComposerAttachmentStrip.tsx`                | `onSaveImageEdit` is optional, so the bot composer shows images without an editor.                                                                                                                                                                         |
 | `apps/web/src/components/files/ChunkedMarkdown.tsx`                       | Accept an absent thread ref for draft Markdown assets.                                                                                                                                                                                                     |
 | `apps/web/src/components/files/FileMarkdownPreview.tsx`                   | Accept an absent thread ref for draft Markdown assets.                                                                                                                                                                                                     |
 | `apps/web/src/components/files/LargeFilePreview.tsx`                      | Pass an optional thread ref through large draft Markdown previews.                                                                                                                                                                                         |
 | `apps/mobile/src/Stack.tsx`                                               | Register the Bot route and its environment/bot deep link.                                                                                                                                                                                                  |
 | `apps/mobile/src/features/home/HomeRouteScreen.tsx`                       | Filter bot work threads from the main thread list.                                                                                                                                                                                                         |
 | `apps/mobile/src/features/home/HomeScreen.tsx`                            | Mount ForkBotsGroup above the thread list.                                                                                                                                                                                                                 |
-| `apps/mobile/src/features/issues/IssueCommentComposer.tsx`                | Accept optional copy so the bot composer can reuse the component.                                                                                                                                                                                          |
+| `apps/mobile/src/features/threads/ThreadFeed.tsx`                         | Export message image tiles and file cards usable without a thread.                                                                                                                                                                                         |
+| `apps/mobile/src/state/use-composer-attachment-actions.ts`                | Allow attachment intake without inserting inline references into the draft.                                                                                                                                                                                |
+| `apps/mobile/vite.config.ts`                                              | Run the bot attachment rendering test in the mobile React test project.                                                                                                                                                                                    |
 | `apps/mobile/src/features/layout/workspace/workspace-detail-selection.ts` | Add Bot identity and workspace detail selection/deep-link handling.                                                                                                                                                                                        |
 | `apps/mobile/src/features/threads/thread-list-v2-items.tsx`               | Export the section header and status appearance map for bot rows.                                                                                                                                                                                          |
 | `apps/mobile/src/lib/android-workspace-navigation.ts`                     | Treat Bot as a detail pane replacement for Android split-view animations.                                                                                                                                                                                  |
