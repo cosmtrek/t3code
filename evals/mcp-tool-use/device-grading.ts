@@ -263,6 +263,7 @@ const INPUT_EVIDENCE =
   /(?:^[ \t]*(?:✓[ \t]*)?|"message"\s*:\s*")(?:Pressed|Tapped|Clicked|(?:Right|Middle) clicked|Long[- ]pressed|Swiped|Panned|Dragged|Flung|Pinched|Rotated)\b/im;
 
 export type ShellInvocation = {
+  readonly stdin?: string;
   readonly words: ReadonlyArray<string>;
   readonly remote: boolean;
   readonly raw: boolean;
@@ -740,6 +741,7 @@ export function shellInvocations(
     const agent = ["agent-device", "mac_agent_device"].includes(cli) && deviceOperation(normalized);
     actions.push({
       words,
+      ...(input === undefined ? {} : { stdin: input }),
       remote,
       executed: currentCertain,
       unmasked: currentUnmasked,
