@@ -192,6 +192,7 @@ export function makeAntigravityAcpAdapterFlavor(
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
             sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            skipPermissions: input.runtimePolicy.runtimeMode === "full-access",
           }),
         )
         .pipe(Effect.provideService(Scope.Scope, scope));
@@ -322,6 +323,8 @@ export function makeAntigravityAcpAdapterFlavor(
     // reply and asks for permissions, and no prompt response ever ends that reply.
     enablePostSettleContinuation: true,
     backgroundTasksEndWithProcess: true,
+    runtimeProcessPolicyKey: (policy) =>
+      policy.runtimeMode === "full-access" ? "skip-permissions" : "ask",
     deferFinalizeForBackgroundWork: true,
     wakeOnDetachedRequest: true,
     replyEndsWithUsageUpdate: true,
