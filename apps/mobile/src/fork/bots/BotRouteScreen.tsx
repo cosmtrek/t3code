@@ -1,5 +1,6 @@
 import { useResolveClassNames } from "uniwind";
 import { themeColorWithContrast } from "../../lib/mobileTheme";
+import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type {
@@ -9,7 +10,7 @@ import type {
   PendingBotMessage,
   ShownBotMessage,
 } from "@t3tools/fork-client/bots";
-import { startsChatBreak, withPendingMessages } from "@t3tools/fork-client/bots";
+import { botFailureTime, groupBotChat, withPendingMessages } from "@t3tools/fork-client/bots";
 import type { ForkEvent } from "@t3tools/fork-client/sse";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -41,11 +42,15 @@ import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspace
 import { useDeviceType, useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { useEnvironmentServerConfig } from "../../state/entities";
+import { useEnvironments } from "../../state/environments";
 import { asForkError, forkRequest, subscribeToForkEvents } from "../forkApi";
 import { useForkResource } from "../useForkResource";
+import { BotUserMarkdown } from "./BotUserMarkdown";
 import { BotComposer } from "./BotComposer";
 import { botFileLink } from "./botFileLink";
 import { BotMessageAttachments } from "./BotMessageAttachments";
+import { useBotThreadLinkStatus } from "./useBotThreadLinkStatus";
 import { botStepLabel } from "./botStep";
 
 export type BotParams = {
@@ -158,13 +163,25 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   };
 
   const workThreadId = data?.bot.workThreadId ?? null;
-  const subtitle = !data
+  const status = !data
     ? null
     : data.workingSince !== null
       ? `Working · ${relativeTime(data.workingSince)}`
       : data.bot.paused
         ? "Paused"
         : null;
+  const { environments } = useEnvironments();
+  const environmentLabel = environments.find(
+    (environment) => environment.environmentId === environmentId,
+  )?.label;
+  const config = useEnvironmentServerConfig(environmentId);
+  const selection = data?.bot.modelSelection;
+  const provider = config?.providers.find((entry) => entry.instanceId === selection?.instanceId);
+  const model = provider?.models.find((entry) => entry.slug === selection?.model);
+  const modelLabel = model
+    ? (resolveModelShortName(model, provider?.driver) ?? model.name)
+    : selection?.model;
+  const subtitle = [environmentLabel, modelLabel, status].filter(Boolean).join(" · ");
   const contentMaxWidth =
     Platform.OS === "android"
       ? ANDROID_READING_MAX_WIDTH
@@ -257,20 +274,42 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                 variant="plain"
               />
             ) : (
-              chat.map((message, index) => (
-                <Fragment key={message.id}>
-                  {startsChatBreak(chat[index - 1], message) ? (
-                    <ChatTimeDivider createdAt={message.createdAt} />
-                  ) : null}
-                  <ChatLine
-                    message={message}
-                    environmentId={environmentId}
-                    textStyle={markdown.nativeTextStyle}
-                    onLinkPress={onLinkPress}
-                    onPressPreview={setPreview}
-                  />
-                </Fragment>
-              ))
+              groupBotChat(chat).map((row) =>
+                row.kind === "failure" ? (
+                  <ChatDivider key={row.id}>
+                    <Text className="min-w-0 shrink text-center font-t3-medium text-xs text-foreground-muted tabular-nums">
+                      {row.count === 1 ? "Failed" : `Failed ${row.count}×`}
+                      {" · "}
+                      {botFailureTime(row.start, row.end, chatTime, minuteTime)}
+                    </Text>
+                    {workThreadId !== null ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => openThread(workThreadId)}
+                      >
+                        <Text className="text-xs text-foreground-muted underline">View thread</Text>
+                      </Pressable>
+                    ) : null}
+                  </ChatDivider>
+                ) : (
+                  <Fragment key={row.message.id}>
+                    {row.timeBreak ? (
+                      <ChatDivider>
+                        <Text className="font-t3-medium text-xs text-foreground-muted tabular-nums">
+                          {chatTime(row.message.createdAt)}
+                        </Text>
+                      </ChatDivider>
+                    ) : null}
+                    <ChatLine
+                      message={row.message}
+                      environmentId={environmentId}
+                      textStyle={markdown.nativeTextStyle}
+                      onLinkPress={onLinkPress}
+                      onPressPreview={setPreview}
+                    />
+                  </Fragment>
+                ),
+              )
             )}
             {data && data.workingSince !== null ? (
               <WorkingRow activity={activity} onOpen={openThread} />
@@ -405,6 +444,7 @@ function ChatLine(props: {
   readonly onPressPreview: (source: FilePreviewSource) => void;
 }) {
   const { message } = props;
+  const linkCustomization = useBotThreadLinkStatus(message.text, props.environmentId);
   const userStyle = useResolveClassNames("text-sm text-user-bubble-foreground bg-user-bubble");
   const userCodeStyle = useResolveClassNames("text-md-user-code-text bg-md-user-code-bg");
   const userFenceStyle = useResolveClassNames("bg-md-user-fence-bg");
@@ -425,7 +465,7 @@ function ChatLine(props: {
         ) : null}
         {message.text !== "" ? (
           <View className="self-end rounded-2xl bg-user-bubble px-3.5 py-2.5">
-            <SelectableMarkdownText
+            <BotUserMarkdown
               markdown={message.text}
               textStyle={{
                 ...props.textStyle,
@@ -447,6 +487,7 @@ function ChatLine(props: {
                 lineHeight: Number(userStyle.lineHeight),
               }}
               onLinkPress={props.onLinkPress}
+              linkCustomization={linkCustomization}
             />
           </View>
         ) : null}
@@ -469,27 +510,30 @@ function ChatLine(props: {
       markdown={message.text}
       textStyle={props.textStyle}
       onLinkPress={props.onLinkPress}
+      linkCustomization={linkCustomization}
     />
   );
 }
 
 /** As a thread marks a new session, with the time the next message came. */
-function ChatTimeDivider(props: { readonly createdAt: string }) {
+function ChatDivider(props: { readonly children: React.ReactNode }) {
   return (
     <View className="flex-row items-center gap-3 px-1">
       <View className="h-px min-w-4 flex-1 bg-separator" />
-      <Text className="font-t3-medium text-xs text-foreground-muted tabular-nums">
-        {chatTime(props.createdAt)}
-      </Text>
+      {props.children}
       <View className="h-px min-w-4 flex-1 bg-separator" />
     </View>
   );
 }
 
+function minuteTime(iso: string) {
+  return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
 /** "14:49", "Yesterday 09:10" or "Nov 26 18:05". */
 function chatTime(iso: string) {
   const date = new Date(iso);
-  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const time = minuteTime(iso);
   const today = new Date();
   if (date.toDateString() === today.toDateString()) return time;
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);

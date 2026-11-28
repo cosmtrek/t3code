@@ -2,6 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   botAttention,
+  botFailureTime,
+  groupBotChat,
+  botInitial,
   botRowStatus,
   botWorkThreadKeys,
   pendingBotMessage,
@@ -25,6 +28,12 @@ const bot = (extra: Partial<BotSummary>) =>
   }) as BotSummary;
 
 const said = { role: "bot", text: "hi", createdAt: "2026-11-27T10:00:00Z" } as const;
+
+it("derives an initial from the first non-space character", () => {
+  expect(botInitial("  release watcher")).toBe("R");
+  expect(botInitial("🐈 tracker")).toBe("🐈");
+  expect(botInitial("  ")).toBe("?");
+});
 
 describe("botRowStatus", () => {
   it("shows the most pressing status", () => {
@@ -134,4 +143,52 @@ describe("withPendingMessages", () => {
     const read = [...before, line("m3", "hello")];
     expect(withPendingMessages(read, [failed]).at(-1)?.pending).toBe(failed);
   });
+});
+
+it("groups only consecutive turn failures and keeps other errors in order", () => {
+  const messages: BotChatMessage[] = [
+    "The turn ended: failed.",
+    "The turn ended: failed.",
+    "Could not start the turn.",
+    "The turn ended: failed.",
+    "The turn ended without a reply.",
+    "The turn ended: interrupted.",
+  ].map((text, index) => ({
+    id: String(index),
+    role: "error",
+    text,
+    createdAt: `2026-11-29T20:${String(index * 10).padStart(2, "0")}:00Z`,
+    turnRunId: null,
+  }));
+  expect(groupBotChat(messages)).toEqual([
+    {
+      kind: "failure",
+      id: "0",
+      start: messages[0]!.createdAt,
+      end: messages[1]!.createdAt,
+      count: 2,
+    },
+    { kind: "message", message: messages[2], timeBreak: true },
+    {
+      kind: "failure",
+      id: "3",
+      start: messages[3]!.createdAt,
+      end: messages[3]!.createdAt,
+      count: 1,
+    },
+    { kind: "message", message: messages[4], timeBreak: true },
+    { kind: "message", message: messages[5], timeBreak: true },
+  ]);
+});
+
+it("includes a second date only when failures cross local midnight", () => {
+  const first = "2026-11-29T20:21:00Z";
+  const second = "2026-11-29T20:31:00Z";
+  const following = "2026-11-30T20:31:00Z";
+  const clock = (iso: string) => iso.slice(11, 16);
+  const full = (iso: string) => `${iso.slice(8, 10)} Nov ${clock(iso)}`;
+  const utcDay = (epochMs: number) => String(Math.floor(epochMs / 86_400_000));
+  expect(botFailureTime(first, first, full, clock, utcDay)).toBe("29 Nov 20:21");
+  expect(botFailureTime(first, second, full, clock, utcDay)).toBe("29 Nov 20:21–20:31");
+  expect(botFailureTime(first, following, full, clock, utcDay)).toBe("29 Nov 20:21–30 Nov 20:31");
 });

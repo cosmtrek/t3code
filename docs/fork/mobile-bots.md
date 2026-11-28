@@ -107,9 +107,8 @@ The screen is the desktop bot page's chat, which already reads like a thread. It
 
 The screen's parts:
 
-- **Header.** One `AppBar`. Its title is the bot's name, and its `subtitle` is the status
-  ("Working · 1m", "Paused"), as on the thread screen. The ⋯ menu holds Notebook, Work thread,
-  and Pause or Resume.
+- **Header.** The `AppBar` shows the bot's name above its environment, model and any status, such
+  as "Working · 1m" or "Paused". Use the ⋯ menu to open the work thread or pause and resume the bot.
 - **Chat.** The bot's chat. Messages render as Markdown with the thread view's renderer, steps use
   the thread's work-log rows, and the newest message stays in view as messages arrive.
 - **Questions.** A waiting question docks above the composer and can be collapsed, the way a

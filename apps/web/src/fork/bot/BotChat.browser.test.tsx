@@ -6,8 +6,9 @@ import {
   type ChatAttachment,
 } from "@t3tools/contracts";
 import type { BotChatMessage, BotDetail } from "@t3tools/fork-client/bots";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../../test/render";
@@ -18,12 +19,25 @@ import {
   useAttachmentUploadStore,
 } from "../../lib/attachmentUploadQueue";
 import { forkRequest } from "../forkApiAccess";
+import { makeThreadFixture } from "../../test-fixtures";
+import { useThreadShell } from "../../state/entities";
 import { BotChat } from "./BotsPage";
 import { botComposerDraftId } from "./useBotComposerAttachments";
 
 vi.mock("../forkApiAccess", () => ({
   forkRequest: vi.fn(),
   subscribeForkEvents: () => () => {},
+}));
+
+vi.mock(import("../../state/entities"), async (original) => {
+  const actual = await original();
+  return { ...actual, useThreadShell: vi.fn(actual.useThreadShell) };
+});
+
+vi.mock("../EmbeddedThreadChat", () => ({
+  EmbeddedThreadChat: ({ threadRef }: { threadRef: { threadId: string } }) => (
+    <div data-side-chat-pane={threadRef.threadId}>Embedded {threadRef.threadId}</div>
+  ),
 }));
 
 vi.mock(import("../../state/session"), async (original) => ({
@@ -105,7 +119,7 @@ function botDetail(botId: string, chat: ReadonlyArray<BotChatMessage>): BotDetai
   };
 }
 
-function setup(botId: string) {
+function setup(botId: string, overrides: Partial<BotDetail> = {}) {
   const key = botComposerDraftId(environmentId, botId);
   useComposerDraftStore.getState().clearDraftThread(key);
   useAttachmentUploadStore.setState({ uploadsByImageId: {} });
@@ -117,7 +131,7 @@ function setup(botId: string) {
     .mockReset()
     .mockImplementation(async (_environment, path) => {
       if (path === "/bots/send") return send();
-      return botDetail(botId, [...messages]);
+      return { ...botDetail(botId, [...messages]), ...overrides };
     });
   return { messages, send };
 }
@@ -269,4 +283,102 @@ it("keeps the bot draft out of thread environment cleanup", () => {
   expect(store.getComposerDraft(thread)).toBeNull();
   expect(store.getComposerDraft(target)?.prompt).toBe("Bot draft");
   store.clearDraftThread(target);
+});
+
+it("replaces the embedded thread tab, and the bot title opens and closes Profile", async () => {
+  const botId = "panel-bot";
+  const first = ThreadId.make("work-one");
+  const second = ThreadId.make("work-two");
+  const base = botDetail(botId, []);
+  const { messages } = setup(botId, {
+    bot: { ...base.bot, workThreadId: first },
+  });
+  messages.push(
+    { id: "failure-1", role: "error", text: "The turn ended: failed.", createdAt, turnRunId: null },
+    { id: "failure-2", role: "error", text: "The turn ended: failed.", createdAt, turnRunId: null },
+    {
+      id: "bot-reply",
+      role: "bot",
+      text: formatThreadLink({ environmentId, threadId: second }, "Second work"),
+      createdAt,
+      turnRunId: null,
+    },
+  );
+  const useShell = vi.mocked(useThreadShell);
+  using _shell = {
+    [Symbol.dispose]: () => {
+      useShell.mockReset();
+    },
+  };
+  useShell.mockImplementation((ref) =>
+    ref?.environmentId === environmentId && (ref.threadId === first || ref.threadId === second)
+      ? makeThreadFixture({
+          id: ref.threadId,
+          environmentId,
+          title: ref.threadId === first ? "First work" : "Second work",
+          modelSelection: base.bot.modelSelection,
+          runtime: null,
+        })
+      : null,
+  );
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  const title = screen.getByRole("button", { name: botId, exact: true });
+  await expect.element(screen.getByText("Failed 2×")).toBeVisible();
+  await screen.getByRole("button", { name: "View thread" }).click();
+  await expect.element(screen.getByText("Embedded work-one")).toBeVisible();
+  const secondLink = screen.getByRole("button", { name: "Thread, Second work" });
+  await expect.element(secondLink).toHaveAttribute("aria-description", "Ready");
+  await secondLink.click();
+  await expect.element(screen.getByText("Embedded work-two")).toBeVisible();
+  await expect.element(screen.getByRole("tab", { name: "First work" })).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Embedded work-one")).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Open full thread" })).toBeVisible();
+  await screen.getByRole("tab", { name: "Second work" }).click();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect
+    .element(screen.getByRole("tab", { name: "Profile" }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect.element(screen.getByRole("tab", { name: "Profile" })).toHaveFocus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(screen.getByText("Embedded work-two")).toBeVisible();
+
+  await title.click();
+  await expect.element(title).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("Embedded work-two")).not.toBeInTheDocument();
+  await title.click();
+  await expect.element(title).toHaveAttribute("aria-expanded", "false");
+  await expect.element(screen.getByRole("tablist")).not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Bot actions" }).click();
+  await page.getByRole("menuitem", { name: "Work thread" }).click();
+  await expect.element(screen.getByText("Embedded work-one")).toBeVisible();
+  await screen.getByRole("button", { name: "Open full thread" }).click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(`/${environmentId}/${first}`),
+  );
+});
+
+it("collapses a user quote until its disclosure is clicked", async () => {
+  const botId = "quote-bot";
+  const { messages } = setup(botId);
+  messages.push({
+    id: "quoted-message",
+    role: "user",
+    text: "Read this.\n\n> First quoted paragraph\n>\n> A second paragraph",
+    createdAt,
+    turnRunId: "turn",
+  });
+  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  const quote = screen.getByRole("button", { name: /First quoted paragraph/ });
+  await expect.element(quote).toHaveAttribute("aria-expanded", "false");
+  await expect
+    .element(screen.getByText("A second paragraph", { exact: true }))
+    .not.toBeInTheDocument();
+  await quote.click();
+  await expect.element(screen.getByText("A second paragraph", { exact: true })).toBeVisible();
 });

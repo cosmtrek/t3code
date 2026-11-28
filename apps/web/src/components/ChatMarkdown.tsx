@@ -91,7 +91,7 @@ import React, {
 import { parseAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { parseComposerContextHref } from "@t3tools/shared/composerContextReferences";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
-import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
+import { AssistantCitationEmbed, MarkdownQuoteContext } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
 import {
@@ -1112,7 +1112,9 @@ function useChatMarkdownState(
     );
   };
 
+  const collapseBlockquotes = use(MarkdownQuoteContext) !== null;
   const componentState = {
+    collapseBlockquotes,
     canOperateHost,
     canOperatePreview,
     cwd,
@@ -1218,12 +1220,15 @@ const CHAT_MARKDOWN_COMPONENTS = {
       </p>
     );
   },
-  blockquote: function MarkdownBlockquote({ node: _node, children, ...props }) {
+  blockquote: function MarkdownBlockquote({ node, children, ...props }) {
+    const renderQuote = use(MarkdownQuoteContext);
     const m = useMessages();
     const alertKind = String((props as Record<string, unknown>)["data-alert"] ?? "");
     const alert = GITHUB_ALERT_PRESENTATIONS[alertKind];
     if (!alert) {
-      return <blockquote {...props}>{children}</blockquote>;
+      const quote = <blockquote {...props}>{children}</blockquote>;
+      const preview = renderQuote && hastPlainTextDeep(node);
+      return preview ? renderQuote({ preview, content: quote, inline: false }) : quote;
     }
     return (
       <div
@@ -2007,6 +2012,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
   const cached = markdownIslandOptionsByState.get(state);
   if (cached) return cached;
   const {
+    collapseBlockquotes,
     cwd,
     headingLevelOffset,
     imageBaseDir,
@@ -2026,7 +2032,10 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
         case "table":
           return true;
         case "blockquote":
-          return GITHUB_ALERT_PRESENTATIONS[String(node.properties.dataAlert ?? "")] !== undefined;
+          return (
+            collapseBlockquotes ||
+            GITHUB_ALERT_PRESENTATIONS[String(node.properties.dataAlert ?? "")] !== undefined
+          );
         case "div":
           return artifactTemplateFromHastProperties(node.properties) !== null;
         case "input":

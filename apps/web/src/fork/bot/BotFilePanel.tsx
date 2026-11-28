@@ -3,7 +3,7 @@ import { DraftId } from "../../composerDraftStore";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { XIcon } from "lucide-react";
+import { ExternalLinkIcon, XIcon } from "lucide-react";
 import { isHostPath } from "@t3tools/shared/path";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import FilePreviewPanel from "../../components/files/FilePreviewPanel";
@@ -14,6 +14,12 @@ import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/ser
 import { cn } from "../../lib/utils";
 import { IconAction } from "../inbox/IconAction";
 import { PaneHeader } from "../inbox/PaneHeader";
+import { LinkedThread } from "../../components/chat/LinkedThreadPane";
+import { linkedThreadSurface, linkedThreadTitle } from "../../linkedThreadSurface";
+import { openFullBotThread, type BotThreadTarget } from "./botPanel";
+import { useThreadShell } from "../../state/entities";
+import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
+import { useNavigate } from "@tanstack/react-router";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../../components/ui/tooltip";
 
 export function useBotFiles(
@@ -26,7 +32,8 @@ export function useBotFiles(
   const threadId = ThreadId.make(workThreadId ?? `bot-files:${botId}`);
   const ref = { environmentId, threadId };
   const panel = useRightPanelStore((state) => selectThreadRightPanelState(state.byThreadKey, ref));
-  const [profile, setProfile] = useState(true);
+  const [surface, setSurface] = useState<"profile" | "file" | "thread">("profile");
+  const [threadTab, setThreadTab] = useState<BotThreadTarget | null>(null);
   const previousRef = useRef(ref);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- transfer local tabs to the real thread store when the bot starts its first turn
   useEffect(() => {
@@ -53,31 +60,45 @@ export function useBotFiles(
     }
   }, [environmentId, threadId]);
   const files = panel.surfaces.filter((surface) => surface.kind === "file");
-  const selected = profile
-    ? null
-    : (files.find((file) => file.id === panel.activeSurfaceId) ?? null);
+  const selected =
+    surface === "file" ? (files.find((file) => file.id === panel.activeSurfaceId) ?? null) : null;
+  const activeThread = surface === "thread" ? threadTab : null;
   return {
     ref,
     files,
     selected,
-    showProfile: () => setProfile(true),
+    profileSelected: selected === null && activeThread === null,
+    showProfile: () => setSurface("profile"),
+    threadTab,
+    activeThread,
+    openThread: (target: BotThreadTarget) => {
+      setThreadTab(target);
+      setSurface("thread");
+    },
+    selectThread: () => setSurface("thread"),
+    closeThread: () => {
+      setThreadTab(null);
+      if (surface === "thread") setSurface("profile");
+    },
     open: (path: string, line?: number) => {
       useRightPanelStore
         .getState()
         .openFile(ref, cwd ? resolvePathLinkTarget(path, cwd) : path, line);
-      setProfile(false);
+      setSurface("file");
     },
     select: (id: string) => {
       useRightPanelStore.getState().activateSurface(ref, id);
-      setProfile(false);
+      setSurface("file");
     },
     close: (id: string) => {
       const index = files.findIndex((file) => file.id === id);
       const remaining = files.filter((file) => file.id !== id);
       useRightPanelStore.getState().closeSurface(ref, id);
       const next = remaining[Math.min(index, remaining.length - 1)];
-      if (next) useRightPanelStore.getState().activateSurface(ref, next.id);
-      setProfile(!next);
+      if (selected?.id === id) {
+        if (next) useRightPanelStore.getState().activateSurface(ref, next.id);
+        setSurface(next ? "file" : "profile");
+      }
       return remaining.length;
     },
   };
@@ -93,12 +114,20 @@ export function BotFilePanel(props: {
   readonly onCloseFile: (id: string) => void;
   readonly children: ReactNode;
 }) {
-  const { files, selected, ref } = props.files;
+  const { files, selected, ref, threadTab, activeThread, profileSelected } = props.files;
+  const linked =
+    threadTab && "viaEnvironmentId" in threadTab ? linkedThreadSurface(threadTab) : null;
+  const thread = useThreadShell(linked ? null : threadTab);
+  const navigate = useNavigate();
   const width = useResizableWidth({
-    storageKey: selected ? "t3code:bots-file-width" : "t3code:bots-profile-width",
-    defaultWidth: selected ? 480 : 320,
+    storageKey: activeThread
+      ? "t3code:bots-thread-width"
+      : selected
+        ? "t3code:bots-file-width"
+        : "t3code:bots-profile-width",
+    defaultWidth: activeThread ? 640 : selected ? 480 : 320,
     minWidth: 280,
-    maxWidth: selected ? 960 : 560,
+    maxWidth: activeThread || selected ? 960 : 560,
     edge: "left",
   });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -112,19 +141,21 @@ export function BotFilePanel(props: {
   return (
     <aside
       className={cn(
-        "relative flex w-(--resizable-width) max-w-full min-w-70 flex-col border-l bg-background",
-        props.overlay && "absolute inset-y-0 right-0 z-20 shadow-lg",
+        "relative flex w-(--resizable-width) min-w-70 flex-col border-l bg-background",
+        props.overlay
+          ? "absolute inset-y-0 right-0 z-20 max-w-full shadow-lg"
+          : "max-w-[calc(100%-18rem)]",
       )}
       style={{ [RESIZABLE_WIDTH_PROPERTY]: `${width.width}px` } as CSSProperties}
     >
       <RightPanelResizeHandle handlers={width.handlers} label={"Resize panel"} />
       <PaneHeader edge="detail">
-        {files.length === 0 ? (
+        {files.length === 0 && threadTab === null ? (
           <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-medium">{"Profile"}</h2>
         ) : (
           <div
             role="tablist"
-            aria-label={"Open files"}
+            aria-label="Bot panel"
             onKeyDown={(event) => {
               if (
                 !(event.target instanceof HTMLElement) ||
@@ -155,12 +186,12 @@ export function BotFilePanel(props: {
             <button
               type="button"
               role="tab"
-              aria-selected={!selected}
-              tabIndex={selected ? -1 : 0}
+              aria-selected={profileSelected}
+              tabIndex={profileSelected ? 0 : -1}
               onClick={props.files.showProfile}
               className={cn(
                 "shrink-0 border-b-2 px-3 py-2 text-xs",
-                !selected ? "border-primary" : "border-transparent",
+                profileSelected ? "border-primary" : "border-transparent",
               )}
             >
               {"Profile"}
@@ -198,13 +229,54 @@ export function BotFilePanel(props: {
                 </IconAction>
               </div>
             ))}
+            {threadTab ? (
+              <div
+                className={cn(
+                  "flex shrink-0 items-center border-b-2",
+                  activeThread ? "border-primary" : "border-transparent",
+                )}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeThread !== null}
+                  tabIndex={activeThread ? 0 : -1}
+                  onClick={props.files.selectThread}
+                  className="max-w-48 truncate px-2 py-2 text-xs"
+                >
+                  {linked ? linkedThreadTitle(linked, linked.label) : thread?.title || "Thread"}
+                </button>
+                <IconAction label="Close thread tab" onClick={props.files.closeThread}>
+                  <XIcon />
+                </IconAction>
+              </div>
+            ) : null}
           </div>
         )}
+        {activeThread ? (
+          <IconAction
+            label="Open full thread"
+            onClick={() => void openFullBotThread(navigate, activeThread)}
+          >
+            <ExternalLinkIcon />
+          </IconAction>
+        ) : null}
         <IconAction label={"Hide panel"} onClick={props.onHide}>
           <XIcon />
         </IconAction>
       </PaneHeader>
-      {selected ? (
+      {activeThread ? (
+        linked ? (
+          <LinkedThread key={linked.id} panelRef={null} surface={linked} visible />
+        ) : thread ? (
+          <EmbeddedThreadChat
+            key={JSON.stringify([activeThread.environmentId, activeThread.threadId])}
+            threadRef={activeThread}
+          />
+        ) : (
+          <p className="p-4 text-sm text-muted-foreground">This thread is unavailable.</p>
+        )
+      ) : selected ? (
         cwd ? (
           <FilePreviewPanel
             environmentId={ref.environmentId}

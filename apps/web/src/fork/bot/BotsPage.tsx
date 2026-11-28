@@ -12,11 +12,12 @@ import {
   BotMessageSquareIcon,
   ArrowUpToLineIcon,
   CheckIcon,
+  ChevronDownIcon,
+  QuoteIcon,
   CopyIcon,
   EllipsisIcon,
   ExternalLinkIcon,
   FileTextIcon,
-  IdCardIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
@@ -40,6 +41,11 @@ import {
 } from "../../components/chat/runtimeModeConfig";
 import { AssistantSelectionToolbar } from "../../components/chat/AssistantSelectionToolbar";
 import ChatMarkdown from "../../components/ChatMarkdown";
+import { MarkdownQuoteContext } from "../../components/chat/AssistantCitationChip";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../components/ui/collapsible";
+import { MarkdownThreadChipContext } from "../../components/chat/MarkdownThreadLink";
+import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { BotThreadLink, type OpenBotThread } from "./BotThreadLink";
 import { MessageCopyButton } from "../../components/chat/MessageCopyButton";
 import { MESSAGE_HEADING_LEVEL } from "../../components/chat/TimelineRowParts";
 import { HtmlRenderFrame } from "../../components/chat/HtmlRenderFrame";
@@ -97,8 +103,14 @@ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
-import { providerInstanceEntriesFor } from "../../providerInstances";
-import { useEnvironments } from "../../state/environments";
+import { getTriggerDisplayModelName } from "../../components/chat/providerIconUtils";
+import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
+import {
+  deriveProviderInstanceEntries,
+  providerInstanceEntriesFor,
+  shouldShowInstanceBadge,
+} from "../../providerInstances";
+import { useConnectedEnvironmentIds, useEnvironments } from "../../state/environments";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import { forkRequest } from "../forkApiAccess";
@@ -120,12 +132,21 @@ import type {
   PendingBotMessage,
   ShownBotMessage,
 } from "@t3tools/fork-client/bots";
-import { pendingBotMessage, startsChatBreak, withPendingMessages } from "@t3tools/fork-client/bots";
+import {
+  botFailureTime,
+  groupBotChat,
+  pendingBotMessage,
+  withPendingMessages,
+} from "@t3tools/fork-client/bots";
 import { TimelineSystemDivider } from "../../components/chat/TimelineSystemDivider";
 import { useProject, useQuietThreadShell } from "../../state/entities";
 import { botStep } from "./botStep";
 import { subscribeToForkEvents, useForkResource, type ForkEvent } from "../useForkResource";
 import { BotComposer, type BotComposerHandle } from "./BotComposer";
+import { BotAvatar } from "./BotAvatar";
+import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFormat";
+import { formatBotRoutineTime } from "./botSchedule";
+import { openFullBotThread, shouldOpenBotProfile } from "./botPanel";
 import { BotMessageAttachments } from "./BotMessageAttachments";
 import { revealCitedText } from "./revealCitedText";
 
@@ -287,17 +308,6 @@ function EnvironmentBots({
   );
 }
 
-function BotAvatar({ name }: { readonly name: string }) {
-  return (
-    <span
-      aria-hidden
-      className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary text-xs font-semibold text-primary-foreground"
-    >
-      {name.trim().charAt(0).toUpperCase() || "?"}
-    </span>
-  );
-}
-
 export function CreateBotDialog({
   environmentId,
   onClose,
@@ -437,6 +447,7 @@ export function BotChat({
   readonly botId: string;
 }) {
   const navigate = useNavigate();
+  const trigger = useSideThreadTrigger();
   const formatTimestamp = useFormatTimestamp();
   const detail = useForkResource<BotDetail>(
     environmentId,
@@ -571,23 +582,45 @@ export function BotChat({
     event.stopPropagation();
   };
 
-  const openThread = (threadId: string) =>
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: { environmentId, threadId: ThreadId.make(threadId) },
-    });
-  const openWorkThread = () => {
-    if (workThreadId !== null) openThread(workThreadId);
+  const openThread: OpenBotThread = (ref, intent) => {
+    if (intent === "alternate" || intent === "main") {
+      void openFullBotThread(navigate, ref);
+      return;
+    }
+    setFileOpenedOverlay(false);
+    files.openThread(ref);
+    setNotebookOpen(true);
   };
+  const workThreadRef =
+    workThreadId === null ? null : scopeThreadRef(environmentId, ThreadId.make(workThreadId));
 
   return (
     <>
       <section className="flex min-w-72 flex-1 flex-col">
         <PaneHeader edge="list">
-          {data ? <BotAvatar name={data.bot.name} /> : null}
-          <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-medium">
-            {data?.bot.name ?? ""}
-          </h2>
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {data ? (
+              <>
+                <h2 className="min-w-0 max-w-full">
+                  <button
+                    type="button"
+                    aria-expanded={notebookOpen && files.profileSelected}
+                    onClick={() => {
+                      const open = shouldOpenBotProfile(notebookOpen, files.profileSelected);
+                      files.showProfile();
+                      setFileOpenedOverlay(false);
+                      setNotebookOpen(open);
+                    }}
+                    className="flex max-w-full cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  >
+                    <BotAvatar name={data.bot.name} />
+                    <span className="truncate">{data.bot.name}</span>
+                  </button>
+                </h2>
+                <BotHeaderDetails environmentId={environmentId} data={data} />
+              </>
+            ) : null}
+          </div>
           <Menu>
             <MenuTrigger
               render={<Button size="icon-xs" variant="ghost" aria-label="Bot actions" />}
@@ -596,17 +629,9 @@ export function BotChat({
             </MenuTrigger>
             <MenuPopup align="end">
               <MenuItem
-                disabled={notebookOpen && files.selected === null}
-                onClick={() => {
-                  files.showProfile();
-                  setFileOpenedOverlay(false);
-                  setNotebookOpen(true);
-                }}
+                disabled={workThreadRef === null}
+                {...(workThreadRef ? trigger((intent) => openThread(workThreadRef, intent)) : {})}
               >
-                <IdCardIcon />
-                Profile
-              </MenuItem>
-              <MenuItem disabled={workThreadId === null} onClick={openWorkThread}>
                 <ExternalLinkIcon />
                 Work thread
               </MenuItem>
@@ -643,22 +668,50 @@ export function BotChat({
                 Tell {data.bot.name} what it is responsible for.
               </p>
             ) : null}
-            {chat.map((message, index) => (
-              <Fragment key={message.id}>
-                {startsChatBreak(chat[index - 1], message) ? (
-                  <TimelineSystemDivider label={formatTimestamp(message.createdAt)} />
-                ) : null}
-                <ChatLine
-                  message={message}
-                  environmentId={environmentId}
-                  botId={botId}
-                  workThreadId={workThreadId}
-                  cwd={cwd}
-                  onOpenFileInPanel={openFileInPanel}
-                  onRetry={retry}
-                />
-              </Fragment>
-            ))}
+            <MarkdownThreadChipContext value={{ Chip: BotThreadLink, onOpen: openThread }}>
+              {groupBotChat(chat).map((row) =>
+                row.kind === "failure" ? (
+                  <TimelineSystemDivider
+                    key={row.id}
+                    label={row.count === 1 ? "Failed" : `Failed ${row.count}×`}
+                    detail={
+                      <>
+                        {botFailureTime(
+                          row.start,
+                          row.end,
+                          (iso) => formatDayAwareTimestamp(iso, "24-hour"),
+                          (iso) => formatShortTimestamp(iso, "24-hour"),
+                        )}
+                        {workThreadRef ? (
+                          <button
+                            type="button"
+                            className="ms-2 cursor-pointer underline hover:text-foreground"
+                            {...trigger((intent) => openThread(workThreadRef, intent))}
+                          >
+                            View thread
+                          </button>
+                        ) : null}
+                      </>
+                    }
+                  />
+                ) : (
+                  <Fragment key={row.message.id}>
+                    {row.timeBreak ? (
+                      <TimelineSystemDivider label={formatTimestamp(row.message.createdAt)} />
+                    ) : null}
+                    <ChatLine
+                      message={row.message}
+                      environmentId={environmentId}
+                      botId={botId}
+                      workThreadId={workThreadId}
+                      cwd={cwd}
+                      onOpenFileInPanel={openFileInPanel}
+                      onRetry={retry}
+                    />
+                  </Fragment>
+                ),
+              )}
+            </MarkdownThreadChipContext>
             {data?.questions.map((question) => (
               <QuestionCard
                 key={question.id}
@@ -672,7 +725,7 @@ export function BotChat({
                 environmentId={environmentId}
                 since={data.workingSince}
                 activity={activity}
-                onOpen={activity === null ? null : () => openThread(activity.threadId)}
+                onOpen={openThread}
               />
             ) : null}
           </div>
@@ -713,7 +766,7 @@ export function BotChat({
             setFileOpenedOverlay(false);
           }}
           onCloseFile={(id) => {
-            if (files.close(id) === 0 && !wide && fileOpenedOverlay) {
+            if (files.close(id) === 0 && !wide && fileOpenedOverlay && files.threadTab === null) {
               setNotebookOpen(false);
               setFileOpenedOverlay(false);
             }
@@ -722,6 +775,7 @@ export function BotChat({
           <NotebookPanel
             environmentId={environmentId}
             detail={data}
+            onOpenThread={openThread}
             onOpenSettings={() => setEditingSettings(true)}
           />
         </BotFilePanel>
@@ -751,6 +805,55 @@ export function BotChat({
   );
 }
 
+function BotHeaderDetails({
+  environmentId,
+  data,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly data: BotDetail;
+}) {
+  const { environments } = useEnvironments();
+  const connected = useConnectedEnvironmentIds();
+  const environment =
+    connected.length > 1
+      ? environments.find((candidate) => candidate.environmentId === environmentId)?.label
+      : undefined;
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const entries = deriveProviderInstanceEntries(config?.providers ?? EMPTY_SERVER_PROVIDERS);
+  const selection = data.bot.modelSelection;
+  const since = data.workingSince;
+  const entry = entries.find((candidate) => candidate.instanceId === selection.instanceId);
+  const badge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
+  const model = entry?.models.find((candidate) => candidate.slug === selection.model);
+  const modelLabel = model ? getTriggerDisplayModelName(model, entry?.driverKind) : selection.model;
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs whitespace-nowrap text-muted-foreground">
+      {environment ? <span className="min-w-0 truncate">{environment}</span> : null}
+      {environment ? <span aria-hidden>·</span> : null}
+      {entry ? (
+        <ProviderInstanceIcon
+          {...entry}
+          showBadge={badge && entry.accentColor !== undefined}
+          badgeContent="none"
+          badgeClassName="h-2 min-w-2 px-0"
+          iconClassName="size-3 shrink-0 opacity-60"
+        />
+      ) : null}
+      <span className="min-w-0 truncate">
+        {badge && entry ? `${modelLabel} · ${entry.displayName}` : modelLabel}
+      </span>
+      {since ? (
+        <span className="shrink-0 tabular-nums">
+          · Working{" "}
+          <span ref={tickTextContent(() => formatWorkingTimerNow(since, environmentId), true)} />
+        </span>
+      ) : data.bot.paused ? (
+        <span className="shrink-0">· Paused</span>
+      ) : null}
+    </div>
+  );
+}
+
 /** The bot at work, as the thread timeline's working row, with its latest step under it. */
 function WorkingRow({
   environmentId,
@@ -761,12 +864,12 @@ function WorkingRow({
   readonly environmentId: EnvironmentId;
   readonly since: string;
   readonly activity: BotActivity | null;
-  /** Opens the thread the step comes from. */
-  readonly onOpen: (() => void) | null;
+  readonly onOpen: OpenBotThread;
 }) {
-  const thread = useQuietThreadShell(
-    activity === null ? null : scopeThreadRef(environmentId, ThreadId.make(activity.threadId)),
-  );
+  const trigger = useSideThreadTrigger();
+  const ref =
+    activity === null ? null : scopeThreadRef(environmentId, ThreadId.make(activity.threadId));
+  const thread = useQuietThreadShell(ref);
   const project = useProject(
     thread === null ? null : scopeProjectRef(environmentId, thread.projectId),
   );
@@ -778,11 +881,10 @@ function WorkingRow({
         Working for{" "}
         <span ref={tickTextContent(() => formatWorkingTimerNow(since, environmentId), true)} />
       </span>
-      {activity ? (
+      {activity && ref ? (
         <button
           type="button"
-          disabled={onOpen === null}
-          onClick={onOpen ?? undefined}
+          {...trigger((intent) => onOpen(ref, intent))}
           className="group flex w-fit max-w-full min-w-0 items-center gap-2 text-left text-xs enabled:hover:text-foreground"
         >
           <WorkEntryIcon
@@ -840,16 +942,18 @@ function ChatLine({
         >
           {/* As a thread draws a user message, so citations show as their cards. */}
           {message.text !== "" ? (
-            <ChatMarkdown
-              text={message.text}
-              cwd={cwd}
-              onOpenFileInPanel={onOpenFileInPanel}
-              environmentId={environmentId}
-              className="text-message-foreground user-message-markdown"
-              lineBreaks
-              parseRawHtml={false}
-              extensions={USER_MESSAGE_MARKDOWN}
-            />
+            <MarkdownQuoteContext value={renderBotQuote}>
+              <ChatMarkdown
+                text={message.text}
+                cwd={cwd}
+                onOpenFileInPanel={onOpenFileInPanel}
+                environmentId={environmentId}
+                className="text-message-foreground user-message-markdown"
+                lineBreaks
+                parseRawHtml={false}
+                extensions={USER_MESSAGE_MARKDOWN}
+              />
+            </MarkdownQuoteContext>
           ) : null}
           {message.attachments?.length ? (
             <BotMessageAttachments
@@ -926,6 +1030,29 @@ function MessageMeta({ text, createdAt }: { readonly text: string; readonly crea
         {formatTimestamp(createdAt)}
       </span>
     </div>
+  );
+}
+
+function renderBotQuote({
+  preview,
+  content,
+  inline,
+}: {
+  readonly preview: string;
+  readonly content: ReactNode;
+  readonly inline: boolean;
+}) {
+  return (
+    <Collapsible render={inline ? <span className="block" /> : undefined}>
+      <CollapsibleTrigger className="group flex w-full min-w-0 items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-left text-xs hover:bg-foreground/10">
+        <QuoteIcon aria-hidden className="size-3 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{preview}</span>
+        <ChevronDownIcon aria-hidden className="size-3 shrink-0 group-data-open:rotate-180" />
+      </CollapsibleTrigger>
+      <CollapsiblePanel animate={false} render={inline ? <span className="block" /> : undefined}>
+        {content}
+      </CollapsiblePanel>
+    </Collapsible>
   );
 }
 
@@ -1124,13 +1251,14 @@ function CopyPathButton({ path }: { readonly path: string }) {
 function NotebookPanel({
   environmentId,
   detail,
+  onOpenThread,
   onOpenSettings,
 }: {
   readonly environmentId: EnvironmentId;
   readonly detail: BotDetail;
+  readonly onOpenThread: OpenBotThread;
   readonly onOpenSettings: () => void;
 }) {
-  const navigate = useNavigate();
   const { notebook, role } = detail;
   const botId = detail.bot.id;
   const [error, setError] = useState<string | null>(null);
@@ -1150,11 +1278,6 @@ function NotebookPanel({
   };
   const handBack = (threadId: string) =>
     void post(`thread:${threadId}`, "/bots/thread/handback", { threadId });
-  const openThread = (threadId: string) =>
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: { environmentId, threadId: ThreadId.make(threadId) },
-    });
   const runNow = (routineId: number) =>
     void post(`routine:${routineId}`, "/bots/routine/run", { routineId });
   const forget = async (memoryId: number) => {
@@ -1165,12 +1288,15 @@ function NotebookPanel({
   };
   const open = notebook.items.filter((item) => item.status !== "done" && !item.setAside);
   const setAside = notebook.items.filter((item) => item.status !== "done" && item.setAside);
-  // Fold finished, unlinked threads that are still in the notebook.
+  const openItemIds = new Set(open.map((item) => item.id));
   const unlinked = notebook.threads.filter(
     (thread) => thread.itemId === null && (ACTIVE_RUN.has(thread.status) || thread.takenOver),
   );
   const finished = notebook.threads.filter(
-    (thread) => thread.itemId === null && !ACTIVE_RUN.has(thread.status) && !thread.takenOver,
+    (thread) =>
+      (thread.itemId === null || openItemIds.has(thread.itemId)) &&
+      !ACTIVE_RUN.has(thread.status) &&
+      !thread.takenOver,
   );
   const connectors = detail.connectors.filter(
     (instance) => detail.bot.settings.connectors[instance.id]?.enabled === true,
@@ -1190,7 +1316,7 @@ function NotebookPanel({
         {error ? <p className="px-3 pt-2 text-xs text-destructive-foreground">{error}</p> : null}
         <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
         {open.length > 0 || unlinked.length > 0 || finished.length > 0 ? (
-          <NotebookSection title="Work" count={open.length + unlinked.length}>
+          <NotebookSection title="In progress" count={open.length + unlinked.length}>
             {open.map((item) => (
               <div key={item.id} className="flex flex-col gap-1 pb-1">
                 <div className="flex min-w-0 items-center gap-2 text-sm">
@@ -1208,12 +1334,17 @@ function NotebookPanel({
                   <ClampedLines text={item.note} className="text-xs text-muted-foreground" />
                 ) : null}
                 {notebook.threads
-                  .filter((thread) => thread.itemId === item.id)
+                  .filter(
+                    (thread) =>
+                      thread.itemId === item.id &&
+                      (ACTIVE_RUN.has(thread.status) || thread.takenOver),
+                  )
                   .map((thread) => (
                     <ThreadLink
                       key={thread.threadId}
                       thread={thread}
-                      onOpen={openThread}
+                      environmentId={environmentId}
+                      onOpen={onOpenThread}
                       onHandBack={handBack}
                       busy={pending !== null}
                     />
@@ -1224,7 +1355,8 @@ function NotebookPanel({
               <ThreadLink
                 key={thread.threadId}
                 thread={thread}
-                onOpen={openThread}
+                environmentId={environmentId}
+                onOpen={onOpenThread}
                 onHandBack={handBack}
                 busy={pending !== null}
               />
@@ -1232,7 +1364,8 @@ function NotebookPanel({
             {finished.length > 0 ? (
               <FinishedThreads
                 threads={finished}
-                onOpen={openThread}
+                environmentId={environmentId}
+                onOpen={onOpenThread}
                 onHandBack={handBack}
                 busy={pending !== null}
               />
@@ -1264,26 +1397,27 @@ function NotebookPanel({
         ) : null}
         {notebook.routines.length > 0 ? (
           <NotebookSection title="Routines" count={notebook.routines.length}>
-            {notebook.routines.map((routine) => (
-              <div key={routine.id} className="flex min-w-0 items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm">{routine.title}</div>
-                  <div className="truncate text-xs text-muted-foreground">
-                    {scheduleLabel(routine.schedule)}
-                    {routine.nextDueAt
-                      ? ` · next ${new Date(routine.nextDueAt).toLocaleString()}`
-                      : ""}
+            {notebook.routines.map((routine) => {
+              const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
+              return (
+                <div key={routine.id} className="flex min-w-0 items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm">{routine.title}</div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      {scheduleLabel(routine.schedule)}
+                      {next ? ` · next ${next}` : ""}
+                    </div>
                   </div>
+                  <IconAction
+                    label="Run now"
+                    disabled={pending !== null}
+                    onClick={() => runNow(routine.id)}
+                  >
+                    <PlayIcon />
+                  </IconAction>
                 </div>
-                <IconAction
-                  label="Run now"
-                  disabled={pending !== null}
-                  onClick={() => runNow(routine.id)}
-                >
-                  <PlayIcon />
-                </IconAction>
-              </div>
-            ))}
+              );
+            })}
           </NotebookSection>
         ) : null}
         {notebook.memory.length > 0 ? (
@@ -2020,13 +2154,14 @@ const FOLLOW_LABELS = {
 const ACTIVE_RUN = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const STOPPED_RUN = new Set(["failed", "interrupted", "cancelled"]);
 
-/** Finished, unlinked notebook threads, newest first, folded behind one line. */
+/** Finished notebook threads, newest first, folded behind one line. */
 function FinishedThreads({
   threads,
   ...rest
 }: {
   readonly threads: BotNotebook["threads"];
-  readonly onOpen: (threadId: string) => void;
+  readonly environmentId: EnvironmentId;
+  readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
   readonly busy: boolean;
 }) {
@@ -2036,6 +2171,7 @@ function FinishedThreads({
       <button
         type="button"
         onClick={() => setShown(!shown)}
+        aria-expanded={shown}
         className="self-start text-xs text-muted-foreground hover:text-foreground"
       >
         {shown ? "Hide finished threads" : `${threads.length} finished threads`}
@@ -2052,15 +2188,19 @@ function FinishedThreads({
 /** A thread under its item: whether it still runs, and when it started. */
 function ThreadLink({
   thread,
+  environmentId,
   onOpen,
   onHandBack,
   busy,
 }: {
   readonly thread: BotNotebook["threads"][number];
-  readonly onOpen: (threadId: string) => void;
+  readonly environmentId: EnvironmentId;
+  readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
   readonly busy: boolean;
 }) {
+  const trigger = useSideThreadTrigger();
+  const ref = scopeThreadRef(environmentId, ThreadId.make(thread.threadId));
   const active = ACTIVE_RUN.has(thread.status);
   const stopped = STOPPED_RUN.has(thread.status);
   return (
@@ -2070,7 +2210,7 @@ function ThreadLink({
           render={
             <button
               type="button"
-              onClick={() => onOpen(thread.threadId)}
+              {...trigger((intent) => onOpen(ref, intent))}
               className={cn(
                 "flex min-w-0 flex-1 items-center gap-2 text-left hover:text-foreground",
                 active ? "text-foreground" : "text-muted-foreground",

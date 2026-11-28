@@ -1,6 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
 import {
   ArchiveIcon,
   CheckIcon,
@@ -15,16 +14,11 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import ChatView from "../../components/ChatView";
-import { BackgroundThreadContext } from "../../components/chat/backgroundThread";
 import { resolveSidebarRowStatus, type SidebarThreadStatus } from "../../components/Sidebar.logic";
 import { Button } from "../../components/ui/button";
-import { ComposerHandleContext } from "../../composerHandleContext";
-import { useDiffPanelStore } from "../../diffPanelStore";
-import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { cn } from "../../lib/utils";
-import { useRightPanelStore } from "../../rightPanelStore";
 import { useQuietThreadShells, useThreadShell } from "../../state/entities";
+import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
 import type { DelegationDetail, LinkedThread } from "../types";
 import { skippedNotice } from "./inboxView";
 import { ReplyBox, useSendKey } from "./ReplyBox";
@@ -140,7 +134,7 @@ export function DelegationPane({
       ) : null}
 
       {threadRef !== null && shell !== null ? (
-        <DelegatedThreadChat threadRef={threadRef} />
+        <EmbeddedThreadChat threadRef={threadRef} />
       ) : (
         <p className={cn(LANE, "py-3 text-sm text-muted-foreground")}>
           {thread === null ? "No thread yet." : "The thread was deleted."}
@@ -238,40 +232,12 @@ function DraftReply({
   );
 }
 
-/**
- * The thread's own chat, embedded as a side chat is. Diffs and shell commands need the thread's
- * panel and terminal, so they open the thread.
- */
-function DelegatedThreadChat({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
-  const navigate = useNavigate();
-  const openThread = () =>
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: { environmentId: threadRef.environmentId, threadId: threadRef.threadId },
-    });
-  const parentPanel: SideChatParentPanel = {
-    hostRef: threadRef,
-    openToolDiff: (target) => {
-      useDiffPanelStore.getState().selectToolCall(threadRef, target);
-      useRightPanelStore.getState().open(threadRef, "diff");
-      openThread();
-    },
-    runShellCommand: openThread,
-  };
-  return (
-    <div data-side-chat-pane={threadRef.threadId} className="flex min-h-0 flex-1 flex-col">
-      <BackgroundThreadContext value>
-        <ComposerHandleContext value={null}>
-          <ChatView
-            environmentId={threadRef.environmentId}
-            threadId={threadRef.threadId}
-            routeKind="server"
-            embedded={parentPanel}
-          />
-        </ComposerHandleContext>
-      </BackgroundThreadContext>
-    </div>
-  );
+export function useInboxThreadStatus(
+  threadRef: ScopedThreadRef,
+  fallback?: LinkedThread["status"],
+) {
+  const shell = useThreadShell(threadRef);
+  return shell ? resolveSidebarRowStatus(shell) : fallback === "running" ? "working" : null;
 }
 
 /**
@@ -290,12 +256,10 @@ export function ThreadStatus({
   /** Show only a state that waits on the user, else the fallback. */
   readonly onlyNeedsYou?: boolean;
 }) {
-  const shell = useThreadShell(scopeThreadRef(environmentId, ThreadId.make(thread.threadId)));
-  const status = shell
-    ? resolveSidebarRowStatus(shell)
-    : thread.status === "running"
-      ? "working"
-      : null;
+  const status = useInboxThreadStatus(
+    scopeThreadRef(environmentId, ThreadId.make(thread.threadId)),
+    thread.status,
+  );
   if (onlyNeedsYou) {
     if (status === null || !NEEDS_YOU_STATUSES.has(status)) return fallback;
   }

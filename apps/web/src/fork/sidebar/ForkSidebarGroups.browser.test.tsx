@@ -45,6 +45,10 @@ const bot: BotSummary = {
   workThreadId: null,
 };
 
+function botPreviewPopup() {
+  return document.querySelector('[data-slot="preview-card-popup"]');
+}
+
 function setup(count = 0) {
   vi.mocked(useEnvironmentProviders).mockReset().mockReturnValue(new Map());
   removeLocalStorageItem("t3code:fork-sidebar-bots-collapsed");
@@ -153,8 +157,8 @@ it("reveals full bot context on hover even when its provider is unavailable", as
   );
   const row = screen.getByRole("button", { name: /Release watcher/ });
   await row.hover();
-  await expect.poll(() => document.querySelector('[data-slot="tooltip-popup"]')).not.toBeNull();
-  const tooltip = page.elementLocator(document.querySelector('[data-slot="tooltip-popup"]')!);
+  await expect.poll(() => botPreviewPopup()).not.toBeNull();
+  const tooltip = page.elementLocator(botPreviewPopup()!);
   await expect.element(tooltip).toBeVisible();
   await expect
     .element(tooltip.getByText("Remote machine with a long full environment name"))
@@ -201,8 +205,8 @@ it("resolves the provider within the bot's environment and keeps its icon beside
   const row = screen.getByRole("button", { name: /Release watcher/ });
   expect(row.element().querySelector("[data-provider-accent-color]")).not.toBeNull();
   await row.hover();
-  await expect.poll(() => document.querySelector('[data-slot="tooltip-popup"]')).not.toBeNull();
-  const tooltip = page.elementLocator(document.querySelector('[data-slot="tooltip-popup"]')!);
+  await expect.poll(() => botPreviewPopup()).not.toBeNull();
+  const tooltip = page.elementLocator(botPreviewPopup()!);
   await expect.element(tooltip.getByText(/Remote model/)).toBeVisible();
   await expect.element(tooltip.getByText(/Wrong model/)).not.toBeInTheDocument();
 });

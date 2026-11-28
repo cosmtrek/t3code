@@ -1,5 +1,11 @@
 import type { ChatAttachment, ModelSelection, RuntimeMode } from "@t3tools/contracts";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import * as DateTime from "effect/DateTime";
+
+export function botInitial(name: string): string {
+  const [initial] = name.trim();
+  return initial?.toUpperCase() ?? "?";
+}
 
 /** Responses of `/api/fork/bots/*`, mirrored from apps/server/src/fork/bot. */
 export interface BotSummary {
@@ -252,6 +258,63 @@ export interface PendingBotMessage {
 
 export type ShownBotMessage = BotChatMessage & { readonly pending?: PendingBotMessage };
 
+type BotChatRow =
+  | { readonly kind: "message"; readonly message: ShownBotMessage; readonly timeBreak: boolean }
+  | {
+      readonly kind: "failure";
+      readonly id: string;
+      readonly start: string;
+      readonly end: string;
+      readonly count: number;
+    };
+
+function isTurnFailure(message: BotChatMessage): boolean {
+  return message.role === "error" && message.text === "The turn ended: failed.";
+}
+
+export function groupBotChat(messages: ReadonlyArray<ShownBotMessage>): ReadonlyArray<BotChatRow> {
+  const rows: BotChatRow[] = [];
+  for (const [index, message] of messages.entries()) {
+    if (!isTurnFailure(message)) {
+      rows.push({
+        kind: "message",
+        message,
+        timeBreak: startsChatBreak(messages[index - 1], message),
+      });
+      continue;
+    }
+    const previous = rows.at(-1);
+    if (previous?.kind === "failure") {
+      rows[rows.length - 1] = { ...previous, end: message.createdAt, count: previous.count + 1 };
+    } else {
+      rows.push({
+        kind: "failure",
+        id: message.id,
+        start: message.createdAt,
+        end: message.createdAt,
+        count: 1,
+      });
+    }
+  }
+  return rows;
+}
+
+export function botFailureTime(
+  start: string,
+  end: string,
+  formatDateTime: (iso: string) => string,
+  formatTime: (iso: string) => string,
+  dayOf: (epochMs: number) => string = localDay.format,
+): string {
+  const first = formatDateTime(start);
+  const from = Date.parse(start);
+  const until = Date.parse(end);
+  if (from === until || !Number.isFinite(from) || !Number.isFinite(until)) return first;
+  const sameDay = dayOf(from) === dayOf(until);
+  if (sameDay && formatTime(start) === formatTime(end)) return first;
+  return `${first}–${sameDay ? formatTime(end) : formatDateTime(end)}`;
+}
+
 let pendingCount = 0;
 
 export function pendingBotMessage(
@@ -262,7 +325,7 @@ export function pendingBotMessage(
   return {
     key: `pending:${pendingCount}`,
     text: text.trim(),
-    createdAt: new Date().toISOString(),
+    createdAt: DateTime.formatIso(DateTime.nowUnsafe()),
     ...(attachments?.length ? { attachments } : {}),
     failed: false,
   };

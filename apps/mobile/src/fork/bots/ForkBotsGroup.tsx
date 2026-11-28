@@ -5,7 +5,12 @@ import {
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { botRowStatus, type BotRowStatus, type BotSummary } from "@t3tools/fork-client/bots";
+import {
+  botInitial,
+  botRowStatus,
+  type BotRowStatus,
+  type BotSummary,
+} from "@t3tools/fork-client/bots";
 import { botMessagePreview } from "@t3tools/fork-client/text";
 import { useNavigationState } from "@react-navigation/native";
 import { useMessages } from "gt-react-native";
@@ -225,7 +230,7 @@ function BotRow(props: {
             selected ? selectedThreadRowColors.foregroundClassName : "text-primary-text",
           )}
         >
-          {bot.name.slice(0, 1).toUpperCase()}
+          {botInitial(bot.name)}
         </Text>
       </View>
       <View className="min-w-0 flex-1">

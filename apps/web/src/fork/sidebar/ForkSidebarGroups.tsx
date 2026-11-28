@@ -28,6 +28,7 @@ import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon"
 import { ThreadContextChip } from "../../components/ThreadContextChip";
 import { ThreadHoverCard } from "../../components/ThreadHoverCard";
 import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
+import { BotAvatar } from "../bot/BotAvatar";
 import { getTriggerDisplayModelName } from "../../components/chat/providerIconUtils";
 import {
   PreviewCard,
@@ -236,12 +237,14 @@ function GroupRow({
   empty = false,
   error = false,
   provider,
+  avatar,
   hoverCard,
 }: {
   readonly botStatus?: BotRowStatus<string>;
   readonly empty?: boolean;
   readonly error?: boolean;
   readonly provider?: ReactNode;
+  readonly avatar?: ReactNode;
   readonly hoverCard?: ReactNode;
   readonly title: string;
   readonly status: ReactNode;
@@ -255,13 +258,16 @@ function GroupRow({
       aria-current={active ? "page" : undefined}
       onClick={onClick}
       className={cn(
-        "group/sidebar-row flex w-full cursor-pointer flex-col justify-center rounded-md px-2.5 py-1.5 ps-9 text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "group/sidebar-row relative flex w-full cursor-pointer flex-col justify-center rounded-md px-2.5 py-1.5 ps-9 text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         botStatus?.kind === "paused" && "opacity-60",
         active
           ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
           : "text-sidebar-foreground hover:bg-sidebar-row-hover",
       )}
     >
+      {avatar ? (
+        <span className="absolute top-1.5 left-2.5 flex h-6 items-center">{avatar}</span>
+      ) : null}
       <span className="flex h-6 min-w-0 items-center gap-2.5">
         <span
           className={cn(
@@ -386,7 +392,9 @@ function BotPreviewThreads({
               projectId={projectId}
             />
           </div>
-          {status !== null && status !== "ready" ? <StatusLabel {...SIDEBAR_STATUS[status]} /> : null}
+          {status !== null && status !== "ready" ? (
+            <StatusLabel {...SIDEBAR_STATUS[status]} />
+          ) : null}
         </li>
       ))}
       {rows.length > BOT_PREVIEW_THREAD_LIMIT ? (
@@ -425,6 +433,7 @@ function BotRow({
   return (
     <GroupRow
       title={bot.name}
+      avatar={<BotAvatar name={bot.name} compact />}
       status={<BotStatus status={status} now={now} />}
       botStatus={status}
       empty={message === null}
