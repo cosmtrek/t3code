@@ -88,6 +88,8 @@ The notebook stays small, because every turn reads it:
   so the bot can take one step, ask one question, or close them. An item untouched for 14 days is
   set aside: it leaves the notebook's main list and the wake packet, stays readable, and the user
   can reopen it.
+- **Owned threads.** The notebook lists threads that still exist in T3 and are both unarchived and
+  unsettled.
 - **Memory.** When something changes, the bot rewrites the old note instead of adding a second
   one, and deletes notes that no longer hold. A note that would push memory past 4 KB is refused
   until the bot merges or removes others.

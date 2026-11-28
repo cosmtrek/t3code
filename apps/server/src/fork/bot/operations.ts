@@ -109,21 +109,30 @@ const requireBot = Effect.fn("ForkBot.requireBot")(function* (botId: string) {
   return bot;
 });
 
-/** The bot's notebook with its threads' current titles. */
+/** The bot's notebook: owned threads T3 still shows unarchived and unsettled, with their titles. */
 const readNotebook = Effect.fn("ForkBot.readNotebook")(function* (botId: string) {
   const runtime = yield* BotRuntime;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const store = yield* runtime.store;
   const owned = yield* store.listThreads(botId);
-  const titles = yield* threads
-    .getThreadTitles(owned.map((thread) => ThreadId.make(thread.threadId)))
-    .pipe(Effect.orElseSucceed((): Record<ThreadId, string> => ({})));
+  const snapshot =
+    owned.length === 0
+      ? null
+      : yield* threads
+          .getShellSnapshot({
+            location: "active",
+            unsettledOnly: true,
+            threadIds: owned.map((thread) => ThreadId.make(thread.threadId)),
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+  const titles =
+    snapshot === null ? null : new Map(snapshot.threads.map((thread) => [thread.id, thread.title]));
   return {
     items: yield* store.listItems(botId),
-    threads: owned.map((thread) => ({
-      ...thread,
-      title: titles[ThreadId.make(thread.threadId)] ?? null,
-    })),
+    threads: owned.flatMap((thread) => {
+      const title = titles?.get(ThreadId.make(thread.threadId));
+      return titles !== null && title === undefined ? [] : [{ ...thread, title: title ?? null }];
+    }),
     routines: yield* store.listRoutines(botId),
     memory: yield* store.listMemory(botId),
   } satisfies Notebook;

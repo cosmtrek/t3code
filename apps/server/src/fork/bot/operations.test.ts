@@ -9,9 +9,13 @@ import * as NodePath from "node:path";
 
 import {
   ChatAttachmentId,
+  EventId,
   ProjectId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  ProviderInstanceId,
+  ThreadId,
   type ChatAttachment,
+  type OrchestrationV2AppThread,
   type OrchestrationV2RunStatus,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
@@ -35,9 +39,12 @@ import {
   parseThreadSegmentFromAttachmentId,
   resolveAttachmentPath,
 } from "../../attachmentStore.ts";
+import { OrchestratorProjectionError } from "../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as Project from "../../project/ProjectService.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
@@ -218,7 +225,13 @@ const harness = (providedStore?: BotStore.BotStore["Service"]) =>
       Artifacts.layer.pipe(Layer.provide(NodeServices.layer)),
       Layer.succeed(BotRuntime, runtime),
       Layer.mock(ThreadManagement.ThreadManagementService)({
-        getThreadTitles: () => Effect.succeed({}),
+        getShellSnapshot: () =>
+          Effect.succeed({
+            schemaVersion: ProjectionStore.ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+            snapshotSequence: 0,
+            threads: [],
+            archivedThreads: [],
+          }),
         dispatch: (command) => {
           if (command.type === "thread.metadata.update") {
             titles.push({ threadId: command.threadId, title: command.title });
@@ -474,6 +487,139 @@ const withChat = <E>(
       }),
     ),
   );
+
+describe("bot notebook", () => {
+  it.effect("shows owned active, unsettled threads using current T3 state and titles", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const management = yield* ThreadManagement.ThreadManagementService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const at = DateTime.makeUnsafe("2026-11-28T00:00:00Z");
+        const providerInstanceId = ProviderInstanceId.make(MODEL.instanceId);
+        const cases = {
+          running: {},
+          finished: {},
+          archived: { archivedAt: at },
+          deleted: { deletedAt: at },
+          timestamp: { settledAt: at },
+          override: { settledOverride: "settled" },
+          unowned: {},
+        } satisfies Record<string, Partial<OrchestrationV2AppThread>>;
+        for (const [index, [name, state]] of Object.entries(cases).entries()) {
+          const threadId = ThreadId.make(name);
+          const createdAt = DateTime.formatIso(DateTime.add(at, { seconds: index }));
+          if (name !== "unowned") {
+            yield* store.addThread({
+              threadId,
+              botId,
+              projectId: SCRATCH,
+              itemId: null,
+              follow: "routine",
+              createdAt,
+            });
+            yield* store.updateThread(
+              threadId,
+              {
+                status: name === "running" ? "running" : "completed",
+                takenOver: name === "override",
+              },
+              createdAt,
+            );
+          }
+          yield* projections.apply({
+            id: EventId.make(`create:${name}`),
+            type: "thread.created",
+            threadId,
+            occurredAt: at,
+            payload: {
+              id: threadId,
+              title: `T3 ${name}`,
+              projectId: SCRATCH,
+              createdBy: "user",
+              creationSource: "web",
+              providerInstanceId,
+              modelSelection: { instanceId: providerInstanceId, model: MODEL.model },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+              forkedFrom: null,
+              createdAt: at,
+              updatedAt: at,
+              archivedAt: null,
+              deletedAt: null,
+              settledAt: null,
+              settledOverride: null,
+              lastVisitedAt: null,
+              ...state,
+            },
+          });
+        }
+        const read = h.bot.readNotebook(botId).pipe(
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            ...management,
+            getShellSnapshot: (options) => projections.getShellSnapshot(options).pipe(Effect.orDie),
+          }),
+        );
+        const before = yield* read;
+        expect(
+          before.threads.map(({ threadId, title, status }) => [threadId, title, status]),
+        ).toEqual([
+          ["running", "T3 running", "running"],
+          ["finished", "T3 finished", "completed"],
+        ]);
+
+        const archived = yield* projections.getThread(ThreadId.make("archived"));
+        yield* projections.apply({
+          id: EventId.make("unarchive"),
+          type: "thread.unarchived",
+          threadId: archived.id,
+          occurredAt: at,
+          payload: { ...archived, archivedAt: null },
+        });
+        const settled = yield* projections.getThread(ThreadId.make("timestamp"));
+        yield* projections.apply({
+          id: EventId.make("unsettle"),
+          type: "thread.unsettled",
+          threadId: settled.id,
+          occurredAt: at,
+          payload: { ...settled, settledAt: null, settledOverride: "active" },
+        });
+        expect((yield* read).threads.map((thread) => thread.threadId)).toEqual([
+          "running",
+          "finished",
+          "archived",
+          "timestamp",
+        ]);
+        expect((yield* store.listThreads(botId)).map((thread) => thread.threadId)).toEqual([
+          "running",
+          "finished",
+          "archived",
+          "deleted",
+          "timestamp",
+          "override",
+        ]);
+
+        const fallback = yield* h.bot.readNotebook(botId).pipe(
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            ...management,
+            getShellSnapshot: () =>
+              Effect.fail(new OrchestratorProjectionError({ threadId: archived.id })),
+          }),
+        );
+        expect(fallback.threads).toEqual(
+          (yield* store.listThreads(botId)).map((thread) => ({ ...thread, title: null })),
+        );
+      }).pipe(
+        Effect.provide(ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+      ),
+    ),
+  );
+});
 
 describe("bot creation", () => {
   it.effect("starts a turn with the brief as its first chat message", () =>

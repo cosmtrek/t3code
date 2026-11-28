@@ -1165,7 +1165,7 @@ function NotebookPanel({
   };
   const open = notebook.items.filter((item) => item.status !== "done" && !item.setAside);
   const setAside = notebook.items.filter((item) => item.status !== "done" && item.setAside);
-  // Threads outside an item never leave the notebook, so a finished one folds away.
+  // Fold finished, unlinked threads that are still in the notebook.
   const unlinked = notebook.threads.filter(
     (thread) => thread.itemId === null && (ACTIVE_RUN.has(thread.status) || thread.takenOver),
   );
@@ -2020,7 +2020,7 @@ const FOLLOW_LABELS = {
 const ACTIVE_RUN = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const STOPPED_RUN = new Set(["failed", "interrupted", "cancelled"]);
 
-/** Finished threads outside an item, newest first, behind one line until asked for. */
+/** Finished, unlinked notebook threads, newest first, folded behind one line. */
 function FinishedThreads({
   threads,
   ...rest
