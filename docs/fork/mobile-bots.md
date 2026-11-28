@@ -1,7 +1,7 @@
 # Bots on mobile (draft)
 
-Status: steps 1–4 built and verified on Android. The Notebook sheet, per-bot drafts, and iOS
-verification are still pending.
+Status: steps 1–4 built and verified on Android. Per-bot attachment drafts are implemented.
+The Notebook sheet and iOS verification are still pending.
 
 ## Problem
 
@@ -120,8 +120,8 @@ The screen's parts:
 - **Working.** While the bot works, a row shows its current step and opens that thread when
   tapped.
 - **Paused.** A paused bot shows a notice above the composer with a Resume button.
-- **Composer.** Built on `ComposerSurface`, without the model controls. Attachments are planned;
-  see [Attachments](#attachments-planned). The user can
+- **Composer.** Built on `ComposerSurface`, without the model controls. See
+  [Attachments](#attachments). The user can
   write while a turn runs, as on desktop. Drafts are kept per bot on the device.
 - **Seen.** Opening the screen marks the bot's posts seen, the same call the desktop page makes.
 
@@ -150,10 +150,9 @@ Native has no `EventSource`, so the mobile client reads the stream with a small 
 the app returns to the foreground, since the stream does not survive the background. A slow poll
 keeps the work thread's state current, as on desktop.
 
-### Attachments (planned)
+### Attachments
 
-Status: designed, not built. It needs the server step of
-[Attachments](./bot-architecture.md#attachments-planned) first.
+Implemented in the mobile bot chat.
 
 ```text
 ┌ Release Watcher ─────────────────┐
@@ -166,19 +165,15 @@ Status: designed, not built. It needs the server step of
 │ [img ×][img ×][📄 log ×]           │  ← ComposerAttachmentStrip: progress, failure
 │ ＋  Message Release Watcher    ⬆  │
 └───────────────────────────────────┘
-   ＋ → Photo library / Camera / File / Paste image
+   ＋ → Photo Library / Choose Files
 ```
 
-- **Composer.** The thread composer's attachment parts, not new ones: `ComposerAttachmentStrip`,
-  `useComposerAttachmentActions` (library, camera, files, clipboard), and
-  `composerAttachmentUploadQueue`. Their state is keyed by draft key; the bot's draft key starts
-  with its environment id (`<environmentId>:bot:<botId>`) so `composerDraftEnvironmentId` resolves
-  the upload's environment. Check that before building; if the draft store needs more, the change
-  belongs in a seam, not a copy.
-- **Where the button goes.** `IssueCommentComposer` gets an optional attachment slot (the ＋
-  button and the strip), the same kind of seam as its optional `copy`. If the attachment hooks
-  turn out to be bound to a thread's composer state, the bot screen composes its own small
-  composer from `ComposerSurface` and these parts instead. Decide when building, and record which.
+- **Composer.** The thread composer's `ComposerAttachmentStrip`,
+  `useComposerAttachmentActions` and upload queue handle the photo library, file picker, and
+  images pasted in the native editor. The draft key starts with its environment ID and uses a
+  dedicated `bot-` prefix in the local part.
+- **Where the button goes.** `IssueCommentComposer` has optional draft state and attachment
+  slots. The bot reuses the existing editor, dictation controls, and layout.
 - **Sending.** A message with only attachments can be sent. The send waits for uploads to finish,
   as the thread composer does; a failed upload keeps the draft.
 - **Messages.** User messages show the thread feed's image tiles and file chips. Images open the
@@ -187,9 +182,8 @@ Status: designed, not built. It needs the server step of
   from other apps. Bots become share targets ("Send to Release Watcher"), so a screenshot or log
   reaches a bot in two taps, the most common reason to message a bot from a phone.
 
-Verify on the Android emulator against dev state: pick from the library, take a photo, attach a
-file, send attachments only, a failed upload, open an image and a file from the chat. Screenshot
-each, and record one video of the flow.
+Verify against dev state: pick from the library, attach a file, paste an image in the editor,
+send attachments only, retry a failed upload, and open an image and a file from the chat.
 
 ## Code
 
@@ -223,16 +217,19 @@ Two more constraints apply to mobile code:
 These are the upstream files touched. They go in one `fork(mobile-bots): wire seams` commit and are
 added to the seam check.
 
-| File                                                  | Change                                                                               |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `apps/mobile/src/features/home/HomeScreen.tsx`        | `<ForkBotsGroup />` in `v2ListHeader`                                                |
-| `apps/mobile/src/features/home/HomeRouteScreen.tsx`   | Bot work threads left out of `threads`                                               |
-| `apps/mobile/src/Stack.tsx`                           | `Bot` route, `bots/:environmentId/:botId`                                            |
-| `.../layout/workspace/workspace-detail-selection.ts`  | `Bot` in `WorkspaceDetail` and `IDENTITY`                                            |
-| `.../threads/thread-list-v2-items.tsx`                | Export `ThreadListV2Section`, `STATUS_LABEL_BY_STATUS`                               |
-| `.../issues/IssueCommentComposer.tsx`                 | Optional `copy`, so the bot composer reuses it; planned: an optional attachment slot |
-| `apps/mobile/src/lib/android-workspace-navigation.ts` | `Bot` swaps the detail pane without a push                                           |
-| `vite.config.ts`                                      | Copy lint exception and theme allowance for fork files                               |
+| File                                                       | Change                                                                   |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `apps/mobile/src/features/home/HomeScreen.tsx`             | `<ForkBotsGroup />` in `v2ListHeader`                                    |
+| `apps/mobile/src/features/home/HomeRouteScreen.tsx`        | Bot work threads left out of `threads`                                   |
+| `apps/mobile/src/Stack.tsx`                                | `Bot` route, `bots/:environmentId/:botId`                                |
+| `.../layout/workspace/workspace-detail-selection.ts`       | `Bot` in `WorkspaceDetail` and `IDENTITY`                                |
+| `.../threads/thread-list-v2-items.tsx`                     | Export `ThreadListV2Section`, `STATUS_LABEL_BY_STATUS`                   |
+| `.../issues/IssueCommentComposer.tsx`                      | Optional copy, draft state, attachment slots, and native image paste     |
+| `.../threads/ThreadFeed.tsx`                               | Shared message image tiles and file cards that can open without a thread |
+| `apps/mobile/src/state/use-composer-attachment-actions.ts` | Optional attachment intake without inline references                     |
+| `apps/mobile/vite.config.ts`                               | Run the bot attachment rendering test in the mobile React test project   |
+| `apps/mobile/src/lib/android-workspace-navigation.ts`      | `Bot` swaps the detail pane without a push                               |
+| `vite.config.ts`                                           | Copy lint exception and theme allowance for fork files                   |
 
 ## Build order
 
@@ -243,7 +240,7 @@ added to the seam check.
 4. The bot screen: chat, questions, working row, pause, and composer.
 5. The Notebook sheet.
 6. An Android pass in a real app against dev state, then the iOS tab bar and header check.
-7. Attachments (planned): the composer and message display, then sharing to a bot.
+7. Attachments: composer and message display implemented. Sharing to a bot remains optional.
 
 ## Copy
 

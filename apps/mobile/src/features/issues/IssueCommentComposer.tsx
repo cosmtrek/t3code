@@ -1,5 +1,5 @@
 import { useGT } from "gt-react-native";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Platform, View } from "react-native";
 import Animated from "react-native-reanimated";
 
@@ -53,6 +53,21 @@ export function IssueCommentComposer(props: {
     readonly sending: string;
     readonly submit: string;
   };
+  readonly draftState?: {
+    readonly text: string;
+    readonly readText: () => string;
+    readonly onChangeText: (text: string) => void;
+  };
+  readonly attachments?: {
+    readonly strip: ReactNode;
+    readonly renderButton: (props: {
+      readonly size: ReturnType<typeof useComposerChrome>["controlSize"];
+      readonly disabled: boolean;
+    }) => ReactNode;
+    readonly canSubmit: boolean;
+    readonly onPasteImages: (uris: ReadonlyArray<string>) => void;
+    readonly onPasteImagesPending: (delta: number) => void;
+  };
   /** Resolves true once the comment is posted, which clears the draft. */
   readonly onSubmit: (body: string) => Promise<boolean>;
   readonly onHeightChange: (height: number) => void;
@@ -60,12 +75,18 @@ export function IssueCommentComposer(props: {
 }) {
   const gt = useGT();
   const editorRef = useRef<ComposerEditorHandle>(null);
-  const [draft, setDraft] = useState("");
+  const [localDraft, setLocalDraft] = useState("");
+  const draft = props.draftState?.text ?? localDraft;
   // Read by dictation and by send after an await, when the render's `draft` may be stale.
-  const latestDraft = useRef(draft);
+  const latestDraft = useRef(localDraft);
+  const readDraft = () => props.draftState?.readText() ?? latestDraft.current;
   const changeDraft = (text: string) => {
+    if (props.draftState) {
+      props.draftState.onChangeText(text);
+      return;
+    }
     latestDraft.current = text;
-    setDraft(text);
+    setLocalDraft(text);
   };
   const [selection, setSelection] = useState<ComposerEditorSelection>({ start: 0, end: 0 });
   const bodyText = useComposerTextRole();
@@ -77,7 +98,7 @@ export function IssueCommentComposer(props: {
   const voiceInput = useVoiceInputController({
     ownerKey: props.ownerKey,
     label: props.label,
-    readDraftMessage: () => latestDraft.current,
+    readDraftMessage: readDraft,
     selection,
     disabled: props.blocked !== null,
     hidden: props.blocked !== null,
@@ -90,14 +111,17 @@ export function IssueCommentComposer(props: {
   );
   const dictating = voicePresentation.statusKind === "active";
   const locked = props.posting || voiceInput.blocksSubmission;
-  const canSend = props.blocked === null && !locked && draft.trim().length > 0;
+  const canSend =
+    props.blocked === null && !locked && (props.attachments?.canSubmit ?? draft.trim().length > 0);
 
   const sending = useRef(false);
   const flushAndSubmit = async () => {
     await editorRef.current?.flushPendingInput();
-    const submitted = latestDraft.current;
-    if (submitted.trim().length === 0) return;
-    if ((await props.onSubmit(submitted)) && latestDraft.current === submitted) changeDraft("");
+    const submitted = readDraft();
+    if (!props.attachments && submitted.trim().length === 0) return;
+    if ((await props.onSubmit(submitted)) && !props.draftState && readDraft() === submitted) {
+      changeDraft("");
+    }
   };
   const send = () => {
     if (!canSend || sending.current) return Promise.resolve();
@@ -164,13 +188,18 @@ export function IssueCommentComposer(props: {
                 error={voiceInput.state.phase === "error" ? voiceInput.state.error : null}
                 onDismiss={voiceInput.cancel}
               />
+              {props.attachments?.strip}
               <View onLayout={compactEditor.onRowLayout}>
                 <ComposerDictationDraftContent
                   className="flex-row items-end"
                   compact
                   hidden={dictating}
                 >
-                  <View style={{ width: EDITOR_LEADING_INSET - 8 }} />
+                  {props.attachments ? (
+                    props.attachments.renderButton({ size: chrome.controlSize, disabled: locked })
+                  ) : (
+                    <View style={{ width: EDITOR_LEADING_INSET - 8 }} />
+                  )}
                   <Animated.View
                     className="min-w-0 flex-1"
                     onLayout={compactEditor.onEditorLayout}
@@ -198,6 +227,8 @@ export function IssueCommentComposer(props: {
                         if (!locked) changeDraft(text);
                       }}
                       onSelectionChange={setSelection}
+                      onPasteImages={locked ? undefined : props.attachments?.onPasteImages}
+                      onPasteImagesPending={props.attachments?.onPasteImagesPending}
                       placeholder={props.copy?.placeholder ?? gt("Leave a comment")}
                       onFocus={() => {
                         setFocused(true);

@@ -9,11 +9,7 @@ import type {
   PendingBotMessage,
   ShownBotMessage,
 } from "@t3tools/fork-client/bots";
-import {
-  pendingBotMessage,
-  startsChatBreak,
-  withPendingMessages,
-} from "@t3tools/fork-client/bots";
+import { startsChatBreak, withPendingMessages } from "@t3tools/fork-client/bots";
 import type { ForkEvent } from "@t3tools/fork-client/sse";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -30,9 +26,9 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
-import { IssueCommentComposer } from "../../features/issues/IssueCommentComposer";
 import { useAdaptiveWorkspaceLayout } from "../../features/layout/AdaptiveWorkspaceLayout";
 import { useAndroidWorkspaceBack } from "../../features/layout/workspace/useAndroidWorkspaceNavigation";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
@@ -47,7 +43,9 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { asForkError, forkRequest, subscribeToForkEvents } from "../forkApi";
 import { useForkResource } from "../useForkResource";
+import { BotComposer } from "./BotComposer";
 import { botFileLink } from "./botFileLink";
+import { BotMessageAttachments } from "./BotMessageAttachments";
 import { botStepLabel } from "./botStep";
 
 export type BotParams = {
@@ -88,6 +86,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const [dockHeight, setDockHeight] = useState(0);
   const [pending, setPending] = useState<ReadonlyArray<PendingBotMessage>>([]);
   const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<FilePreviewSource | null>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const nearEnd = useRef(true);
 
@@ -128,29 +127,24 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
 
   const chat = withPendingMessages(data?.chat ?? [], pending);
   // The server starts the bot's turn before it answers, so the message shows before that.
-  const send = (text: string) => {
-    const entry = pendingBotMessage(text, data?.chat ?? []);
-    const shown = new Set(chat.map((line) => line.id));
-    setPending((current) => [...current.filter((other) => shown.has(other.key)), entry]);
-    setError(null);
+  const showPending = (entry: PendingBotMessage) => {
+    const confirmedIds = new Set(data?.chat.map((message) => message.id));
+    setPending((current) => [
+      ...current.filter((other) => !other.messageId || !confirmedIds.has(other.messageId)),
+      entry,
+    ]);
     nearEnd.current = true;
-    void forkRequest(environmentId, "/bots/send", {
-      method: "POST",
-      body: { botId, text: entry.text },
-    }).then(
-      () => detail.refresh(),
-      (cause: unknown) => {
-        setError(asForkError(cause).message);
-        setPending((current) =>
-          current.map((other) => (other === entry ? { ...other, failed: true } : other)),
-        );
-      },
-    );
-    return Promise.resolve(true);
   };
-  const retry = (entry: PendingBotMessage) => {
-    setPending((current) => current.filter((other) => other !== entry));
-    void send(entry.text);
+  const confirmSent = (key: string, messageId: string) => {
+    setPending((current) =>
+      current.map((entry) => (entry.key === key ? { ...entry, messageId } : entry)),
+    );
+    detail.refresh();
+  };
+  const reportSendError = (message: string | null, pendingKey?: string) => {
+    if (pendingKey !== undefined)
+      setPending((current) => current.filter((entry) => entry.key !== pendingKey));
+    setError(message);
   };
   const setPaused = (paused: boolean) => {
     setError(null);
@@ -270,9 +264,10 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                   ) : null}
                   <ChatLine
                     message={message}
+                    environmentId={environmentId}
                     textStyle={markdown.nativeTextStyle}
                     onLinkPress={onLinkPress}
-                    onRetry={retry}
+                    onPressPreview={setPreview}
                   />
                 </Fragment>
               ))
@@ -328,26 +323,22 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                 </View>
               ) : null}
             </View>
-            <IssueCommentComposer
-              ownerKey={`bot:${environmentId}:${botId}`}
-              label={data?.bot.name ?? "Bot"}
-              blocked={null}
-              posting={false}
+            <BotComposer
+              environmentId={environmentId}
+              botId={botId}
+              botName={data?.bot.name}
               bottomInset={composerBottomInset}
               contentMaxWidth={contentMaxWidth}
-              copy={{
-                placeholder: data ? `Message ${data.bot.name}` : "Message",
-                send: "Send message",
-                sending: "Sending message",
-                submit: "Send",
-              }}
-              onSubmit={send}
-              onHeightChange={() => undefined}
               onFocusChange={setComposerFocused}
+              onPressPreview={setPreview}
+              onPending={showPending}
+              onSent={confirmSent}
+              onError={reportSendError}
             />
           </View>
         </KeyboardStickyView>
       </ScreenContent>
+      <FilePreviewModal source={preview} onRequestClose={() => setPreview(null)} />
     </View>
   );
 }
@@ -408,9 +399,10 @@ function useMarkSeen(environmentId: EnvironmentId, botId: string, data: BotDetai
 
 function ChatLine(props: {
   readonly message: ShownBotMessage;
+  readonly environmentId: EnvironmentId;
   readonly textStyle: ReturnType<typeof useMarkdownPreviewStyles>["nativeTextStyle"];
   readonly onLinkPress: (href: string) => void;
-  readonly onRetry: (entry: PendingBotMessage) => void;
+  readonly onPressPreview: (source: FilePreviewSource) => void;
 }) {
   const { message } = props;
   const userStyle = useResolveClassNames("text-sm text-user-bubble-foreground bg-user-bubble");
@@ -422,40 +414,43 @@ function ChatLine(props: {
   if (message.role === "user") {
     return (
       <View className="max-w-[88%] gap-1 self-end">
-        <View className="rounded-2xl bg-user-bubble px-3.5 py-2.5">
-          <SelectableMarkdownText
-            markdown={message.text}
-            textStyle={{
-              ...props.textStyle,
-              color: userColor,
-              strongColor: userColor,
-              mutedColor: userColor,
-              fileTextColor: userColor,
-              quoteMarkerColor: userColor,
-              dividerColor: userColor,
-              linkColor: themeColorWithContrast(
-                String(userLinkStyle.color),
-                String(userStyle.backgroundColor),
-              ),
-              inlineCodeColor: String(userInlineCodeStyle.color),
-              codeColor: String(userCodeStyle.color),
-              codeBackgroundColor: String(userCodeStyle.backgroundColor),
-              codeBlockBackgroundColor: String(userFenceStyle.backgroundColor),
-              fontSize: Number(userStyle.fontSize),
-              lineHeight: Number(userStyle.lineHeight),
-            }}
-            onLinkPress={props.onLinkPress}
+        {message.attachments?.length ? (
+          <BotMessageAttachments
+            messageId={message.id}
+            environmentId={props.environmentId}
+            attachments={message.attachments}
+            pending={message.pending !== undefined}
+            onPressPreview={props.onPressPreview}
           />
-        </View>
-        {message.pending?.failed ? (
-          <Pressable
-            accessibilityRole="button"
-            className="self-end pe-1"
-            onPress={() => message.pending && props.onRetry(message.pending)}
-          >
-            <Text className="text-xs text-danger-foreground">Not sent · Tap to retry</Text>
-          </Pressable>
-        ) : message.turnRunId === null ? (
+        ) : null}
+        {message.text !== "" ? (
+          <View className="self-end rounded-2xl bg-user-bubble px-3.5 py-2.5">
+            <SelectableMarkdownText
+              markdown={message.text}
+              textStyle={{
+                ...props.textStyle,
+                color: userColor,
+                strongColor: userColor,
+                mutedColor: userColor,
+                fileTextColor: userColor,
+                quoteMarkerColor: userColor,
+                dividerColor: userColor,
+                linkColor: themeColorWithContrast(
+                  String(userLinkStyle.color),
+                  String(userStyle.backgroundColor),
+                ),
+                inlineCodeColor: String(userInlineCodeStyle.color),
+                codeColor: String(userCodeStyle.color),
+                codeBackgroundColor: String(userCodeStyle.backgroundColor),
+                codeBlockBackgroundColor: String(userFenceStyle.backgroundColor),
+                fontSize: Number(userStyle.fontSize),
+                lineHeight: Number(userStyle.lineHeight),
+              }}
+              onLinkPress={props.onLinkPress}
+            />
+          </View>
+        ) : null}
+        {message.turnRunId === null ? (
           <Text className="self-end pe-1 text-xs text-foreground-muted">Waiting for the bot</Text>
         ) : null}
       </View>
