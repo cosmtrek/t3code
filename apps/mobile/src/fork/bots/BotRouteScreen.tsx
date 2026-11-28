@@ -275,7 +275,15 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
               />
             ) : (
               groupBotChat(chat).map((row) =>
-                row.kind === "failure" ? (
+                row.kind === "event" ? (
+                  <ChatDivider key={row.id}>
+                    <Text className="min-w-0 shrink text-center font-t3-medium text-xs text-foreground-muted tabular-nums">
+                      {row.text}
+                      {" · "}
+                      {chatTime(row.createdAt)}
+                    </Text>
+                  </ChatDivider>
+                ) : row.kind === "failure" ? (
                   <ChatDivider key={row.id}>
                     <Text className="min-w-0 shrink text-center font-t3-medium text-xs text-foreground-muted tabular-nums">
                       {row.count === 1 ? "Failed" : `Failed ${row.count}×`}

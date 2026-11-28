@@ -111,7 +111,8 @@ const toSettings = (value: string): BotSettings => {
 export const connectorSettings = (settings: BotSettings, instanceId: string): ConnectorSettings =>
   settings.connectors[instanceId] ?? CONNECTOR_OFF;
 
-export type ChatRole = "user" | "bot" | "error";
+/** `event`: a line the service writes about the bot, such as a routine it ran; never unread. */
+export type ChatRole = "user" | "bot" | "error" | "event";
 
 export interface ChatMessage {
   readonly id: string;
@@ -336,6 +337,22 @@ const MIGRATIONS: ReadonlyArray<string> = [
   `ALTER TABLE bots ADD COLUMN working_since TEXT;
    UPDATE bots SET working_since = (SELECT started_at FROM turns WHERE turns.bot_id = bots.id);`,
   `ALTER TABLE chat ADD COLUMN attachments TEXT;`,
+  `CREATE TABLE chat_next (
+     id TEXT PRIMARY KEY,
+     bot_id TEXT NOT NULL,
+     seq INTEGER NOT NULL,
+     role TEXT NOT NULL CHECK (role IN ('user', 'bot', 'error', 'event')),
+     text TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     turn_run_id TEXT,
+     renders TEXT,
+     attachments TEXT
+   );
+   INSERT INTO chat_next (id, bot_id, seq, role, text, created_at, turn_run_id, renders, attachments)
+     SELECT id, bot_id, seq, role, text, created_at, turn_run_id, renders, attachments FROM chat;
+   DROP TABLE chat;
+   ALTER TABLE chat_next RENAME TO chat;
+   CREATE UNIQUE INDEX chat_by_bot ON chat (bot_id, seq);`,
 ];
 
 type Row = Record<string, NodeSqlite.SQLOutputValue>;
@@ -524,6 +541,9 @@ export class BotStore extends Context.Service<
     readonly recentChat: (
       ...args: Parameters<BotDatabase["recentChat"]>
     ) => Effect.Effect<ReturnType<BotDatabase["recentChat"]>, BotStoreError>;
+    readonly recentConversation: (
+      ...args: Parameters<BotDatabase["recentConversation"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["recentConversation"]>, BotStoreError>;
     readonly unseenCount: (
       ...args: Parameters<BotDatabase["unseenCount"]>
     ) => Effect.Effect<ReturnType<BotDatabase["unseenCount"]>, BotStoreError>;
@@ -867,13 +887,26 @@ class BotDatabase {
       .toReversed();
   }
 
+  /** The latest `limit` messages without the service's event lines, oldest first. */
+  recentConversation(botId: string, limit: number): ReadonlyArray<ChatMessage> {
+    return (
+      this.db
+        .prepare(
+          "SELECT * FROM chat WHERE bot_id = ? AND role != 'event' ORDER BY seq DESC LIMIT ?",
+        )
+        .all(botId, limit) as Row[]
+    )
+      .map(toChat)
+      .toReversed();
+  }
+
   /** What the bot posted since the user last looked at its chat. */
   unseenCount(botId: string): number {
     return Number(
       (
         this.db
           .prepare(
-            "SELECT COUNT(*) AS n FROM chat WHERE bot_id = ? AND role != 'user' AND seq > (SELECT seen_seq FROM bots WHERE id = ?)",
+            "SELECT COUNT(*) AS n FROM chat WHERE bot_id = ? AND role IN ('bot', 'error') AND seq > (SELECT seen_seq FROM bots WHERE id = ?)",
           )
           .get(botId, botId) as Row
       ).n,
@@ -1495,6 +1528,14 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
         try: () => database.recentChat(...args),
         catch: (cause) => new BotStoreError({ operation: "recentChat", path: filePath, cause }),
       }),
+    ),
+    recentConversation: Effect.fn("BotStore.recentConversation")(
+      (...args: Parameters<BotDatabase["recentConversation"]>) =>
+        Effect.try({
+          try: () => database.recentConversation(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "recentConversation", path: filePath, cause }),
+        }),
     ),
     unseenCount: Effect.fn("BotStore.unseenCount")(
       (...args: Parameters<BotDatabase["unseenCount"]>) =>

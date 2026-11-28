@@ -172,9 +172,19 @@ describe("BotStore", () => {
         ]);
         yield* reopened.markMentionHandled("chat", "conversation", "2026-11-03");
         expect(yield* reopened.dueMentions("2026-12-01")).toEqual([]);
+        // The rebuilt chat table takes the service's event lines and keeps the old rows.
+        yield* reopened.addChat({
+          id: "routine",
+          botId: "old",
+          role: "event",
+          text: "Routine ran",
+          createdAt: "2026-11-02",
+        });
+        expect((yield* reopened.recentChat("old", 10)).at(-1)?.role).toBe("event");
+        expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(11);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(12);
           expect(
             raw.prepare("SELECT attachments FROM chat WHERE id = 'reply'").get()?.attachments,
           ).toBeNull();

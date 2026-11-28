@@ -164,7 +164,7 @@ const listBots = Effect.fn("ForkBot.listBots")(function* () {
   const bots: ReadonlyArray<BotSummary> = yield* Effect.forEach(
     yield* store?.listBots() ?? Effect.succeed([]),
     Effect.fnUntraced(function* (bot) {
-      const last = (yield* store!.recentChat(bot.id, 1))[0];
+      const last = (yield* store!.recentConversation(bot.id, 1))[0];
       return {
         id: bot.id,
         name: bot.name,
@@ -737,7 +737,9 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
       yield* runtime.ensureCli;
       yield* runtime.files.writeToken(runtime.botsDir, botId);
       yield* runtime.files.ensureWorkspace(runtime.botsDir, botId);
-      const answered = (yield* store.recentChat(botId, RECENT_CHAT_LIMIT + waiting.length)).filter(
+      const answered = (
+        yield* store.recentConversation(botId, RECENT_CHAT_LIMIT + waiting.length)
+      ).filter(
         (message) => !waiting.some((candidate) => candidate.id === message.id),
       );
       // A new day starts a fresh provider session; the full packet carries all a turn needs. So
@@ -937,20 +939,24 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
         post === null ? null : { id: newId("msg"), botId, createdAt: yield* nowIso, ...post },
       );
       const owed = turn.answersUser && !turn.said && !silent && status === "completed";
+      const [latest] = yield* store.recentChat(botId, 1);
+      // A routine the turn ran ends its line in the chat, even when the bot had nothing to say.
+      const ranRoutine =
+        latest !== undefined &&
+        latest.id.startsWith(ROUTINE_EVENT_ID) &&
+        Date.parse(latest.createdAt) <= Date.parse(turn.startedAt);
+      const closing = (role: "error" | "event", text: string) =>
+        Effect.map(nowIso, (createdAt) => [{ id: newId("msg"), botId, role, text, createdAt }]);
       yield* store.endTurn(
         botId,
         runId,
-        owed && posts.length === 0
-          ? [
-              {
-                id: newId("msg"),
-                botId,
-                role: "error",
-                text: "The turn ended without a reply.",
-                createdAt: yield* nowIso,
-              },
-            ]
-          : posts,
+        posts.length > 0
+          ? posts
+          : owed
+            ? yield* closing("error", "The turn ended without a reply.")
+            : status === "completed" && ranRoutine
+              ? yield* closing("event", "Nothing new to report")
+              : [],
         yield* nowIso,
       );
       return true;
@@ -1002,11 +1008,15 @@ const fireDueRoutines = Effect.fn("ForkBot.fireDueRoutines")(function* (at?: Dat
   }
 });
 
+/** The id prefix of the chat line a routine firing writes; the turn that runs it closes it. */
+const ROUTINE_EVENT_ID = "msg_routine";
+
 const fireRoutine = Effect.fn("ForkBot.fireRoutine")(function* (
   botId: string,
   routineId: number,
   dueAt: DateTime.Zoned,
   now: DateTime.Zoned,
+  manual = false,
 ) {
   const routine = (yield* (yield* (yield* BotRuntime).store).listRoutines(botId)).find(
     (candidate) => candidate.id === routineId,
@@ -1016,6 +1026,13 @@ const fireRoutine = Effect.fn("ForkBot.fireRoutine")(function* (
     DateTime.toEpochMillis(now) - DateTime.toEpochMillis(dueAt) > LATE_MS
       ? ` It was due at ${localTime(dueAt)} and starts late, at ${localTime(now)}.`
       : "";
+  yield* (yield* (yield* BotRuntime).store).addChat({
+    id: newId(ROUTINE_EVENT_ID),
+    botId,
+    role: "event",
+    text: `Routine "${routine.title}" ${manual ? "run by hand" : "triggered"}`,
+    createdAt: yield* nowIso,
+  });
   yield* notify(
     botId,
     `Routine ${routine.id} "${routine.title}" is due.${late} ${routine.prompt}`,
@@ -1030,7 +1047,7 @@ const runRoutineNow = Effect.fn("ForkBot.runRoutineNow")(function* (input: unkno
   const decoded = yield* decode(RunRoutineInput, input);
   yield* requireBot(decoded.botId);
   const now = yield* DateTime.nowInCurrentZone.pipe(DateTime.withCurrentZoneLocal);
-  if (!(yield* fireRoutine(decoded.botId, decoded.routineId, now, now))) {
+  if (!(yield* fireRoutine(decoded.botId, decoded.routineId, now, now, true))) {
     return yield* new BotRejection({
       code: "not_found",
       message: "That routine does not exist.",

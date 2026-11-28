@@ -181,6 +181,21 @@ it("groups only consecutive turn failures and keeps other errors in order", () =
   ]);
 });
 
+it("shows the service's event lines as their own rows", () => {
+  const event: BotChatMessage = {
+    id: "e1",
+    role: "event",
+    text: 'Routine "PR check" triggered',
+    createdAt: "2026-11-29T20:00:00Z",
+    turnRunId: null,
+  };
+  const reply: BotChatMessage = { ...event, id: "b1", role: "bot", text: "Two PRs wait." };
+  expect(groupBotChat([event, reply])).toEqual([
+    { kind: "event", id: "e1", text: event.text, createdAt: event.createdAt },
+    { kind: "message", message: reply, timeBreak: false },
+  ]);
+});
+
 it("includes a second date only when failures cross local midnight", () => {
   const first = "2026-11-29T20:21:00Z";
   const second = "2026-11-29T20:31:00Z";

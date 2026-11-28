@@ -69,7 +69,8 @@ export interface BotQuestion {
 
 export interface BotChatMessage {
   readonly id: string;
-  readonly role: "user" | "bot" | "error";
+  /** `event`: a line the service wrote, such as a routine the bot ran. */
+  readonly role: "user" | "bot" | "error" | "event";
   readonly text: string;
   readonly createdAt: string;
   /** For a user message: the turn that took it; null while it waits for one. */
@@ -261,6 +262,12 @@ export type ShownBotMessage = BotChatMessage & { readonly pending?: PendingBotMe
 type BotChatRow =
   | { readonly kind: "message"; readonly message: ShownBotMessage; readonly timeBreak: boolean }
   | {
+      readonly kind: "event";
+      readonly id: string;
+      readonly text: string;
+      readonly createdAt: string;
+    }
+  | {
       readonly kind: "failure";
       readonly id: string;
       readonly start: string;
@@ -275,6 +282,10 @@ function isTurnFailure(message: BotChatMessage): boolean {
 export function groupBotChat(messages: ReadonlyArray<ShownBotMessage>): ReadonlyArray<BotChatRow> {
   const rows: BotChatRow[] = [];
   for (const [index, message] of messages.entries()) {
+    if (message.role === "event") {
+      rows.push({ kind: "event", id: message.id, text: message.text, createdAt: message.createdAt });
+      continue;
+    }
     if (!isTurnFailure(message)) {
       rows.push({
         kind: "message",

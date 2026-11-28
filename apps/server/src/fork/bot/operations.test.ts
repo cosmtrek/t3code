@@ -949,11 +949,39 @@ describe("bot turns", () => {
           expect(
             (yield* store.listRoutines(botId)).find((routine) => routine.id === id)?.nextDueAt,
           ).toBe(new Date(2026, 10, 24, 9, 0).toISOString());
-          // A turn with nothing worth telling ends with NO_REPLY and posts nothing.
+          // A turn with nothing worth telling ends with NO_REPLY; the chat still shows it ran.
           yield* endRun(h, botId, 0, Bots.NO_REPLY);
-          expect(yield* chatOf(h, botId)).toEqual([]);
+          expect(yield* chatOf(h, botId)).toEqual([
+            ["event", 'Routine "PR check" triggered'],
+            ["event", "Nothing new to report"],
+          ]);
+          // Neither line is unread or the chat preview.
+          expect(yield* store.unseenCount(botId)).toBe(0);
+          expect((yield* h.bot.listBots()).bots[0]?.lastMessage).toBeNull();
         }),
       ),
+  );
+
+  it.effect("shows a routine run by hand in the chat above the bot's reply", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const routineId = yield* store.addRoutine(botId, {
+          title: "PR check",
+          prompt: "Check open PRs.",
+          schedule: { type: "daily", time: "09:00" },
+          nextDueAt: null,
+        });
+        yield* h.bot.runRoutineNow({ botId, routineId });
+        expect(yield* chatOf(h, botId)).toEqual([["event", 'Routine "PR check" run by hand']]);
+        yield* endRun(h, botId, 0, "Two PRs wait for review.");
+        expect(yield* chatOf(h, botId)).toEqual([
+          ["event", 'Routine "PR check" run by hand'],
+          ["bot", "Two PRs wait for review."],
+        ]);
+      }),
+    ),
   );
 
   it.effect("queues a thread's end for the bot and wakes it only as its follow-up says", () =>

@@ -670,7 +670,13 @@ export function BotChat({
             ) : null}
             <MarkdownThreadChipContext value={{ Chip: BotThreadLink, onOpen: openThread }}>
               {groupBotChat(chat).map((row) =>
-                row.kind === "failure" ? (
+                row.kind === "event" ? (
+                  <TimelineSystemDivider
+                    key={row.id}
+                    label={row.text}
+                    detail={formatTimestamp(row.createdAt)}
+                  />
+                ) : row.kind === "failure" ? (
                   <TimelineSystemDivider
                     key={row.id}
                     label={row.count === 1 ? "Failed" : `Failed ${row.count}×`}
