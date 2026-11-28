@@ -1,5 +1,7 @@
+import { useAtomValue } from "@effect/atom-react";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   botAttention,
   botRowStatus,
@@ -7,8 +9,10 @@ import {
   type BotRowStatus,
   type BotSummary,
 } from "@t3tools/fork-client/bots";
-import { plainPreview } from "@t3tools/fork-client/text";
+import { botMessagePreview } from "@t3tools/fork-client/text";
+import { replaceThreadLinks, threadLinkCandidates } from "@t3tools/shared/threadLinks";
 import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
+import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import {
   ArrowUpRightIcon,
@@ -21,10 +25,15 @@ import {
 import { useState, type ReactNode } from "react";
 
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
-import { ThreadHoverCard, ThreadHoverCardPopup } from "../../components/ThreadHoverCard";
+import { ThreadContextChip } from "../../components/ThreadContextChip";
+import { ThreadHoverCard } from "../../components/ThreadHoverCard";
 import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
 import { getTriggerDisplayModelName } from "../../components/chat/providerIconUtils";
-import { Tooltip, TooltipTrigger } from "../../components/ui/tooltip";
+import {
+  PreviewCard,
+  PreviewCardPopup,
+  PreviewCardTrigger,
+} from "../../components/ui/preview-card";
 import { deriveProviderInstanceEntries, shouldShowInstanceBadge } from "../../providerInstances";
 import { useEnvironmentMachines, useEnvironmentProviders } from "../../state/environments";
 import { Button } from "../../components/ui/button";
@@ -35,6 +44,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { resolveSidebarRowStatus, type SidebarThreadStatus } from "../../components/Sidebar.logic";
 import { cn } from "../../lib/utils";
 import { useQuietThreadShells } from "../../state/entities";
+import { environmentThreadShells } from "../../state/threads";
 import { CreateBotDialog, rememberBot } from "../bot/BotsPage";
 import { FollowUpStatus } from "../inbox/InboxList";
 import { NEEDS_YOU_STATUSES, SIDEBAR_STATUS, StatusLabel } from "../inbox/DelegationPane";
@@ -226,13 +236,13 @@ function GroupRow({
   empty = false,
   error = false,
   provider,
-  tooltip,
+  hoverCard,
 }: {
   readonly botStatus?: BotRowStatus<string>;
   readonly empty?: boolean;
   readonly error?: boolean;
   readonly provider?: ReactNode;
-  readonly tooltip?: ReactNode;
+  readonly hoverCard?: ReactNode;
   readonly title: string;
   readonly status: ReactNode;
   readonly preview: ReactNode;
@@ -288,15 +298,101 @@ function GroupRow({
   );
   return (
     <li className="list-none">
-      {tooltip ? (
-        <Tooltip>
-          <TooltipTrigger render={row} />
-          {tooltip}
-        </Tooltip>
+      {hoverCard ? (
+        <PreviewCard>
+          <PreviewCardTrigger render={row} />
+          <PreviewCardPopup side="right" align="start" sideOffset={4}>
+            <div className="px-2 py-1">{hoverCard}</div>
+          </PreviewCardPopup>
+        </PreviewCard>
       ) : (
         row
       )}
     </li>
+  );
+}
+
+const BOT_PREVIEW_THREAD_LIMIT = 5;
+
+function botPreviewThreadPriority(status: SidebarThreadStatus | null) {
+  if (status !== null && NEEDS_YOU_STATUSES.has(status)) return 0;
+  return status === "working" || status === "preparing" ? 1 : 2;
+}
+
+const botPreviewThreadsAtom = Atom.family((key: string) => {
+  const split = key.indexOf("\n");
+  const environmentId = key.slice(0, split) as EnvironmentId;
+  const text = key.slice(split + 1);
+  const links: Array<{ candidates: ReadonlyArray<ScopedThreadRef>; label: string | undefined }> =
+    [];
+  replaceThreadLinks(text, (link, label) => {
+    links.push({ candidates: threadLinkCandidates(link, environmentId), label: label?.trim() });
+    return undefined;
+  });
+
+  return Atom.make((get) => {
+    const rows = new Map<
+      string,
+      {
+        ref: ScopedThreadRef;
+        title: string | undefined;
+        projectId: EnvironmentThreadShell["projectId"] | null;
+        status: SidebarThreadStatus | null;
+      }
+    >();
+    for (const { candidates, label } of links) {
+      let ref = candidates[0]!;
+      let shell: EnvironmentThreadShell | null = null;
+      for (const candidate of candidates) {
+        shell = get(environmentThreadShells.quietThreadShellAtom(candidate));
+        if (shell === null) continue;
+        ref = candidate;
+        break;
+      }
+      const key = threadKey(ref);
+      const previous = rows.get(key);
+      if (!previous?.title) {
+        rows.set(key, {
+          ref,
+          title: shell?.title.trim() || label,
+          projectId: shell?.projectId ?? null,
+          status: shell === null ? null : resolveSidebarRowStatus(shell),
+        });
+      }
+    }
+    return [...rows.values()].sort(
+      (a, b) => botPreviewThreadPriority(a.status) - botPreviewThreadPriority(b.status),
+    );
+  });
+});
+
+function BotPreviewThreads({
+  text,
+  environmentId,
+}: {
+  text: string;
+  environmentId: EnvironmentId;
+}) {
+  const rows = useAtomValue(botPreviewThreadsAtom(`${environmentId}\n${text}`));
+  if (rows.length === 0) return null;
+
+  return (
+    <ul className="mb-2 grid gap-1">
+      {rows.slice(0, BOT_PREVIEW_THREAD_LIMIT).map(({ ref, title, projectId, status }) => (
+        <li key={threadKey(ref)} className="flex min-w-0 items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <ThreadContextChip
+              record={{ ...ref, title: title || "Thread" }}
+              projectId={projectId}
+            />
+          </div>
+          {status !== null && status !== "ready" ? <StatusLabel {...SIDEBAR_STATUS[status]} /> : null}
+        </li>
+      ))}
+      {rows.length > BOT_PREVIEW_THREAD_LIMIT ? (
+        <li>+{rows.length - BOT_PREVIEW_THREAD_LIMIT}</li>
+      ) : null}
+    </ul>
   );
 }
 
@@ -325,9 +421,7 @@ function BotRow({
     ? getTriggerDisplayModelName(model, entry?.driverKind)
     : bot.modelSelection.model;
   const message = bot.lastMessage;
-  const preview = message
-    ? `${message.role === "user" ? "You: " : ""}${plainPreview(message.text)}`
-    : "No messages yet";
+  const preview = botMessagePreview(message);
   return (
     <GroupRow
       title={bot.name}
@@ -348,50 +442,50 @@ function BotRow({
           />
         ) : null
       }
-      tooltip={
-        <ThreadHoverCardPopup side="right" align="start" sideOffset={4}>
-          <ThreadHoverCard
-            title={bot.name}
-            footer={
-              message ? (
-                <div className="border-t border-border/60 pt-2 text-xs text-muted-foreground">
-                  <p className="line-clamp-3 whitespace-pre-wrap wrap-break-word">
-                    {message.role === "user" ? "You: " : ""}
-                    {message.text}
-                  </p>
-                  <div className="mt-1">{agoLabel(message.createdAt, now)}</div>
-                </div>
-              ) : null
-            }
-          >
-            <div className="flex min-w-0 items-start gap-2">
-              <EnvironmentMachineIcon
-                kind={machines.get(listing.environmentId) ?? "server"}
-                className="size-3 shrink-0 stroke-muted-foreground"
-              />
-              <span className="min-w-0 wrap-break-word">{listing.label}</span>
-            </div>
-            <div className="flex min-w-0 items-center gap-2">
-              {entry ? (
-                <ProviderInstanceIcon
-                  {...entry}
-                  showBadge={badge && entry.accentColor !== undefined}
-                  badgeContent="none"
-                  badgeClassName="h-2 min-w-2 px-0"
-                  iconClassName="size-3 shrink-0 opacity-60"
-                />
-              ) : null}
-              <span className="min-w-0 wrap-break-word">
-                {badge && entry ? `${modelLabel} · ${entry.displayName}` : modelLabel}
-              </span>
-            </div>
-            {status.kind !== "none" && status.kind !== "age" ? (
-              <div className="flex items-center">
-                <BotStatus status={status} now={now} />
+      hoverCard={
+        <ThreadHoverCard
+          title={bot.name}
+          footer={
+            message ? (
+              <div className="border-t border-border/60 pt-2 text-xs text-muted-foreground">
+                <BotPreviewThreads text={message.text} environmentId={listing.environmentId} />
+                <p className="line-clamp-3 whitespace-pre-wrap wrap-break-word">{preview}</p>
+                <div className="mt-1">{agoLabel(message.createdAt, now)}</div>
               </div>
+            ) : null
+          }
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <EnvironmentMachineIcon
+              kind={machines.get(listing.environmentId) ?? "server"}
+              className="size-3 shrink-0 stroke-muted-foreground"
+            />
+            <span className="min-w-0 wrap-break-word">{listing.label}</span>
+          </div>
+          <div className="flex min-w-0 items-center gap-2">
+            {entry ? (
+              <ProviderInstanceIcon
+                {...entry}
+                showBadge={badge && entry.accentColor !== undefined}
+                badgeContent="none"
+                badgeClassName="h-2 min-w-2 px-0"
+                iconClassName="size-3 shrink-0 opacity-60"
+              />
             ) : null}
-          </ThreadHoverCard>
-        </ThreadHoverCardPopup>
+            <span className="min-w-0 wrap-break-word">
+              {badge && entry ? `${modelLabel} · ${entry.displayName}` : modelLabel}
+            </span>
+          </div>
+          {status.kind !== "none" && status.kind !== "age" ? (
+            <div className="flex items-center">
+              {status.kind === "unread" ? (
+                <UnreadCount count={status.count} showLabel />
+              ) : (
+                <BotStatus status={status} now={now} />
+              )}
+            </div>
+          ) : null}
+        </ThreadHoverCard>
       }
     />
   );

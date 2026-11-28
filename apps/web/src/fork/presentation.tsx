@@ -73,9 +73,14 @@ export function useFormatTimestamp(): (iso: string) => string {
 export function UnreadCount({
   count,
   muted = false,
+  showLabel = false,
   className,
   ...props
-}: ComponentProps<"span"> & { readonly count: number; readonly muted?: boolean }) {
+}: ComponentProps<"span"> & {
+  readonly count: number;
+  readonly muted?: boolean;
+  readonly showLabel?: boolean;
+}) {
   return (
     <span
       aria-label={`${count} unread`}
@@ -89,6 +94,7 @@ export function UnreadCount({
       )}
     >
       {count > 99 ? "99+" : count}
+      {showLabel ? " unread" : null}
     </span>
   );
 }

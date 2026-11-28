@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/provider-instance-display";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { botRowStatus, type BotRowStatus, type BotSummary } from "@t3tools/fork-client/bots";
-import { plainPreview } from "@t3tools/fork-client/text";
+import { botMessagePreview } from "@t3tools/fork-client/text";
 import { useNavigationState } from "@react-navigation/native";
 import { useMessages } from "gt-react-native";
 import { useSyncExternalStore } from "react";
@@ -208,9 +208,7 @@ function BotRow(props: {
   const surfaceColor = selected ? theme["--color-thread-selected"] : theme["--color-grouped-card"];
   const rowStyle: ViewStyle = { backgroundColor: surfaceColor, borderRadius: ROW_RADIUS };
   const recede = !selected && status.kind === "working";
-  const preview = bot.lastMessage
-    ? `${bot.lastMessage.role === "user" ? "You: " : ""}${plainPreview(bot.lastMessage.text)}`
-    : "No messages yet";
+  const preview = botMessagePreview(bot.lastMessage);
   const foreground = selected
     ? selectedThreadRowColors.foregroundClassName
     : appearance.foregroundClassName;
