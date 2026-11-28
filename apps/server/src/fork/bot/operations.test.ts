@@ -546,6 +546,7 @@ describe("bot chat attachments", () => {
           const file = pendingAttachment("notes.txt");
           yield* stageAttachments(h, [image, file]);
           const first = yield* h.bot.sendMessage({ botId, text: " ", attachments: [image] });
+          expect((yield* h.bot.listBots()).bots[0]?.lastMessage?.text).toBe("[Image]");
           const second = yield* h.bot.sendMessage({
             botId,
             text: "  See notes.  ",

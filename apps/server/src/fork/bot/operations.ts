@@ -144,6 +144,12 @@ export interface BotSummary {
   readonly workThreadId: string | null;
 }
 
+/** What a message with no text shows in a preview, as the chat apps do: `[Image]`, `[File] name`. */
+const attachmentPreview = (attachments: ReadonlyArray<ChatAttachment> | undefined) =>
+  attachments
+    ?.map((attachment) => (attachment.type === "image" ? "[Image]" : `[File] ${attachment.name}`))
+    .join(" ") ?? "";
+
 const listBots = Effect.fn("ForkBot.listBots")(function* () {
   const store = (yield* BotRuntime).existingStore();
   const bots: ReadonlyArray<BotSummary> = yield* Effect.forEach(
@@ -159,7 +165,10 @@ const listBots = Effect.fn("ForkBot.listBots")(function* () {
         lastMessage: last
           ? {
               role: last.role,
-              text: chatPreview(last.text) || (last.renders?.[0]?.title ?? ""),
+              text:
+                chatPreview(last.text) ||
+                attachmentPreview(last.attachments) ||
+                (last.renders?.[0]?.title ?? ""),
               createdAt: last.createdAt,
             }
           : null,
