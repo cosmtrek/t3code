@@ -1,4 +1,4 @@
-import type { ModelSelection, RuntimeMode } from "@t3tools/contracts";
+import type { ChatAttachment, ModelSelection, RuntimeMode } from "@t3tools/contracts";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 
 /** Responses of `/api/fork/bots/*`, mirrored from apps/server/src/fork/bot. */
@@ -70,6 +70,7 @@ export interface BotChatMessage {
   readonly turnRunId: string | null;
   /** Pages its work thread showed with `html_render`, drawn above the text. */
   readonly renders?: ReadonlyArray<HtmlRenderReference>;
+  readonly attachments?: ReadonlyArray<ChatAttachment>;
 }
 
 export interface BotActivity {
@@ -244,8 +245,8 @@ export interface PendingBotMessage {
   readonly key: string;
   readonly text: string;
   readonly createdAt: string;
-  /** The chat's newest message when it was sent: the server's copy lands after it. */
-  readonly after: string | null;
+  readonly messageId?: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly failed: boolean;
 }
 
@@ -255,14 +256,14 @@ let pendingCount = 0;
 
 export function pendingBotMessage(
   text: string,
-  chat: ReadonlyArray<BotChatMessage>,
+  attachments?: ReadonlyArray<ChatAttachment>,
 ): PendingBotMessage {
   pendingCount += 1;
   return {
     key: `pending:${pendingCount}`,
     text: text.trim(),
     createdAt: new Date().toISOString(),
-    after: chat.at(-1)?.id ?? null,
+    ...(attachments?.length ? { attachments } : {}),
     failed: false,
   };
 }
@@ -273,17 +274,10 @@ export function withPendingMessages(
   pending: ReadonlyArray<PendingBotMessage>,
 ): ReadonlyArray<ShownBotMessage> {
   if (pending.length === 0) return chat;
-  const carried = new Set<string>();
-  const waiting = pending.filter((entry) => {
-    if (entry.failed) return true;
-    const start = entry.after === null ? 0 : chat.findIndex((m) => m.id === entry.after) + 1;
-    const copy = chat
-      .slice(start)
-      .find((m) => m.role === "user" && m.text === entry.text && !carried.has(m.id));
-    if (copy === undefined) return true;
-    carried.add(copy.id);
-    return false;
-  });
+  const carried = new Set(chat.map((message) => message.id));
+  const waiting = pending.filter(
+    (entry) => entry.failed || entry.messageId === undefined || !carried.has(entry.messageId),
+  );
   if (waiting.length === 0) return chat;
   return [
     ...chat,
@@ -291,6 +285,7 @@ export function withPendingMessages(
       id: entry.key,
       role: "user" as const,
       text: entry.text,
+      ...(entry.attachments ? { attachments: entry.attachments } : {}),
       createdAt: entry.createdAt,
       turnRunId: null,
       pending: entry,

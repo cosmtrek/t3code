@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   ThreadId,
+  type ChatAttachment,
   type EnvironmentId,
   type ModelSelection,
   type RuntimeMode,
@@ -119,16 +120,13 @@ import type {
   PendingBotMessage,
   ShownBotMessage,
 } from "@t3tools/fork-client/bots";
-import {
-  pendingBotMessage,
-  startsChatBreak,
-  withPendingMessages,
-} from "@t3tools/fork-client/bots";
+import { pendingBotMessage, startsChatBreak, withPendingMessages } from "@t3tools/fork-client/bots";
 import { TimelineSystemDivider } from "../../components/chat/TimelineSystemDivider";
 import { useProject, useQuietThreadShell } from "../../state/entities";
 import { botStep } from "./botStep";
 import { subscribeToForkEvents, useForkResource, type ForkEvent } from "../useForkResource";
 import { BotComposer, type BotComposerHandle } from "./BotComposer";
+import { BotMessageAttachments } from "./BotMessageAttachments";
 import { revealCitedText } from "./revealCitedText";
 
 const ENVIRONMENT_STORAGE_KEY = "t3code:bots-environment";
@@ -240,7 +238,11 @@ function EnvironmentBots({
   if (bot) {
     return (
       <div className="relative flex min-h-0 flex-1">
-        <BotChat key={bot.id} environmentId={environmentId} botId={bot.id} />
+        <BotChat
+          key={JSON.stringify([environmentId, bot.id])}
+          environmentId={environmentId}
+          botId={bot.id}
+        />
       </div>
     );
   }
@@ -427,7 +429,7 @@ export function CreateBotDialog({
   );
 }
 
-function BotChat({
+export function BotChat({
   environmentId,
   botId,
 }: {
@@ -513,27 +515,44 @@ function BotChat({
 
   const chat = withPendingMessages(data?.chat ?? [], pending);
   // The server starts the bot's turn before it answers, so the message shows before that.
-  const send = (message: string) => {
-    const entry = pendingBotMessage(message, data?.chat ?? []);
-    const shown = new Set(chat.map((line) => line.id));
-    setPending((current) => [...current.filter((other) => shown.has(other.key)), entry]);
+  const send = async (message: string, attachments?: ReadonlyArray<ChatAttachment>) => {
+    const entry = pendingBotMessage(message, attachments);
+    const carried = new Set(data?.chat.map((line) => line.id));
+    setPending((current) => [
+      ...current.filter((other) => other.messageId === undefined || !carried.has(other.messageId)),
+      entry,
+    ]);
     setError(null);
-    forkRequest(environmentId, "/bots/send", {
-      method: "POST",
-      body: { botId, text: entry.text },
-    }).then(
-      () => void detail.refresh(),
-      (cause: unknown) => {
-        setError(errorText(cause));
+    try {
+      const { messageId } = await forkRequest<{ messageId: string }>(environmentId, "/bots/send", {
+        method: "POST",
+        body: {
+          botId,
+          text: entry.text,
+          ...(entry.attachments ? { attachments: entry.attachments } : {}),
+        },
+      });
+      setPending((current) =>
+        current.map((other) => (other.key === entry.key ? { ...other, messageId } : other)),
+      );
+      void detail.refresh();
+      return null;
+    } catch (cause) {
+      const error = errorText(cause);
+      if (entry.attachments) {
+        setPending((current) => current.filter((other) => other.key !== entry.key));
+      } else {
+        setError(error);
         setPending((current) =>
-          current.map((other) => (other === entry ? { ...other, failed: true } : other)),
+          current.map((other) => (other.key === entry.key ? { ...other, failed: true } : other)),
         );
-      },
-    );
+      }
+      return error;
+    }
   };
   const retry = (entry: PendingBotMessage) => {
     setPending((current) => current.filter((other) => other !== entry));
-    send(entry.text);
+    void send(entry.text);
   };
 
   const setPaused = async (paused: boolean) => {
@@ -674,7 +693,8 @@ function BotChat({
           ) : null}
           <BotComposer
             ref={composerRef}
-            draftKey={`${environmentId}:${botId}`}
+            environmentId={environmentId}
+            botId={botId}
             placeholder={data ? `Message ${data.bot.name}` : ""}
             status={error ? <span className="text-destructive-foreground">{error}</span> : null}
             onSend={send}
@@ -812,18 +832,33 @@ function ChatLine({
     const waiting = message.turnRunId === null;
     return (
       <div className="group flex flex-col items-end gap-1">
-        <div className="max-w-[80%] min-w-0 rounded-2xl bg-message p-3 text-message-foreground">
+        <div
+          className={cn(
+            "max-w-[80%] min-w-0",
+            message.text !== "" && "rounded-2xl bg-message p-3 text-message-foreground",
+          )}
+        >
           {/* As a thread draws a user message, so citations show as their cards. */}
-          <ChatMarkdown
-            text={message.text}
-            cwd={cwd}
-            onOpenFileInPanel={onOpenFileInPanel}
-            environmentId={environmentId}
-            className="text-message-foreground user-message-markdown"
-            lineBreaks
-            parseRawHtml={false}
-            extensions={USER_MESSAGE_MARKDOWN}
-          />
+          {message.text !== "" ? (
+            <ChatMarkdown
+              text={message.text}
+              cwd={cwd}
+              onOpenFileInPanel={onOpenFileInPanel}
+              environmentId={environmentId}
+              className="text-message-foreground user-message-markdown"
+              lineBreaks
+              parseRawHtml={false}
+              extensions={USER_MESSAGE_MARKDOWN}
+            />
+          ) : null}
+          {message.attachments?.length ? (
+            <BotMessageAttachments
+              attachments={message.attachments}
+              environmentId={environmentId}
+              hasText={message.text !== ""}
+              pending={pending !== undefined}
+            />
+          ) : null}
         </div>
         {pending?.failed ? (
           <span className="flex items-center gap-1 pe-1 text-xs text-destructive-foreground">

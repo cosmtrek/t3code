@@ -110,26 +110,27 @@ describe("withPendingMessages", () => {
   const before = [line("m1", "hello"), line("m2", "hi", "bot")];
 
   it("shows a sent message until a read carries the server's copy", () => {
-    const sent = pendingBotMessage(" hello ", before);
+    const sent = pendingBotMessage(" hello ");
     expect(withPendingMessages(before, [sent]).map((m) => m.id)).toEqual(["m1", "m2", sent.key]);
     const read = [...before, line("m3", "hello")];
-    expect(withPendingMessages(read, [sent])).toBe(read);
+    expect(withPendingMessages(read, [sent]).at(-1)?.id).toBe(sent.key);
+    expect(withPendingMessages(read, [{ ...sent, messageId: "m3" }])).toBe(read);
   });
 
-  it("matches each copy once, so the same text sent twice shows twice", () => {
-    const first = pendingBotMessage("again", before);
-    const second = pendingBotMessage("again", before);
-    const read = [...before, line("m3", "again")];
+  it("matches identical sends by id even when the second send arrives first", () => {
+    const first = { ...pendingBotMessage(""), messageId: "m4" };
+    const second = { ...pendingBotMessage(""), messageId: "m3" };
+    const read = [...before, line("m3", "")];
     expect(withPendingMessages(read, [first, second]).map((m) => m.id)).toEqual([
       "m1",
       "m2",
       "m3",
-      second.key,
+      first.key,
     ]);
   });
 
   it("keeps a failed send in view", () => {
-    const failed = { ...pendingBotMessage("hello", before), failed: true };
+    const failed = { ...pendingBotMessage("hello"), failed: true };
     const read = [...before, line("m3", "hello")];
     expect(withPendingMessages(read, [failed]).at(-1)?.pending).toBe(failed);
   });

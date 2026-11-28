@@ -68,6 +68,10 @@ import {
  */
 export function useComposerAttachmentIntake(input: {
   readonly activeThreadId: ChatComposerProps["activeThreadId"];
+  readonly standaloneDraft?: {
+    readonly target: DraftId;
+    readonly canAttach: () => boolean;
+  };
   readonly activePendingProgress: PendingUserInputProgress | null;
   readonly activePendingIsResponding: boolean;
   readonly pendingUserInputs: ReadonlyArray<PendingUserInput>;
@@ -96,6 +100,7 @@ export function useComposerAttachmentIntake(input: {
 }) {
   const {
     activeThreadId,
+    standaloneDraft,
     activePendingProgress,
     activePendingIsResponding,
     pendingUserInputs,
@@ -122,6 +127,8 @@ export function useComposerAttachmentIntake(input: {
     targetKey: "",
     names: new Set(),
   });
+  const readStandaloneDraft = () =>
+    standaloneDraft && useComposerDraftStore.getState().getComposerDraft(standaloneDraft.target);
 
   const addComposerAttachments = async (
     files: File[],
@@ -131,7 +138,12 @@ export function useComposerAttachmentIntake(input: {
       readonly skipImageInlineChip?: boolean;
     },
   ): Promise<boolean> => {
-    if (!activeThreadId || files.length === 0 || isRevertingCheckpointRef.current) return false;
+    if (
+      (standaloneDraft ? !standaloneDraft.canAttach() : !activeThreadId) ||
+      files.length === 0 ||
+      isRevertingCheckpointRef.current
+    )
+      return false;
     if (
       pendingUserInputs.length > 0 &&
       (!supportsQuestionAttachments ||
@@ -149,6 +161,7 @@ export function useComposerAttachmentIntake(input: {
     // to the thread the paste happened in.
     const threadId = activeThreadId;
     const imageAttachmentsGetChips =
+      !standaloneDraft &&
       !options?.skipImageInlineChip &&
       (options?.selection !== undefined ||
         pendingUserInputs.length > 0 ||
@@ -162,7 +175,9 @@ export function useComposerAttachmentIntake(input: {
     // A pick that matches a needs-reattach marker replaces it in the draft, so
     // it must not consume a slot; a draft full of markers would otherwise hit
     // the capacity error before the replacement path could run.
-    const reattachMarkers = composerFilesRef.current.filter(composerFileNeedsReattach);
+    const reattachMarkers = (readStandaloneDraft()?.files ?? composerFilesRef.current).filter(
+      composerFileNeedsReattach,
+    );
     const replacedReattachMarkerIds = new Set<string>();
     const acceptedImages: File[] = [];
     const acceptedFiles: ComposerFileAttachment[] = [];
@@ -241,7 +256,7 @@ export function useComposerAttachmentIntake(input: {
     if (acceptedFiles.length > 0) {
       const storedIds = new Set(addComposerFilesToDraft(acceptedFiles));
       const storedFiles = acceptedFiles.filter((file) => storedIds.has(file.id));
-      if (storedFiles.length > 0) {
+      if (!standaloneDraft && storedFiles.length > 0) {
         insertedAny = insertAttachmentReferences(
           storedFiles.map(fileContextReference),
           options?.selection,
@@ -267,9 +282,10 @@ export function useComposerAttachmentIntake(input: {
     // The store drops a repeated image only after compressing it, so a likely repeat prepares
     // without a tile instead of flashing one. Only the store decides it is a duplicate.
     const imageSourceKeys = new Set(
-      [...composerImagesRef.current, ...getPreparingComposerImages(attachmentTargetKey)].map(
-        (image) => composerImageSourceKey(image.file),
-      ),
+      [
+        ...(readStandaloneDraft()?.images ?? composerImagesRef.current),
+        ...getPreparingComposerImages(attachmentTargetKey),
+      ].map((image) => composerImageSourceKey(image.file)),
     );
     // The draft image reuses its placeholder's id and thumbnail so the strip tile stays exactly
     // as it is when the compressed file replaces it.
@@ -416,7 +432,9 @@ export function useComposerAttachmentIntake(input: {
         changeQuestionAttachmentPreparation(questionAttachmentTarget, -1);
       return;
     }
-    const image = composerImagesRef.current.find((candidate) => candidate.id === imageId);
+    const image = (readStandaloneDraft()?.images ?? composerImagesRef.current).find(
+      (candidate) => candidate.id === imageId,
+    );
     const referenced = collectInlineContextIds(promptRef.current).includes(
       image ? imageContextReference(image).contextId : "",
     );

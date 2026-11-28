@@ -83,7 +83,12 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
-import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
+import {
+  TimelineRowCtx,
+  TimelineRowActivityCtx,
+  type TimelineRow,
+  type TimelineRowSharedState,
+} from "./timelineRowContext";
 import {
   MESSAGE_HEADING_LEVEL,
   MessageAuthorHeading,
@@ -97,20 +102,26 @@ import {
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
-const MEDIA_EDGE_CLASS_NAME =
+export const MEDIA_EDGE_CLASS_NAME =
   "relative after:pointer-events-none after:absolute after:inset-0 after:z-10 after:rounded-[inherit] after:ring-1 after:ring-inset after:ring-black/9 dark:after:ring-white/12";
 
 const BUBBLE_CHIP_CLASS_NAME =
   "[&_[data-slot=context-chip]]:[--context-chip-message-ink:var(--context-chip-message)]";
 
-function UserFileCard({
+export function UserFileCard({
   file,
   copyMarkdown,
+  presentation,
 }: {
   readonly file: ChatFileAttachment;
-  readonly copyMarkdown: string | undefined;
+  readonly copyMarkdown?: string | undefined;
+  readonly presentation?: Pick<
+    TimelineRowSharedState,
+    "resolvedTheme" | "onFileOpen" | "onFileDownload"
+  >;
 }) {
-  const ctx = use(TimelineRowCtx);
+  const timeline = use(TimelineRowCtx);
+  const ctx = presentation ?? timeline;
   const gt = useGT();
   const m = useMessages();
   const pastedText = file.source?._tag === "pasted-text";
