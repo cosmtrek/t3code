@@ -224,7 +224,7 @@ const afterSave: NonNullable<Connector["afterSave"]> = Effect.fn("ForkBot.chat.a
           },
         },
       });
-      runtime.publish(other.id);
+      runtime.publish(other.id, "profile");
     }
   },
 );

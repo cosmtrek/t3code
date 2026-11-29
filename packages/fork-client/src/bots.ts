@@ -1,5 +1,6 @@
 import type { ChatAttachment, ModelSelection, RuntimeMode } from "@t3tools/contracts";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import type { ThreadLink } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 
 export function botInitial(name: string): string {
@@ -14,7 +15,11 @@ export interface BotSummary {
   readonly modelSelection: ModelSelection;
   readonly working: boolean;
   readonly paused: boolean;
-  readonly lastMessage: Pick<BotChatMessage, "role" | "text" | "createdAt"> | null;
+  readonly lastMessage:
+    | (Pick<BotChatMessage, "role" | "text" | "createdAt"> & {
+        readonly threadLinks?: ReadonlyArray<ThreadLink & { readonly label?: string }>;
+      })
+    | null;
   /** Its posts the user has not seen. */
   readonly unread: number;
   /** Its questions waiting for the user. */
@@ -97,7 +102,7 @@ export interface BotActivity {
   readonly step?: unknown;
 }
 
-export interface BotDetail extends BotChatTail {
+export interface BotChatView extends BotChatTail {
   readonly workspacePath: string;
   readonly bot: {
     readonly id: string;
@@ -105,17 +110,22 @@ export interface BotDetail extends BotChatTail {
     readonly modelSelection: ModelSelection;
     readonly workThreadId: string | null;
     readonly paused: boolean;
+  };
+  /** When it started on what it works on: its turn, then the threads it follows `now`. */
+  readonly workingSince: string | null;
+  /** The latest message or tool call of the thread working on it; null while idle. */
+  readonly activity: BotActivity | null;
+  readonly questions: ReadonlyArray<BotQuestion>;
+}
+
+export interface BotProfile {
+  readonly bot: {
     readonly settings: BotSettings;
     readonly lastTurnDay: string | null;
     readonly turnsToday: number;
   };
   readonly role: string;
-  /** When it started on what it works on: its turn, then the threads it follows `now`. */
-  readonly workingSince: string | null;
-  /** The latest message or tool call of the thread working on it; null while idle. */
-  readonly activity: BotActivity | null;
   readonly notebook: BotNotebook;
-  readonly questions: ReadonlyArray<BotQuestion>;
   /** The folder the bot keeps longer notes in, and its files, newest first. */
   readonly notesPath: string;
   readonly notes: ReadonlyArray<{
@@ -133,6 +143,12 @@ export interface BotDetail extends BotChatTail {
   }>;
   /** The environment's connector instances, such as its chat channels. */
   readonly connectors: ReadonlyArray<BotConnectorInstance>;
+}
+
+export type BotDetail = BotChatView & BotProfile;
+
+export function embeddedBotProfile(chat: BotChatView | null): BotProfile | null {
+  return chat !== null && "notebook" in chat ? (chat as BotDetail) : null;
 }
 
 export interface LoadedBotChat {

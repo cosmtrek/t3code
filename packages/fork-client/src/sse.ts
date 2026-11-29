@@ -27,13 +27,24 @@ export function createSseParser(onFrame: (event: string, data: string) => void) 
   };
 }
 
+export type BotScope = "chat" | "profile";
+
 /** A frame of `/api/fork/inbox/events`; `reconnect` is the client's own, after a drop. */
 export interface ForkEvent {
   readonly type: string;
   readonly channelId?: string;
   readonly botId?: string;
+  readonly scope?: BotScope;
   /** A `bot-activity` event's line, its tool call if it is one, and the thread it came from. */
   readonly text?: string;
   readonly step?: unknown;
   readonly threadId?: string;
+}
+
+export function invalidatesBot(event: ForkEvent, botId: string, scope: BotScope): boolean {
+  return (
+    event.type === "bots" &&
+    event.botId === botId &&
+    (event.scope === undefined || event.scope === scope)
+  );
 }

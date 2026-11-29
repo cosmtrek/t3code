@@ -4,12 +4,14 @@
  */
 
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Latch from "effect/Latch";
 import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
+import type { BotScope } from "@t3tools/fork-client/sse";
 
 import * as ServerConfig from "../../config.ts";
 import * as BotFiles from "./BotFiles.ts";
@@ -21,7 +23,7 @@ import * as BotStore from "./store.ts";
 
 /** `bots` says a bot changed, so views refetch; `bot-activity` carries its turn's latest line. */
 export type BotEvent =
-  | { readonly type: "bots"; readonly botId: string }
+  | { readonly type: "bots"; readonly botId: string; readonly scope?: BotScope }
   | {
       readonly type: "bot-activity";
       readonly botId: string;
@@ -67,17 +69,43 @@ export class BotRuntime extends Context.Service<
     readonly turnLock: Semaphore.Semaphore;
     /** Thread starts, one at a time, so concurrent starts respect the thread limit. */
     readonly threadStartLock: Semaphore.Semaphore;
+    readonly scheduleMessageDelivery: <R>(
+      botId: string,
+      deliver: Effect.Effect<void, never, R>,
+    ) => Effect.Effect<Fiber.Fiber<void>, never, R>;
     /** Work thread id to bot id, for one lookup per domain event. */
     readonly workThreads: Map<string, string>;
     /** Threads bots started, by id, to the bot that owns each. */
     readonly ownedThreads: Map<string, string>;
     /** By bot: the latest line its work thread or a thread it follows `now` showed, in memory only. */
     readonly activity: Map<string, Activity>;
-    readonly publish: (botId: string) => void;
+    readonly publish: (botId: string, scope?: BotScope) => void;
     readonly publishActivity: (botId: string, activity: Activity) => void;
     readonly subscribe: (listener: (event: BotEvent) => void) => () => void;
   }
 >()("t3/fork/bot/BotRuntime") {}
+
+export function makeMessageDelivery(scope: Scope.Scope) {
+  const pending = new Map<string, Deferred.Deferred<void>>();
+  return Effect.fn("BotRuntime.scheduleMessageDelivery")(function* <R>(
+    botId: string,
+    deliver: Effect.Effect<void, never, R>,
+  ) {
+    const done = yield* Deferred.make<void>();
+    const previous = pending.get(botId);
+    pending.set(botId, done);
+    return yield* (previous ? Deferred.await(previous) : Effect.void).pipe(
+      Effect.andThen(deliver),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (pending.get(botId) === done) pending.delete(botId);
+          Deferred.doneUnsafe(done, Effect.void);
+        }),
+      ),
+      Effect.forkIn(scope),
+    );
+  }, Effect.uninterruptible);
+}
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -164,11 +192,13 @@ const make = Effect.gen(function* () {
     active,
     turnLock,
     threadStartLock,
+    scheduleMessageDelivery: makeMessageDelivery(scope),
     workThreads,
     ownedThreads,
     activity,
-    publish: (botId) => {
-      for (const listener of listeners) listener({ type: "bots", botId });
+    publish: (botId, scope) => {
+      const event = { type: "bots" as const, botId, ...(scope === undefined ? {} : { scope }) };
+      for (const listener of listeners) listener(event);
     },
     publishActivity: (botId, latest) => {
       activity.set(botId, latest);

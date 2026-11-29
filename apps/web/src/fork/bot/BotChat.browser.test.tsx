@@ -5,6 +5,7 @@ import {
   ThreadId,
   type ChatAttachment,
 } from "@t3tools/contracts";
+import type { ForkEvent } from "@t3tools/fork-client/sse";
 import type { BotChatMessage, BotDetail } from "@t3tools/fork-client/bots";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { expect, it, vi } from "vite-plus/test";
@@ -24,9 +25,13 @@ import { useThreadShell } from "../../state/entities";
 import { BotChat } from "./BotsPage";
 import { botComposerDraftId } from "./useBotComposerAttachments";
 
+const forkListeners = new Set<(event: ForkEvent) => void>();
 vi.mock("../forkApiAccess", () => ({
   forkRequest: vi.fn(),
-  subscribeForkEvents: () => () => {},
+  subscribeForkEvents: (_environmentId: EnvironmentId, listener: (event: ForkEvent) => void) => {
+    forkListeners.add(listener);
+    return () => forkListeners.delete(listener);
+  },
 }));
 
 vi.mock(import("../../state/entities"), async (original) => {
@@ -130,11 +135,63 @@ function setup(botId: string, overrides: Partial<BotDetail> = {}) {
   vi.mocked(forkRequest)
     .mockReset()
     .mockImplementation(async (_environment, path) => {
-      if (path === "/bots/send") return send();
+      if (path === "/bots/send") {
+        const receipt = await send();
+        for (const listener of forkListeners) listener({ type: "bots", botId, scope: "chat" });
+        return receipt;
+      }
       return { ...botDetail(botId, [...messages]), ...overrides };
     });
   return { messages, send };
 }
+
+it.each(["split", "legacy"] as const)("loads %s bot profiles only when needed", async (kind) => {
+  const botId = `profile-${kind}`;
+  const role = "Watch CI.";
+  const legacy = botDetail(botId, []);
+  const {
+    bot: { settings, lastTurnDay, turnsToday, ...header },
+    role: _emptyRole,
+    notebook,
+    notesPath,
+    notes,
+    skills,
+    connectors,
+    ...chat
+  } = legacy;
+  setup(botId);
+  vi.mocked(forkRequest).mockImplementation(async (_environment, path) => {
+    if (path.startsWith("/bots/profile?")) {
+      if (kind === "legacy") throw new Error("Legacy servers have no profile route.");
+      return {
+        bot: { settings, lastTurnDay, turnsToday },
+        role,
+        notebook,
+        notesPath,
+        notes,
+        skills,
+        connectors,
+      };
+    }
+    return kind === "legacy" ? { ...legacy, role } : { ...chat, bot: header };
+  });
+
+  await page.viewport(1024, 768);
+  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  const title = screen.getByRole("button", { name: botId, exact: true });
+  await expect.element(title).toBeVisible();
+  const profileReads = () =>
+    vi.mocked(forkRequest).mock.calls.filter(([, path]) => path.startsWith("/bots/profile?"));
+  expect(forkRequest).toHaveBeenCalledWith(
+    environmentId,
+    `/bots/bot?botId=${botId}&view=chat`,
+    expect.anything(),
+  );
+  expect(profileReads()).toHaveLength(0);
+  await title.click();
+  await expect.element(screen.getByText(role)).toBeVisible();
+  expect(profileReads()).toHaveLength(kind === "split" ? 1 : 0);
+});
 
 function transferFile() {
   const data = new DataTransfer();

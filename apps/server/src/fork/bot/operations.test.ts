@@ -3,7 +3,9 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodeSqlite from "node:sqlite";
 import { vi } from "vite-plus/test";
-import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import * as NodePath from "node:path";
 
@@ -54,7 +56,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Inbox from "../inbox/operations.ts";
 import { InboxRuntime } from "../inbox/InboxRuntime.ts";
 import * as InboxStore from "../inbox/store.ts";
-import { BotRuntime } from "./BotRuntime.ts";
+import { BotRuntime, makeMessageDelivery } from "./BotRuntime.ts";
 import { followThreads, reconcileThreads } from "./events.ts";
 import * as Bots from "./operations.ts";
 import { MEMORY_BYTES, parseArgs } from "./tools.ts";
@@ -99,9 +101,15 @@ const SCRATCH = ProjectId.make("scratch");
 interface Harness {
   readonly runtime: BotRuntime["Service"];
   readonly bot: Bots.BotOperations["Service"];
+  readonly deliveryScope: Scope.Closeable;
+  readonly sendAndDrain: Bots.BotOperations["Service"]["sendMessage"];
+  readonly drainDeliveries: Effect.Effect<void>;
+  beforeDelivery?: Effect.Effect<void>;
+  beforeLaunch?: Effect.Effect<void>;
   /** Every packet the bot was sent, launch or send, in order. */
   readonly packets: string[];
   readonly packetAttachments: Array<ReadonlyArray<ChatAttachment>>;
+  readonly steeredMessages: string[];
   readonly steeredAttachments: Array<ReadonlyArray<ChatAttachment>>;
   readonly attachmentsDir: string;
   /** Thread id and run id of each turn, in order. */
@@ -162,12 +170,18 @@ type HarnessServices =
   | FileSystem.FileSystem
   | Project.ProjectService;
 
-const harness = (providedStore?: BotStore.BotStore["Service"]) =>
+const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?: string) =>
   Effect.gen(function* () {
     const store =
       providedStore ?? (yield* BotStore.make(":memory:").pipe(Effect.provide(NodeServices.layer)));
-    const botsDir = yield* Effect.promise(() =>
-      NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-bots-")),
+    const botsDir =
+      providedBotsDir ??
+      (yield* Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-bots-"))));
+    const deliveryScope = yield* Scope.make();
+    const scheduleMessageDelivery = makeMessageDelivery(deliveryScope);
+    const deliveries: Fiber.Fiber<void>[] = [];
+    const drainDeliveries = Effect.suspend(() =>
+      Effect.forEach(deliveries.splice(0), Fiber.join, { discard: true }),
     );
     const runtime: BotRuntime["Service"] = {
       botsDir,
@@ -182,6 +196,11 @@ const harness = (providedStore?: BotStore.BotStore["Service"]) =>
       active: Latch.makeUnsafe(false),
       turnLock: Semaphore.makeUnsafe(1),
       threadStartLock: Semaphore.makeUnsafe(1),
+      scheduleMessageDelivery: (botId, deliver) =>
+        scheduleMessageDelivery(
+          botId,
+          Effect.suspend(() => h.beforeDelivery ?? Effect.void).pipe(Effect.andThen(deliver)),
+        ).pipe(Effect.tap((fiber) => Effect.sync(() => deliveries.push(fiber)))),
       workThreads: new Map(
         (yield* store.listBots()).flatMap((bot) =>
           bot.workThreadId === null ? [] : [[bot.workThreadId, bot.id] as const],
@@ -195,6 +214,7 @@ const harness = (providedStore?: BotStore.BotStore["Service"]) =>
     const packets: string[] = [];
     const attachmentsDir = NodePath.join(botsDir, "attachments");
     const packetAttachments: Harness["packetAttachments"] = [];
+    const steeredMessages: string[] = [];
     const steeredAttachments: Harness["steeredAttachments"] = [];
     const runs: Array<{ threadId: string; runId: string }> = [];
     const runStatus = new Map<string, OrchestrationV2RunStatus>();
@@ -245,6 +265,7 @@ const harness = (providedStore?: BotStore.BotStore["Service"]) =>
         sendToThread: (input) => {
           // No turn is ever mid-provider-turn here, so a steer lands in the queue as T3 would.
           if (input.mode === "steer") {
+            steeredMessages.push(input.text);
             steeredAttachments.push(input.attachments);
             return Effect.succeed({ delivery: h.steerDelivery, run: { id: "steer" } } as never);
           }
@@ -324,23 +345,25 @@ const harness = (providedStore?: BotStore.BotStore["Service"]) =>
           } as never),
       }),
       Layer.mock(ThreadLaunch.ThreadLaunchService)({
-        launch: (input) => {
-          if (input.projectId !== SCRATCH) {
-            ownedAtLaunch.push(runtime.ownedThreads.has(input.threadId!));
-            if (input.initialMessage?.text === "fail")
-              return Effect.fail({ message: "no" } as never);
-          }
-          packets.push(input.initialMessage?.text ?? "");
-          packetAttachments.push(input.initialMessage?.attachments ?? []);
-          modes.push(input.runtimeMode);
-          threadModes.set(input.threadId!, input.runtimeMode);
-          models.push(input.modelSelection);
-          const runId = nextRun(input.threadId!);
-          return Effect.succeed({
-            threadId: input.threadId,
-            projection: { runs: [{ id: runId, userMessageId: input.initialMessage?.messageId }] },
-          } as never);
-        },
+        launch: (input) =>
+          Effect.gen(function* () {
+            if (input.projectId === SCRATCH && h.beforeLaunch) yield* h.beforeLaunch;
+            if (input.projectId !== SCRATCH) {
+              ownedAtLaunch.push(runtime.ownedThreads.has(input.threadId!));
+              if (input.initialMessage?.text === "fail")
+                return yield* Effect.fail({ message: "no" } as never);
+            }
+            packets.push(input.initialMessage?.text ?? "");
+            packetAttachments.push(input.initialMessage?.attachments ?? []);
+            modes.push(input.runtimeMode);
+            threadModes.set(input.threadId!, input.runtimeMode);
+            models.push(input.modelSelection);
+            const runId = nextRun(input.threadId!);
+            return {
+              threadId: input.threadId,
+              projection: { runs: [{ id: runId, userMessageId: input.initialMessage?.messageId }] },
+            } as never;
+          }),
       }),
       Layer.mock(ManagedProjectFolders)({
         namedProjectsRoot: botsDir,
@@ -364,7 +387,11 @@ const harness = (providedStore?: BotStore.BotStore["Service"]) =>
     const h: Harness = {
       bot,
       runtime,
+      deliveryScope,
+      sendAndDrain: (input) => bot.sendMessage(input).pipe(Effect.tap(() => drainDeliveries)),
+      drainDeliveries,
       packets,
+      steeredMessages,
       attachmentsDir,
       packetAttachments,
       steeredAttachments,
@@ -429,13 +456,22 @@ const endRun = (h: Harness, botId: string, index: number, reply: string | null) 
 const withHarness = <E>(
   program: (h: Harness) => Effect.Effect<void, E, HarnessServices>,
   store?: BotStore.BotStore["Service"],
+  botsDir?: string,
 ) =>
-  harness(store).pipe(
+  harness(store, botsDir).pipe(
     Effect.flatMap((h) =>
       program(h).pipe(
         Effect.provide(h.layer),
         Effect.ensuring(
-          Effect.promise(() => NodeFSP.rm(h.runtime.botsDir, { recursive: true, force: true })),
+          Scope.close(h.deliveryScope, Exit.void).pipe(
+            Effect.andThen(
+              botsDir === undefined
+                ? Effect.promise(() =>
+                    NodeFSP.rm(h.runtime.botsDir, { recursive: true, force: true }),
+                  )
+                : Effect.void,
+            ),
+          ),
         ),
       ),
     ),
@@ -723,9 +759,11 @@ describe("bot chat paging", () => {
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Chat", modelSelection: MODEL });
-        expect(
-          yield* h.bot.readChatPage(new URLSearchParams({ botId, beforeSeq: "1" })),
-        ).toEqual({ chat: [], hasOlder: false, beforeSeq: null });
+        expect(yield* h.bot.readChatPage(new URLSearchParams({ botId, beforeSeq: "1" }))).toEqual({
+          chat: [],
+          hasOlder: false,
+          beforeSeq: null,
+        });
         for (const query of [
           { beforeSeq: "1" },
           { botId: "", beforeSeq: "1" },
@@ -748,6 +786,123 @@ describe("bot chat paging", () => {
   );
 });
 
+describe("bot listings and invalidation", () => {
+  it.effect("reads summary fields for each bot and preserves links past the preview limit", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const first = yield* h.bot.createBot({ name: "First", modelSelection: MODEL });
+        yield* TestClock.adjust(1);
+        const second = yield* h.bot.createBot({ name: "Second", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const at = "2026-11-29T00:00:00.000Z";
+        yield* store.addChat({
+          id: "seen",
+          botId: first.botId,
+          role: "bot",
+          text: "Seen",
+          createdAt: at,
+        });
+        yield* h.bot.markSeen(first);
+        yield* store.addChat({
+          id: "unread",
+          botId: first.botId,
+          role: "error",
+          text: "Unread",
+          createdAt: at,
+        });
+        yield* store.addChat({
+          id: "summary",
+          botId: first.botId,
+          role: "user",
+          text: `${"a".repeat(300)}\n [Build](t3-thread://v2/environment/build)`,
+          createdAt: at,
+        });
+        yield* store.addChat({
+          id: "event",
+          botId: first.botId,
+          role: "event",
+          text: "Internal event",
+          createdAt: at,
+        });
+        const addQuestion = (botId: string) =>
+          store.addQuestion({
+            botId,
+            text: "Confirm",
+            argv: [],
+            stdin: "",
+            createdAt: at,
+            expiresAt: "2026-11-30T00:00:00.000Z",
+          });
+        yield* addQuestion(first.botId);
+        const closed = yield* addQuestion(first.botId);
+        yield* store.answerQuestion(first.botId, closed, "declined", at);
+        yield* store.addThread({
+          threadId: "followed",
+          botId: first.botId,
+          projectId: "project",
+          itemId: null,
+          follow: "now",
+          createdAt: at,
+        });
+
+        const { bots } = yield* h.bot.listBots();
+        expect(bots.map(({ id }) => id)).toEqual([first.botId, second.botId]);
+        expect(bots[0]).toMatchObject({
+          unread: 1,
+          questions: 1,
+          working: true,
+          lastMessage: {
+            role: "user",
+            text: `${"a".repeat(199)}…`,
+            createdAt: at,
+            threadLinks: [{ environmentId: "environment", threadId: "build", label: "Build" }],
+          },
+        });
+        expect(bots[1]).toMatchObject({
+          unread: 0,
+          questions: 0,
+          working: false,
+          lastMessage: null,
+        });
+        for (const bot of bots) {
+          expect(bot.unread).toBe(yield* store.unseenCount(bot.id));
+          expect(bot.questions).toBe((yield* store.openQuestions(bot.id)).length);
+          expect(bot.working).toBe((yield* store.workingSince(bot.id)) !== null);
+          expect(bot.lastMessage?.role).toBe((yield* store.recentConversation(bot.id, 1))[0]?.role);
+        }
+      }),
+    ),
+  );
+
+  it.effect("scopes message, question, seen, pause, role and settings invalidations", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const publish = vi.spyOn(h.runtime, "publish");
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        expect(publish).toHaveBeenLastCalledWith(botId);
+        yield* h.bot.setPaused({ botId, paused: true });
+        expect(publish).toHaveBeenLastCalledWith(botId, "chat");
+        yield* h.sendAndDrain({ botId, text: "Wait." });
+        expect(publish).toHaveBeenLastCalledWith(botId, "chat");
+        yield* h.bot.postError(botId, "An error");
+        expect(publish).toHaveBeenLastCalledWith(botId, "chat");
+        publish.mockClear();
+        yield* h.bot.markSeen({ botId });
+        expect(publish).toHaveBeenCalledExactlyOnceWith(botId, "chat");
+        yield* h.bot.runTool({ bot: botId, argv: ["role", "edit", "-"], stdin: "Watch CI." });
+        expect(publish).toHaveBeenLastCalledWith(botId, "chat");
+        yield* h.bot.saveRole({ botId, role: "Watch CI." });
+        expect(publish).toHaveBeenLastCalledWith(botId, "profile");
+        const settings = { turnsPerDay: 2, maxThreads: 3 };
+        yield* h.bot.saveSettings({ botId, settings });
+        expect(publish).toHaveBeenLastCalledWith(botId, "profile");
+        yield* h.bot.saveSettings({ botId, name: "New name", settings });
+        expect(publish).toHaveBeenLastCalledWith(botId, undefined);
+      }),
+    ),
+  );
+});
+
 describe("bot chat attachments", () => {
   it.effect(
     "claims attachments-only and mixed messages before launch, then sends them in chat order",
@@ -759,9 +914,9 @@ describe("bot chat attachments", () => {
           const image = pendingAttachment("draft.png");
           const file = pendingAttachment("notes.txt");
           yield* stageAttachments(h, [image, file]);
-          const first = yield* h.bot.sendMessage({ botId, text: " ", attachments: [image] });
+          const first = yield* h.sendAndDrain({ botId, text: " ", attachments: [image] });
           expect((yield* h.bot.listBots()).bots[0]?.lastMessage?.text).toBe("[Image]");
-          const second = yield* h.bot.sendMessage({
+          const second = yield* h.sendAndDrain({
             botId,
             text: "  See notes.  ",
             attachments: [file],
@@ -804,7 +959,7 @@ describe("bot chat attachments", () => {
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
         const failure = yield* httpFailure(
-          h.bot.sendMessage({
+          h.sendAndDrain({
             botId,
             text: "Look",
             attachments: [pendingAttachment("missing.png")],
@@ -828,7 +983,7 @@ describe("bot chat attachments", () => {
         };
         yield* stageAttachments(h, [stored]);
         const failure = yield* httpFailure(
-          h.bot.sendMessage({ botId, text: "Look", attachments: [stored] }),
+          h.sendAndDrain({ botId, text: "Look", attachments: [stored] }),
         );
         expect(failure).toMatchObject({ status: 400, code: "bad_request", field: "attachments" });
         expect(yield* chatOf(h, botId)).toEqual([]);
@@ -846,8 +1001,8 @@ describe("bot chat attachments", () => {
         );
         const second = [pendingAttachment("last-native.txt"), pendingAttachment("overflow.txt")];
         yield* stageAttachments(h, [...first, ...second]);
-        yield* h.bot.sendMessage({ botId, text: "First", attachments: first });
-        yield* h.bot.sendMessage({ botId, text: "Second", attachments: second });
+        yield* h.sendAndDrain({ botId, text: "First", attachments: first });
+        yield* h.sendAndDrain({ botId, text: "Second", attachments: second });
         const detail = yield* h.bot.readBot(new URLSearchParams({ botId }));
         const [native, overflow] = detail.chat[1]!.attachments!;
         const overflowPath = resolveAttachmentPath({
@@ -869,14 +1024,14 @@ describe("bot chat attachments", () => {
       withHarness((h) =>
         Effect.gen(function* () {
           const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
-          yield* h.bot.sendMessage({ botId, text: "Start." });
+          yield* h.sendAndDrain({ botId, text: "Start." });
           h.steerDelivery = "steered";
           const supported = pendingAttachment("steer.png");
           const deferred = pendingAttachment("later.png");
           yield* stageAttachments(h, [supported, deferred]);
-          yield* h.bot.sendMessage({ botId, text: "", attachments: [supported] });
+          yield* h.sendAndDrain({ botId, text: "", attachments: [supported] });
           h.steeringAcceptsAttachments = false;
-          yield* h.bot.sendMessage({ botId, text: "Next turn", attachments: [deferred] });
+          yield* h.sendAndDrain({ botId, text: "Next turn", attachments: [deferred] });
           const store = h.runtime.existingStore()!;
           const chat = yield* store.recentChat(botId, 10);
           expect(chat[1]?.turnRunId).toBe(h.runs[0]!.runId);
@@ -892,6 +1047,147 @@ describe("bot chat attachments", () => {
 });
 
 describe("bot turns", () => {
+  it.effect("acknowledges a claimed attachment before launch completes", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        h.beforeLaunch = Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+        );
+        const image = pendingAttachment("queued.png");
+        yield* stageAttachments(h, [image]);
+        const publish = vi.spyOn(h.runtime, "publish");
+
+        const receipt = yield* Effect.scoped(
+          h.bot.sendMessage({ botId, text: "", attachments: [image] }),
+        );
+        yield* Deferred.await(started);
+        const store = h.runtime.existingStore()!;
+        const [saved] = yield* store.waitingMessages(botId);
+        expect(receipt).toEqual({ messageId: saved!.id });
+        expect(saved!.attachments).toHaveLength(1);
+        expect(saved!.attachments![0]!.id).not.toBe(image.id);
+        expect(publish).toHaveBeenCalledExactlyOnceWith(botId, "chat");
+        expect(h.runs).toHaveLength(0);
+        yield* Deferred.succeed(release, undefined);
+        yield* h.drainDeliveries;
+        expect(h.packetAttachments).toEqual([saved!.attachments]);
+        expect(yield* store.waitingMessages(botId)).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect(
+    "steers queued deliveries in persisted order even when the bot is paused mid-turn",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          yield* h.sendAndDrain({ botId, text: "Start." });
+          yield* h.bot.setPaused({ botId, paused: true });
+          h.steerDelivery = "steered";
+          const release = yield* Deferred.make<void>();
+          h.beforeDelivery = Deferred.await(release);
+          const first = yield* h.bot.sendMessage({ botId, text: "First." });
+          const second = yield* h.bot.sendMessage({ botId, text: "Second." });
+          const store = h.runtime.existingStore()!;
+          expect((yield* store.waitingMessages(botId)).map(({ id }) => id)).toEqual([
+            first.messageId,
+            second.messageId,
+          ]);
+          yield* Deferred.succeed(release, undefined);
+          yield* h.drainDeliveries;
+          expect(h.steeredMessages).toEqual([
+            "The user, while you work:\nFirst.",
+            "The user, while you work:\nSecond.",
+          ]);
+          expect(h.runs).toHaveLength(1);
+          expect(yield* store.waitingMessages(botId)).toEqual([]);
+        }),
+      ),
+  );
+
+  it.effect("does not steer a second message already taken by the first delivery's wake", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const release = yield* Deferred.make<void>();
+        h.beforeDelivery = Deferred.await(release);
+        yield* h.bot.sendMessage({ botId, text: "First." });
+        yield* h.bot.sendMessage({ botId, text: "Second." });
+        h.steerDelivery = "steered";
+        yield* Deferred.succeed(release, undefined);
+        yield* h.drainDeliveries;
+        expect(h.runs).toHaveLength(1);
+        expect(h.packets[0]).toMatch(/First\.[\s\S]*Second\./);
+        expect(h.steeredMessages).toEqual([]);
+        expect(yield* h.runtime.existingStore()!.waitingMessages(botId)).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("recovers an acknowledged, untaken message from SQLite after runtime shutdown", () =>
+    Effect.gen(function* () {
+      const root = yield* Effect.acquireRelease(
+        Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-bot-restart-"))),
+        (root) => Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true })),
+      );
+      const path = NodePath.join(root, "bots.sqlite");
+      const botsDir = NodePath.join(root, "bots");
+      let accepted!: { botId: string; messageId: string };
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* BotStore.make(path);
+          yield* withHarness(
+            (h) =>
+              Effect.gen(function* () {
+                const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+                const started = yield* Deferred.make<void>();
+                const interrupted = yield* Deferred.make<void>();
+                h.beforeLaunch = Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Effect.never),
+                  Effect.ensuring(Deferred.succeed(interrupted, undefined)),
+                );
+                const image = pendingAttachment("recover.png");
+                yield* stageAttachments(h, [image]);
+                const { messageId } = yield* h.bot.sendMessage({
+                  botId,
+                  text: "Recover me.",
+                  attachments: [image],
+                });
+                yield* Deferred.await(started);
+                yield* Scope.close(h.deliveryScope, Exit.void);
+                yield* Deferred.await(interrupted);
+                expect(yield* chatOf(h, botId)).toEqual([["user", "Recover me."]]);
+                accepted = { botId, messageId };
+              }),
+            store,
+            botsDir,
+          );
+        }),
+      );
+      const reopened = yield* BotStore.make(path);
+      yield* withHarness(
+        (h) =>
+          Effect.gen(function* () {
+            const [waiting] = yield* reopened.waitingMessages(accepted.botId);
+            expect(waiting?.id).toBe(accepted.messageId);
+            expect(waiting?.attachments).toHaveLength(1);
+            yield* h.bot.reconcile();
+            yield* h.bot.reconcile();
+            expect(h.runs).toHaveLength(1);
+            expect(h.packets[0]).toContain("Recover me.");
+            expect(h.packetAttachments[0]).toEqual(waiting?.attachments);
+            expect(yield* reopened.waitingMessages(accepted.botId)).toEqual([]);
+          }),
+        reopened,
+        botsDir,
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("answers each message in one turn at a time, in its one work thread", () =>
     withHarness((h) =>
       Effect.gen(function* () {
@@ -901,9 +1197,9 @@ describe("bot turns", () => {
         });
         yield* h.bot.saveRole({ botId, role: "Keep fork releases healthy." });
 
-        yield* h.bot.sendMessage({ botId, text: "What do you do?" });
+        yield* h.sendAndDrain({ botId, text: "What do you do?" });
         // A second message while the turn runs waits for it.
-        yield* h.bot.sendMessage({ botId, text: "And how often?" });
+        yield* h.sendAndDrain({ botId, text: "And how often?" });
         expect(h.runs).toHaveLength(1);
         expect(h.packets[0]).toContain("Keep fork releases healthy.");
         expect(h.packets[0]).toContain("What do you do?");
@@ -931,16 +1227,16 @@ describe("bot turns", () => {
         expect(yield* unread()).toBe(0);
 
         // A failed turn may have lost what it was sent, so the one after resends it all.
-        yield* h.bot.sendMessage({ botId, text: "Still there?" });
+        yield* h.sendAndDrain({ botId, text: "Still there?" });
         yield* h.bot.finishRun(botId, h.runs[2]!.runId, "failed");
-        yield* h.bot.sendMessage({ botId, text: "Hello?" });
+        yield* h.sendAndDrain({ botId, text: "Hello?" });
         expect(h.packets[3]).toContain("Keep fork releases healthy.");
       }),
     ),
   );
 
   it.effect(
-    "keeps a dispatch store failure as a defect instead of reporting a successful send",
+    "posts one chat error for a background dispatch store failure after acknowledging",
     () =>
       withHarness((h) =>
         Effect.gen(function* () {
@@ -953,11 +1249,20 @@ describe("bot turns", () => {
                 throw new Error("write failed");
               return prepare.call(this, sql);
             });
-          const exit = yield* Effect.exit(h.bot.sendMessage({ botId, text: "Start." }));
-          expect(Exit.isFailure(exit)).toBe(true);
-          if (Exit.isFailure(exit)) expect(Cause.hasDies(exit.cause)).toBe(true);
-          expect(yield* chatOf(h, botId)).toEqual([["user", "Start."]]);
-          expect(yield* h.runtime.existingStore()!.getTurn(botId)).toBeNull();
+          const publish = vi.spyOn(h.runtime, "publish");
+          const { messageId } = yield* h.bot.sendMessage({ botId, text: "Start." });
+          yield* h.drainDeliveries;
+          const store = h.runtime.existingStore()!;
+          expect((yield* store.waitingMessages(botId)).map(({ id }) => id)).toEqual([messageId]);
+          expect(yield* chatOf(h, botId)).toEqual([
+            ["user", "Start."],
+            ["error", "Could not deliver the message to the bot."],
+          ]);
+          expect(yield* store.getTurn(botId)).toBeNull();
+          expect(publish.mock.calls).toEqual([
+            [botId, "chat"],
+            [botId, "chat"],
+          ]);
         }),
       ),
   );
@@ -1097,7 +1402,7 @@ describe("bot turns", () => {
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
-        yield* h.bot.sendMessage({ botId, text: "Remember my timezone." });
+        yield* h.sendAndDrain({ botId, text: "Remember my timezone." });
         yield* h.bot.runTool({
           bot: botId,
           argv: ["memory", "add", "The user is in UTC+8."],
@@ -1135,13 +1440,13 @@ describe("bot turns", () => {
           );
         });
 
-        yield* h.bot.sendMessage({ botId, text: "Draw the map." });
+        yield* h.sendAndDrain({ botId, text: "Draw the map." });
         h.pages.set(h.runs[0]!.runId, [page("a")]);
         yield* h.bot.runTool({ bot: botId, argv: ["say", "Here it is."], stdin: "" });
         h.pages.set(h.runs[0]!.runId, [page("a"), page("b")]);
         yield* endRun(h, botId, 0, null);
 
-        yield* h.bot.sendMessage({ botId, text: "Again, plainly." });
+        yield* h.sendAndDrain({ botId, text: "Again, plainly." });
         h.pages.set(h.runs[1]!.runId, [page("c")]);
         yield* endRun(h, botId, 1, "Redrawn.");
 
@@ -1162,7 +1467,7 @@ describe("bot turns", () => {
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
         const page = { attachmentId: "p", title: "Plan", height: 400 };
-        yield* h.bot.sendMessage({ botId, text: "Show me, then wait." });
+        yield* h.sendAndDrain({ botId, text: "Show me, then wait." });
         h.pages.set(h.runs[0]!.runId, [page, "Here is the plan.", "Reply when ready."]);
         yield* h.bot.runTool({ bot: botId, argv: ["say", "Waiting."], stdin: "" });
         yield* endRun(h, botId, 0, null);
@@ -1183,7 +1488,7 @@ describe("bot turns", () => {
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
-        yield* h.bot.sendMessage({ botId, text: "Ping." });
+        yield* h.sendAndDrain({ botId, text: "Ping." });
         h.pages.set(h.runs[0]!.runId, ["Pong."]);
         yield* endRun(h, botId, 0, null);
         expect(yield* chatOf(h, botId)).toEqual([
@@ -1270,7 +1575,7 @@ describe("bot turns", () => {
         const read = () => h.bot.readBot(new URLSearchParams({ botId }));
         expect((yield* read()).bot.settings.turnsPerDay).toBe(200);
         yield* h.bot.setPaused({ botId, paused: true });
-        yield* h.bot.sendMessage({ botId, text: "Hi" });
+        yield* h.sendAndDrain({ botId, text: "Hi" });
         expect(h.runs).toHaveLength(0);
         yield* h.bot.setPaused({ botId, paused: false });
         expect(h.runs).toHaveLength(1);
@@ -1280,8 +1585,8 @@ describe("bot turns", () => {
           settings: { turnsPerDay: 1, maxThreads: 3 },
         });
         yield* endRun(h, botId, 0, "Hello.");
-        yield* h.bot.sendMessage({ botId, text: "Still there?" });
-        yield* h.bot.sendMessage({ botId, text: "Hello?" });
+        yield* h.sendAndDrain({ botId, text: "Still there?" });
+        yield* h.sendAndDrain({ botId, text: "Hello?" });
         expect(h.runs).toHaveLength(1);
         expect((yield* chatOf(h, botId)).filter(([role]) => role === "error")).toEqual([
           [
@@ -1302,7 +1607,7 @@ describe("bot turns", () => {
         yield* endRun(h, botId, 1, "Done for today.");
         yield* TestClock.adjust("24 hours");
         expect((yield* read()).bot.turnsToday).toBe(0);
-        yield* h.bot.sendMessage({ botId, text: "A new day" });
+        yield* h.sendAndDrain({ botId, text: "A new day" });
         expect(h.runs).toHaveLength(3);
         expect((yield* read()).bot.turnsToday).toBe(1);
 
@@ -1317,7 +1622,7 @@ describe("bot turns", () => {
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
-        yield* h.bot.sendMessage({ botId, text: "Clean up" });
+        yield* h.sendAndDrain({ botId, text: "Clean up" });
         const threadId = (yield* h.runtime.existingStore()!.getBot(botId))!.workThreadId!;
         const runId = h.runs[0]!.runId;
         const item = (fields: Record<string, unknown>) =>
@@ -1364,7 +1669,7 @@ describe("bot turns", () => {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
         const store = h.runtime.existingStore()!;
         const read = () => h.bot.readBot(new URLSearchParams({ botId }));
-        yield* h.bot.sendMessage({ botId, text: "Find old backups" });
+        yield* h.sendAndDrain({ botId, text: "Find old backups" });
         const since = (yield* read()).workingSince;
         expect(since).not.toBeNull();
 
@@ -1436,7 +1741,7 @@ describe("bot turns", () => {
           modelSelection: MODEL,
           runtimeMode: "full-access",
         });
-        yield* h.bot.sendMessage({ botId, text: "Hi" });
+        yield* h.sendAndDrain({ botId, text: "Hi" });
         yield* h.bot.saveSettings({
           botId,
           settings: { turnsPerDay: 100, maxThreads: 3, runtimeMode: "auto" },
@@ -1450,7 +1755,7 @@ describe("bot turns", () => {
         const threadId = (yield* h.runtime.existingStore()!.getBot(botId))!.workThreadId!;
         h.threadModes.set(threadId, "full-access");
         yield* endRun(h, botId, h.runs.length - 1, "Hello");
-        yield* h.bot.sendMessage({ botId, text: "Again" });
+        yield* h.sendAndDrain({ botId, text: "Again" });
         expect(h.threadModes.get(threadId)).toBe("auto-accept-edits");
       }),
     ),
@@ -1659,9 +1964,9 @@ describe("bot turns", () => {
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
-        yield* h.bot.sendMessage({ botId, text: "Start." });
+        yield* h.sendAndDrain({ botId, text: "Start." });
         h.steerDelivery = "steered";
-        const { messageId } = yield* h.bot.sendMessage({ botId, text: "Also this." });
+        const { messageId } = yield* h.sendAndDrain({ botId, text: "Also this." });
         const steered = (yield* h.runtime.existingStore()!.recentChat(botId, 10)).find(
           (message) => message.id === messageId,
         );
@@ -1759,7 +2064,7 @@ describe("bot turns", () => {
         const { botId } = yield* h.bot.createBot({ name: "Ops", modelSelection: MODEL });
         const store = h.runtime.existingStore()!;
         h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
-        yield* h.bot.sendMessage({ botId, text: "Hi" });
+        yield* h.sendAndDrain({ botId, text: "Hi" });
         yield* endRun(h, botId, 0, "Hello.");
         const workThreadId = (yield* store.getBot(botId))!.workThreadId!;
         const limits = { turnsPerDay: 100, maxThreads: 3 };
@@ -1801,7 +2106,7 @@ describe("bot turns", () => {
         // Its own turns move to another provider on a fresh session, not a handed-over one.
         yield* h.bot.saveSettings({ botId, modelSelection: codex, settings: limits });
         expect((yield* store.getBot(botId))?.modelSelection).toEqual(codex);
-        yield* h.bot.sendMessage({ botId, text: "Still there?" });
+        yield* h.sendAndDrain({ botId, text: "Still there?" });
         expect(h.sends.at(-1)).toEqual({ mode: "queue", freshContext: true });
       }),
     ),
@@ -1957,7 +2262,7 @@ describe("bot turns", () => {
           "---\nname: ci-check\ndescription: older shared copy\n---\n",
         );
         yield* write(NodePath.join(shared, "release"), "No frontmatter here.");
-        yield* h.bot.sendMessage({ botId, text: "Hi" });
+        yield* h.sendAndDrain({ botId, text: "Hi" });
         const skills = h.packets[0]!.split("Skills:\n")[1]!.split("\n").slice(0, 3);
         expect(skills).toEqual([
           `  ci-check: Use when CI on r/* is red. - ${NodePath.join(own, "ci", "SKILL.md")}`,

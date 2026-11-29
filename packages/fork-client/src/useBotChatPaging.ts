@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { mergeBotChat, type BotChatPage, type BotDetail, type LoadedBotChat } from "./bots.ts";
+import { mergeBotChat, type BotChatPage, type BotChatView, type LoadedBotChat } from "./bots.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const EMPTY_CHAT: LoadedBotChat["chat"] = [];
@@ -13,7 +13,7 @@ type PageRequest = {
 export function useBotChatPaging(
   environmentId: EnvironmentId,
   botId: string,
-  detail: BotDetail | null,
+  detail: BotChatView | null,
   forkRequest: (
     environmentId: EnvironmentId,
     path: string,
@@ -22,7 +22,7 @@ export function useBotChatPaging(
 ) {
   const key = JSON.stringify([environmentId, botId]);
   const [snapshot, setSnapshot] = useState<{
-    detail: BotDetail | null;
+    detail: BotChatView | null;
     loaded: LoadedBotChat | null;
   }>({
     detail: null,

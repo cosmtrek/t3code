@@ -493,6 +493,13 @@ export class BotStore extends Context.Service<
     readonly listBots: (
       ...args: Parameters<BotDatabase["listBots"]>
     ) => Effect.Effect<ReturnType<BotDatabase["listBots"]>, BotStoreError>;
+    readonly listBotSummaries: () => Effect.Effect<
+      ReturnType<BotDatabase["listBotSummaries"]>,
+      BotStoreError
+    >;
+    readonly getBotChatHeader: (
+      id: string,
+    ) => Effect.Effect<ReturnType<BotDatabase["getBotChatHeader"]>, BotStoreError>;
     readonly getBot: (
       ...args: Parameters<BotDatabase["getBot"]>
     ) => Effect.Effect<ReturnType<BotDatabase["getBot"]>, BotStoreError>;
@@ -556,6 +563,10 @@ export class BotStore extends Context.Service<
     readonly waitingMessages: (
       ...args: Parameters<BotDatabase["waitingMessages"]>
     ) => Effect.Effect<ReturnType<BotDatabase["waitingMessages"]>, BotStoreError>;
+    readonly waitingMessage: (
+      botId: string,
+      messageId: string,
+    ) => Effect.Effect<ChatMessage | null, BotStoreError>;
     readonly getTurn: (
       ...args: Parameters<BotDatabase["getTurn"]>
     ) => Effect.Effect<ReturnType<BotDatabase["getTurn"]>, BotStoreError>;
@@ -714,9 +725,58 @@ class BotDatabase {
     return (this.db.prepare("SELECT * FROM bots ORDER BY created_at").all() as Row[]).map(toBot);
   }
 
+  listBotSummaries() {
+    const rows = this.db
+      .prepare(
+        `SELECT last.*, b.id AS summary_id, b.name, b.model_selection, b.paused,
+                b.working_since, b.work_thread_id, b.work_project_id,
+                COALESCE(q.total, 0) AS questions,
+                (SELECT COUNT(*) FROM chat c
+                  WHERE c.bot_id = b.id AND c.seq > b.seen_seq AND c.role IN ('bot', 'error')) AS unread
+           FROM bots b
+           LEFT JOIN chat last ON last.id = (SELECT c.id FROM chat c
+             WHERE c.bot_id = b.id AND c.role != 'event' ORDER BY c.seq DESC LIMIT 1)
+           LEFT JOIN (SELECT bot_id, COUNT(*) AS total FROM questions
+             WHERE status = 'open' GROUP BY bot_id) q ON q.bot_id = b.id
+          ORDER BY b.created_at`,
+      )
+      .all() as Row[];
+    return rows.map((row) => ({
+      id: text(row, "summary_id"),
+      name: text(row, "name"),
+      modelSelection: JSON.parse(text(row, "model_selection")) as ModelSelection,
+      paused: Number(row.paused) === 1,
+      working: nullableText(row, "working_since") !== null,
+      workThreadId: row.work_project_id === null ? null : nullableText(row, "work_thread_id"),
+      questions: Number(row.questions),
+      unread: Number(row.unread),
+      last: row.id === null ? null : toChat(row),
+    }));
+  }
+
   getBot(id: string): Bot | null {
     const row = this.db.prepare("SELECT * FROM bots WHERE id = ?").get(id) as Row | undefined;
     return row ? toBot(row) : null;
+  }
+
+  getBotChatHeader(id: string) {
+    const row = this.db
+      .prepare(
+        `SELECT name, model_selection, paused, work_thread_id, work_project_id, working_since
+           FROM bots WHERE id = ?`,
+      )
+      .get(id) as Row | undefined;
+    if (row === undefined) return null;
+    return {
+      bot: {
+        id,
+        name: text(row, "name"),
+        modelSelection: JSON.parse(text(row, "model_selection")) as ModelSelection,
+        paused: Number(row.paused) === 1,
+        workThreadId: row.work_project_id === null ? null : nullableText(row, "work_thread_id"),
+      },
+      workingSince: nullableText(row, "working_since"),
+    };
   }
 
   createBot(
@@ -957,6 +1017,15 @@ class BotDatabase {
         )
         .all(botId) as Row[]
     ).map(toChat);
+  }
+
+  waitingMessage(botId: string, messageId: string): ChatMessage | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM chat WHERE id = ? AND bot_id = ? AND role = 'user' AND turn_run_id IS NULL",
+      )
+      .get(messageId, botId) as Row | undefined;
+    return row === undefined ? null : toChat(row);
   }
 
   getTurn(botId: string): Turn | null {
@@ -1445,6 +1514,20 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
         catch: (cause) => new BotStoreError({ operation: "listBots", path: filePath, cause }),
       }),
     ),
+    listBotSummaries: Effect.fn("BotStore.listBotSummaries")(() =>
+      Effect.try({
+        try: () => database.listBotSummaries(),
+        catch: (cause) =>
+          new BotStoreError({ operation: "listBotSummaries", path: filePath, cause }),
+      }),
+    ),
+    getBotChatHeader: Effect.fn("BotStore.getBotChatHeader")((id: string) =>
+      Effect.try({
+        try: () => database.getBotChatHeader(id),
+        catch: (cause) =>
+          new BotStoreError({ operation: "getBotChatHeader", path: filePath, cause }),
+      }),
+    ),
     getBot: Effect.fn("BotStore.getBot")((...args: Parameters<BotDatabase["getBot"]>) =>
       Effect.try({
         try: () => database.getBot(...args),
@@ -1584,6 +1667,12 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
           catch: (cause) =>
             new BotStoreError({ operation: "waitingMessages", path: filePath, cause }),
         }),
+    ),
+    waitingMessage: Effect.fn("BotStore.waitingMessage")((botId: string, messageId: string) =>
+      Effect.try({
+        try: () => database.waitingMessage(botId, messageId),
+        catch: (cause) => new BotStoreError({ operation: "waitingMessage", path: filePath, cause }),
+      }),
     ),
     getTurn: Effect.fn("BotStore.getTurn")((...args: Parameters<BotDatabase["getTurn"]>) =>
       Effect.try({

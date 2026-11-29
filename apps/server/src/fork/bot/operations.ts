@@ -7,6 +7,10 @@
 import * as NodeCrypto from "node:crypto";
 
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import type { BotSummary } from "@t3tools/fork-client/bots";
+import type { BotScope } from "@t3tools/fork-client/sse";
+import { plainPreview } from "@t3tools/fork-client/text";
+import { replaceThreadLinks, type ThreadLink } from "@t3tools/shared/threadLinks";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 
@@ -25,6 +29,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -138,56 +143,52 @@ const readNotebook = Effect.fn("ForkBot.readNotebook")(function* (botId: string)
   } satisfies Notebook;
 });
 
-export interface BotSummary {
-  readonly id: string;
-  readonly name: string;
-  readonly modelSelection: Bot["modelSelection"];
-  readonly working: boolean;
-  readonly paused: boolean;
-  readonly lastMessage: Pick<ChatMessage, "role" | "text" | "createdAt"> | null;
-  /** Its posts since the user last looked. */
-  readonly unread: number;
-  /** Its questions still waiting for an answer. */
-  readonly questions: number;
-  /** Its own thread, which the sidebar leaves out: the bot's row stands for it. */
-  readonly workThreadId: string | null;
-}
-
 /** What a message with no text shows in a preview, as the chat apps do: `[Image]`, `[File] name`. */
 const attachmentPreview = (attachments: ReadonlyArray<ChatAttachment> | undefined) =>
   attachments
     ?.map((attachment) => (attachment.type === "image" ? "[Image]" : `[File] ${attachment.name}`))
     .join(" ") ?? "";
 
+const PREVIEW_CHARS = 200;
+
+const clipPreview = (text: string) => {
+  if (text.length <= PREVIEW_CHARS) return text;
+  const characters = Array.from(text);
+  return characters.length <= PREVIEW_CHARS
+    ? text
+    : `${characters
+        .slice(0, PREVIEW_CHARS - 1)
+        .join("")
+        .trimEnd()}…`;
+};
+
+function summarizeMessage(message: ChatMessage): NonNullable<BotSummary["lastMessage"]> {
+  const text =
+    chatPreview(message.text) ||
+    attachmentPreview(message.attachments) ||
+    (message.renders?.[0]?.title ?? "");
+  const threadLinks: Array<ThreadLink & { label?: string }> = [];
+  const withLinkLabels = replaceThreadLinks(text, (link, label) => {
+    threadLinks.push({ ...link, ...(label ? { label: clipPreview(label.trim()) } : {}) });
+    return label?.trim() || "Thread";
+  });
+  return {
+    role: message.role,
+    text: text.length > PREVIEW_CHARS ? clipPreview(plainPreview(withLinkLabels)) : text,
+    createdAt: message.createdAt,
+    ...(threadLinks.length === 0 ? {} : { threadLinks }),
+  };
+}
+
 const listBots = Effect.fn("ForkBot.listBots")(function* () {
   const store = (yield* BotRuntime).existingStore();
-  const bots: ReadonlyArray<BotSummary> = yield* Effect.forEach(
-    yield* store?.listBots() ?? Effect.succeed([]),
-    Effect.fnUntraced(function* (bot) {
-      const last = (yield* store!.recentConversation(bot.id, 1))[0];
-      return {
-        id: bot.id,
-        name: bot.name,
-        modelSelection: bot.modelSelection,
-        working: (yield* store!.workingSince(bot.id)) !== null,
-        paused: bot.paused,
-        lastMessage: last
-          ? {
-              role: last.role,
-              text:
-                chatPreview(last.text) ||
-                attachmentPreview(last.attachments) ||
-                (last.renders?.[0]?.title ?? ""),
-              createdAt: last.createdAt,
-            }
-          : null,
-        unread: yield* store!.unseenCount(bot.id),
-        questions: (yield* store!.openQuestions(bot.id)).length,
-        workThreadId: bot.workProjectId === null ? null : bot.workThreadId,
-      };
-    }),
-  );
-  return { bots };
+  const rows = store === null ? [] : yield* store.listBotSummaries();
+  return {
+    bots: rows.map(({ last, ...bot }): BotSummary => ({
+      ...bot,
+      lastMessage: last === null ? null : summarizeMessage(last),
+    })),
+  };
 });
 
 const ACTIVITY_CHARS = 240;
@@ -281,39 +282,89 @@ const activityOf = (runtime: BotRuntime["Service"], botId: string, since: string
       };
 };
 
-const readBot = Effect.fn("ForkBot.readBot")(function* (params: URLSearchParams) {
+const readProfileFields = Effect.fn("ForkBot.readProfileFields")(function* (botId: string) {
   const runtime = yield* BotRuntime;
-  const bot = yield* requireBot(params.get("botId") ?? "");
-  const store = yield* runtime.store;
-  const since = yield* store.workingSince(bot.id);
   return {
-    // A count from an earlier day is spent: today starts at zero.
-    bot: {
-      ...bot,
-      workThreadId: bot.workProjectId === null ? null : bot.workThreadId,
-      turnsToday:
-        bot.lastTurnDay ===
-        localDay(yield* DateTime.nowInCurrentZone.pipe(DateTime.withCurrentZoneLocal))
-          ? bot.turnsToday
-          : 0,
-    },
-    role: yield* runtime.files.readRole(runtime.botsDir, bot.id),
-    workingSince: since,
-    activity: activityOf(runtime, bot.id, since),
-    ...(yield* store.chatPage(bot.id, CHAT_PAGE)),
-    notebook: yield* readNotebook(bot.id),
-    questions: yield* store.openQuestions(bot.id),
-    workspacePath: runtime.files.workspacePath(runtime.botsDir, bot.id),
-    notesPath: runtime.files.notesPath(runtime.botsDir, bot.id),
-    notes: yield* runtime.files.listNotes(runtime.botsDir, bot.id),
-    skills: yield* runtime.files.listSkills(runtime.botsDir, bot.id),
-    // For its settings: the environment's connector instances, with what each kind adds.
+    role: yield* runtime.files.readRole(runtime.botsDir, botId),
+    notebook: yield* readNotebook(botId),
+    notesPath: runtime.files.notesPath(runtime.botsDir, botId),
+    notes: yield* runtime.files.listNotes(runtime.botsDir, botId),
+    skills: yield* runtime.files.listSkills(runtime.botsDir, botId),
     connectors: yield* Effect.forEach(yield* listInstances(), ({ connector, instance }) =>
       (connector.info?.(instance.id) ?? Effect.succeed({})).pipe(
         Effect.map((info) => ({ ...instance, info })),
       ),
     ),
   };
+});
+
+const profileHeader = Effect.fn("ForkBot.profileHeader")(function* (bot: Bot) {
+  const today = localDay(yield* DateTime.nowInCurrentZone.pipe(DateTime.withCurrentZoneLocal));
+  return {
+    createdAt: bot.createdAt,
+    workProjectId: bot.workProjectId,
+    settings: bot.settings,
+    lastTurnDay: bot.lastTurnDay,
+    turnsToday: bot.lastTurnDay === today ? bot.turnsToday : 0,
+  };
+});
+
+const readChatFields = Effect.fn("ForkBot.readChatFields")(function* (
+  botId: string,
+  since: string | null,
+) {
+  const runtime = yield* BotRuntime;
+  const store = yield* runtime.store;
+  return {
+    workingSince: since,
+    activity: activityOf(runtime, botId, since),
+    ...(yield* store.chatPage(botId, CHAT_PAGE)),
+    questions: yield* store.openQuestions(botId),
+    workspacePath: runtime.files.workspacePath(runtime.botsDir, botId),
+  };
+});
+
+const readChatView = Effect.fn("ForkBot.readChatView")(function* (params: URLSearchParams) {
+  const runtime = yield* BotRuntime;
+  const botId = params.get("botId") ?? "";
+  const header = yield* runtime.existingStore()?.getBotChatHeader(botId) ?? Effect.succeed(null);
+  if (header === null) return yield* notFound();
+  return { bot: header.bot, ...(yield* readChatFields(botId, header.workingSince)) };
+});
+
+const readBot = Effect.fn("ForkBot.readBot")(function* (params: URLSearchParams) {
+  const bot = yield* requireBot(params.get("botId") ?? "");
+  const header = yield* profileHeader(bot);
+  const store = yield* (yield* BotRuntime).store;
+  const chat = yield* readChatFields(bot.id, yield* store.workingSince(bot.id));
+  const profile = yield* readProfileFields(bot.id);
+  return {
+    bot: {
+      ...bot,
+      workThreadId: bot.workProjectId === null ? null : bot.workThreadId,
+      turnsToday: header.turnsToday,
+    },
+    role: profile.role,
+    workingSince: chat.workingSince,
+    activity: chat.activity,
+    chat: chat.chat,
+    hasOlder: chat.hasOlder,
+    beforeSeq: chat.beforeSeq,
+    notebook: profile.notebook,
+    questions: chat.questions,
+    workspacePath: chat.workspacePath,
+    notesPath: profile.notesPath,
+    notes: profile.notes,
+    skills: profile.skills,
+    connectors: profile.connectors,
+  };
+});
+
+const readProfile = Effect.fn("ForkBot.readProfile")(function* (params: URLSearchParams) {
+  const input = yield* decode(Schema.Struct({ botId: Schema.String }), Object.fromEntries(params));
+  if (input.botId.trim() === "") return yield* badRequest("Name a bot.", "botId");
+  const bot = yield* requireBot(input.botId);
+  return { bot: yield* profileHeader(bot), ...(yield* readProfileFields(bot.id)) };
 });
 
 const ChatPageInput = Schema.Struct({
@@ -452,7 +503,7 @@ const saveRole = Effect.fn("ForkBot.saveRole")(function* (input: unknown) {
     .writeRole(runtime.botsDir, bot.id, decoded.role)
     .pipe(Effect.mapError((cause) => new BotOperationError({ stage: "save-role", cause })));
   yield* (yield* runtime.store).enqueue(bot.id, "The user edited your role.", false, yield* nowIso);
-  runtime.publish(bot.id);
+  runtime.publish(bot.id, "profile");
   return {};
 });
 
@@ -491,7 +542,7 @@ const sendMessage = Effect.fn("ForkBot.sendMessage")(function* (input: unknown) 
   const text = decoded.text.trim();
   const attachments = decoded.attachments ?? [];
   const messageId = newId("msg");
-  const steered = yield* runtime.turnLock.withPermit(
+  yield* runtime.turnLock.withPermit(
     Effect.gen(function* () {
       const bot = yield* requireBot(decoded.botId);
       if (text.length > MESSAGE_CHARS) {
@@ -516,38 +567,78 @@ const sendMessage = Effect.fn("ForkBot.sendMessage")(function* (input: unknown) 
         text,
         createdAt: yield* nowIso,
       };
-      const savedAttachments = yield* Effect.uninterruptibleMask((restore) =>
+      yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           if (attachments.length === 0) {
             yield* store.addChat(message);
-            return attachments;
-          }
-          const threadId = bot.workThreadId ?? newId("fork-bot");
-          if (bot.workThreadId === null) yield* store.setWorkThread(bot.id, threadId, null);
-          const claimed = yield* restore(
-            AttachmentClaims.claimPendingAttachments({ threadId, attachments }),
-          ).pipe(
-            Effect.mapError((cause) =>
-              badRequest("Could not claim the message attachments.", "attachments", cause),
-            ),
-          );
-          yield* store
-            .addChat({ ...message, attachments: claimed.attachments })
-            .pipe(
-              Effect.onError(() =>
-                AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths),
+          } else {
+            const threadId = bot.workThreadId ?? newId("fork-bot");
+            if (bot.workThreadId === null) yield* store.setWorkThread(bot.id, threadId, null);
+            const claimed = yield* restore(
+              AttachmentClaims.claimPendingAttachments({ threadId, attachments }),
+            ).pipe(
+              Effect.mapError((cause) =>
+                badRequest("Could not claim the message attachments.", "attachments", cause),
               ),
             );
-          return claimed.attachments;
+            yield* store
+              .addChat({ ...message, attachments: claimed.attachments })
+              .pipe(
+                Effect.onError(() =>
+                  AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths),
+                ),
+              );
+          }
+          runtime.publish(bot.id, "chat");
+          // Register while still holding the insert lock, in persisted chat order.
+          yield* runtime.scheduleMessageDelivery(bot.id, deliverMessage(bot.id, messageId));
         }),
       );
-      runtime.publish(bot.id);
-      return yield* steer(bot, messageId, text, savedAttachments);
     }),
   );
-  if (!steered) yield* wake(decoded.botId);
   return { messageId };
 });
+
+const deliverMessage = Effect.fn("ForkBot.deliverMessage")(
+  function* (botId: string, messageId: string) {
+    const runtime = yield* BotRuntime;
+    const steered = yield* runtime.turnLock.withPermit(
+      Effect.gen(function* () {
+        const store = yield* runtime.store;
+        const bot = yield* store.getBot(botId);
+        if (bot === null) return true;
+        const message = yield* store.waitingMessage(botId, messageId);
+        // An earlier wake may already have taken this message into its packet.
+        if (message === null) return true;
+        return yield* steer(bot, messageId, message.text, message.attachments ?? []);
+      }),
+    );
+    if (!steered) yield* wake(botId);
+  },
+  (effect, botId, messageId) =>
+    effect.pipe(
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+        return Effect.gen(function* () {
+          const runtime = yield* BotRuntime;
+          yield* Effect.logWarning("A bot message could not be delivered.", {
+            botId,
+            messageId,
+            cause,
+          });
+          yield* runtime.turnLock
+            .withPermit(
+              Effect.gen(function* () {
+                if ((yield* (yield* runtime.store).getBot(botId)) !== null) {
+                  yield* postError(botId, "Could not deliver the message to the bot.");
+                }
+              }),
+            )
+            .pipe(Effect.ignoreCause({ log: true }));
+        });
+      }),
+    ),
+);
 
 const activeSteeringAcceptsAttachments = Effect.fn("ForkBot.activeSteeringAcceptsAttachments")(
   function* (turn: Turn) {
@@ -602,7 +693,7 @@ const steer = Effect.fn("ForkBot.steer")(function* (
   );
   if (Result.isFailure(sent) || sent.success.delivery !== "steered") return false;
   yield* store.markAnswered(bot.id, turn.runId, [messageId]);
-  runtime.publish(bot.id);
+  runtime.publish(bot.id, "chat");
   return true;
 });
 
@@ -615,7 +706,7 @@ const postError = Effect.fn("ForkBot.postError")(function* (botId: string, text:
     text,
     createdAt: yield* nowIso,
   });
-  runtime.publish(botId);
+  runtime.publish(botId, "chat");
 });
 
 /** The bot's chosen mode, or the broadest narrower one its provider offers. */
@@ -742,7 +833,7 @@ const toolCommand = (runtime: BotRuntime["Service"], botId: string) =>
 /** Starts a turn when the user wrote or something that wakes the bot is queued, unless one runs. */
 const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
   const runtime = yield* BotRuntime;
-  const failure = yield* runtime.turnLock.withPermit(
+  yield* runtime.turnLock.withPermit(
     Effect.gen(function* () {
       const store = yield* runtime.store;
       const bot = yield* store.getBot(botId);
@@ -762,11 +853,10 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
       yield* runtime.ensureCli;
       yield* runtime.files.writeToken(runtime.botsDir, botId);
       yield* runtime.files.ensureWorkspace(runtime.botsDir, botId);
-      const answered = (
-        yield* store.recentConversation(botId, RECENT_CHAT_LIMIT + waiting.length)
-      ).filter(
-        (message) => !waiting.some((candidate) => candidate.id === message.id),
-      );
+      const answered = (yield* store.recentConversation(
+        botId,
+        RECENT_CHAT_LIMIT + waiting.length,
+      )).filter((message) => !waiting.some((candidate) => candidate.id === message.id));
       // A new day starts a fresh provider session; the full packet carries all a turn needs. So
       // does a move to another provider, rather than handing it this session's transcript.
       const seenModel = yield* store.seenModel(botId);
@@ -829,9 +919,8 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
       yield* store.countTurn(botId, today);
       runtime.publish(botId);
       return null;
-    }),
+    }).pipe(Effect.tap((failure) => (failure === null ? Effect.void : postError(botId, failure)))),
   );
-  if (failure !== null) yield* postError(botId, failure);
 });
 
 /** The text a run ended with: its last assistant message that has any. */
@@ -988,15 +1077,20 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
     }),
   );
   if (!ended) return;
-  runtime.publish(botId);
+  runtime.publish(botId, "chat");
   yield* wake(botId);
 });
 
 /** Queues an event for the bot and wakes it if the event should. */
-const notify = Effect.fn("ForkBot.notify")(function* (botId: string, text: string, wakes: boolean) {
+const notify = Effect.fn("ForkBot.notify")(function* (
+  botId: string,
+  text: string,
+  wakes: boolean,
+  scope?: BotScope,
+) {
   const runtime = yield* BotRuntime;
   yield* (yield* runtime.store).enqueue(botId, text, wakes, yield* nowIso);
-  runtime.publish(botId);
+  runtime.publish(botId, scope);
   if (wakes) yield* wake(botId);
 });
 
@@ -1009,13 +1103,14 @@ const fireDueRoutines = Effect.fn("ForkBot.fireDueRoutines")(function* (at?: Dat
   for (const botId of yield* store.setAsideStale(
     DateTime.formatIso(DateTime.subtractDuration(now, SET_ASIDE_AFTER_DAYS * 86_400_000)),
   )) {
-    runtime.publish(botId);
+    runtime.publish(botId, "profile");
   }
   for (const question of yield* store.expireQuestions(DateTime.formatIso(now))) {
     yield* notify(
       question.botId,
       `Your question ${question.id} lapsed unanswered after 24 hours; it did not run. Ask again only if it still holds.`,
       false,
+      "chat",
     );
   }
   for (const routine of yield* store.listRoutines()) {
@@ -1062,6 +1157,7 @@ const fireRoutine = Effect.fn("ForkBot.fireRoutine")(function* (
     botId,
     `Routine ${routine.id} "${routine.title}" is due.${late} ${routine.prompt}`,
     true,
+    manual ? "chat" : undefined,
   );
   return true;
 });
@@ -1094,7 +1190,7 @@ const reopenItem = Effect.fn("ForkBot.reopenItem")(function* (input: unknown) {
       message: "That item does not exist.",
     });
   }
-  runtime.publish(bot.id);
+  runtime.publish(bot.id, "profile");
   return {};
 });
 
@@ -1111,7 +1207,7 @@ const forgetMemory = Effect.fn("ForkBot.forgetMemory")(function* (input: unknown
       message: "That memory does not exist.",
     });
   }
-  runtime.publish(bot.id);
+  runtime.publish(bot.id, "profile");
   return {};
 });
 
@@ -1144,7 +1240,7 @@ const moveMemoryToRole = Effect.fn("ForkBot.moveMemoryToRole")(function* (input:
     false,
     yield* nowIso,
   );
-  runtime.publish(bot.id);
+  runtime.publish(bot.id, "profile");
   return {};
 });
 
@@ -1179,7 +1275,7 @@ const markSeen = Effect.fn("ForkBot.markSeen")(function* (input: unknown) {
   const runtime = yield* BotRuntime;
   const decoded = yield* decode(SeenInput, input);
   const bot = yield* requireBot(decoded.botId);
-  if (yield* (yield* runtime.store).markSeen(bot.id)) runtime.publish(bot.id);
+  if (yield* (yield* runtime.store).markSeen(bot.id)) runtime.publish(bot.id, "chat");
   return {};
 });
 
@@ -1191,7 +1287,7 @@ const setPaused = Effect.fn("ForkBot.setPaused")(function* (input: unknown) {
   const decoded = yield* decode(PauseInput, input);
   const bot = yield* requireBot(decoded.botId);
   yield* (yield* runtime.store).setPaused(bot.id, decoded.paused);
-  runtime.publish(bot.id);
+  runtime.publish(bot.id, "chat");
   if (!decoded.paused) yield* wake(bot.id);
   return {};
 });
@@ -1301,7 +1397,10 @@ const saveSettings = Effect.fn("ForkBot.saveSettings")(function* (input: unknown
   for (const { connector, instance } of saved) {
     if (connector.afterSave !== undefined) yield* connector.afterSave(bot.id, instance.id);
   }
-  runtime.publish(bot.id);
+  runtime.publish(
+    bot.id,
+    name !== bot.name || !sameModel(modelSelection, bot.modelSelection) ? undefined : "profile",
+  );
   // A raised budget may let a held wake run now.
   yield* wake(bot.id);
   return {};
@@ -1347,6 +1446,7 @@ const handBack = Effect.fn("ForkBot.handBack")(function* (input: unknown) {
     bot.id,
     `The user handed thread ${owned.threadId}${owned.itemId === null ? "" : ` (item #${owned.itemId})`} back to you. Read it to see what they did, then carry on.`,
     true,
+    owned.follow === "now" ? undefined : "profile",
   );
   return {};
 });
@@ -1366,6 +1466,8 @@ const makeCore = Effect.gen(function* () {
       readNotebook: bind(readNotebook),
       listBots: bind(listBots),
       readBot: bind(readBot),
+      readChatView: bind(readChatView),
+      readProfile: bind(readProfile),
       readChatPage: bind(readChatPage),
       readNote: bind(readNote),
       createBot: bind(createBot),

@@ -577,5 +577,6 @@ const fireMention = Effect.fn("ForkBot.fireMention")(function* (
       `Read around it with \`${command} read ${mark.conversationId}\` (add --root <thread> for a thread). Then tell the user what needs them, draft a reply with \`${command} send\`, or start a thread for real work; end with NO_REPLY when it needs nothing.`,
     ].join("\n"),
     true,
+    "chat",
   );
 });

@@ -10,13 +10,13 @@ import type {
   BotActivity,
   BotChatMessage,
   BotChatRow,
-  BotDetail,
+  BotChatView,
   BotQuestion,
   PendingBotMessage,
   ShownBotMessage,
 } from "@t3tools/fork-client/bots";
 import { botFailureTime, groupBotChat, withPendingMessages } from "@t3tools/fork-client/bots";
-import type { ForkEvent } from "@t3tools/fork-client/sse";
+import { invalidatesBot } from "@t3tools/fork-client/sse";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type * as React from "react";
@@ -121,10 +121,10 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
   const listRef = useRef<LegendListRef>(null);
 
-  const detail = useForkResource<BotDetail>(
+  const detail = useForkResource<BotChatView>(
     environmentId,
-    `/bots/bot?botId=${encodeURIComponent(botId)}`,
-    (event: ForkEvent) => event.type === "bots" && event.botId === botId,
+    `/bots/bot?botId=${encodeURIComponent(botId)}&view=chat`,
+    (event) => invalidatesBot(event, botId, "chat"),
   );
   const data = detail.data;
   const paging = useBotChatPaging(environmentId, botId, data, forkRequest);
@@ -175,7 +175,6 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
     setPending((current) =>
       current.map((entry) => (entry.key === key ? { ...entry, messageId } : entry)),
     );
-    detail.refresh();
   };
   const reportSendError = (message: string | null, pendingKey?: string) => {
     if (pendingKey !== undefined)
@@ -187,10 +186,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
     void forkRequest(environmentId, "/bots/pause", {
       method: "POST",
       body: { botId, paused },
-    }).then(
-      () => detail.refresh(),
-      (cause: unknown) => setError(asForkError(cause).message),
-    );
+    }).catch((cause: unknown) => setError(asForkError(cause).message));
   };
 
   const workThreadId = data?.bot.workThreadId ?? null;
@@ -386,7 +382,6 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                   botId={botId}
                   question={question}
                   more={(data?.questions.length ?? 1) - 1}
-                  onAnswered={detail.refresh}
                 />
               ) : null}
               {data?.bot.paused ? (
@@ -427,10 +422,10 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
 function usePushedActivity(
   environmentId: EnvironmentId,
   botId: string,
-  data: BotDetail | null,
+  data: BotChatView | null,
 ): BotActivity | null {
   const [pushed, setPushed] = useState<{
-    readonly read: BotDetail | null;
+    readonly read: BotChatView | null;
     readonly activity: BotActivity;
   } | null>(null);
   const onActivity = useEffectEvent((activity: BotActivity) => setPushed({ read: data, activity }));
@@ -647,7 +642,7 @@ function chatTime(iso: string) {
 function WorkingRow(props: {
   readonly environmentId: EnvironmentId;
   readonly botId: string;
-  readonly data: BotDetail;
+  readonly data: BotChatView;
   readonly onOpen: (threadId: string) => void;
 }) {
   const activity = usePushedActivity(props.environmentId, props.botId, props.data);
@@ -689,7 +684,6 @@ function QuestionCard(props: {
   readonly botId: string;
   readonly question: BotQuestion;
   readonly more: number;
-  readonly onAnswered: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -702,7 +696,7 @@ function QuestionCard(props: {
     await forkRequest(props.environmentId, "/bots/question/answer", {
       method: "POST",
       body: { botId: props.botId, questionId: props.question.id, approve },
-    }).then(props.onAnswered, (cause: unknown) => {
+    }).catch((cause: unknown) => {
       setError(asForkError(cause).message);
       setBusy(false);
     });

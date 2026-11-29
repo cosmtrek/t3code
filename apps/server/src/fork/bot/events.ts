@@ -59,6 +59,7 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
       botId,
       `${describe(owned)} waits for ${what}. Only the user can answer it in the thread: tell them.`,
       true,
+      "profile",
     );
     return;
   }
@@ -76,6 +77,7 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
       botId,
       `The user took over ${describe(owned).toLowerCase()}. Leave it to them until they hand it back.`,
       false,
+      owned.follow === "now" ? undefined : "profile",
     );
   }
   const takenOver = owned.takenOver || takenNow;
@@ -90,7 +92,7 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
       },
       yield* nowIso,
     );
-    runtime.publish(botId);
+    runtime.publish(botId, owned.follow === "now" && !takenOver ? undefined : "profile");
     return;
   }
 
@@ -102,7 +104,7 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
       { status: change.status, lastRunKey: key },
       yield* nowIso,
     );
-    runtime.publish(botId);
+    runtime.publish(botId, "profile");
     return;
   }
   yield* store.updateThread(owned.threadId, { lastRunKey: key }, yield* nowIso);
@@ -114,13 +116,16 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
     .replyOf(owned.projectId, owned.threadId, change.runId)
     .pipe(Effect.orElseSucceed(() => null));
   // The status is recorded once the bot woke, so a bot taking up the answer stays working.
-  yield* bots.notify(botId, stoppedEvent(describe(owned), change.status, reply), wakes).pipe(
-    Effect.ensuring(
-      Effect.gen(function* () {
-        yield* store.updateThread(owned.threadId, { status: change.status }, yield* nowIso);
-      }).pipe(Effect.orDie),
-    ),
-  );
+  yield* bots
+    .notify(botId, stoppedEvent(describe(owned), change.status, reply), wakes, "profile")
+    .pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          yield* store.updateThread(owned.threadId, { status: change.status }, yield* nowIso);
+          runtime.publish(botId, owned.follow === "now" ? undefined : "profile");
+        }).pipe(Effect.orDie),
+      ),
+    );
 });
 
 export const followThreads = Effect.fn("ForkBot.followThreads")(function* <E, R>(

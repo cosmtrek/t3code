@@ -231,7 +231,7 @@ const gate = Effect.fn("ForkBot.gate")(function* (
     createdAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
     expiresAt: DateTime.formatIso(DateTime.makeUnsafe(now + QUESTION_TTL_MS)),
   });
-  runtime.publish(call.bot);
+  runtime.publish(call.bot, "chat");
   return `Not done yet: the user must approve this (question ${id}). Approving runs exactly this command; you hear the answer on a later turn, and the question lapses after 24 hours. Say why you need it in your reply, then end your turn.`;
 });
 
@@ -268,13 +268,13 @@ const routineCommand = Effect.fn("ForkBot.routineCommand")(function* (
       schedule,
       nextDueAt: nextDueAt(schedule, now)?.pipe(DateTime.formatIso) ?? null,
     });
-    runtime.publish(botId);
+    runtime.publish(botId, "profile");
     return `Routine ${id} added: ${describeSchedule(schedule)}.`;
   }
   const id = yield* idOf(rest[0], "routine");
   if (sub === "remove") {
     if (!(yield* store.removeRoutine(botId, id))) return yield* fail(`You have no routine ${id}.`);
-    runtime.publish(botId);
+    runtime.publish(botId, "profile");
     return `Routine ${id} removed.`;
   }
   if (sub !== "edit") return yield* fail("routine add | edit | remove | list");
@@ -290,7 +290,7 @@ const routineCommand = Effect.fn("ForkBot.routineCommand")(function* (
       : {}),
   });
   if (!changed) return yield* fail(`You have no routine ${id}.`);
-  runtime.publish(botId);
+  runtime.publish(botId, "profile");
   return `Routine ${id} updated.`;
 });
 
@@ -456,7 +456,7 @@ export const makeToolOperations = ({
     const store = yield* runtime.store;
     const at = yield* nowIso;
     const touched = (output: string) => {
-      runtime.publish(botId);
+      runtime.publish(botId, "profile");
       return output;
     };
 
@@ -479,7 +479,8 @@ export const makeToolOperations = ({
         const posts = bot === null || turn === null ? [said] : yield* withShown(bot, turn, said);
         for (const post of posts) yield* store.addChat(post);
         yield* store.markSaid(botId);
-        return touched("Posted.");
+        runtime.publish(botId, "chat");
+        return "Posted.";
       }
       case "notebook":
         return renderNotebook(yield* readNotebook(botId));
@@ -738,7 +739,7 @@ export const makeToolOperations = ({
             ),
           );
           if (itemId !== null) yield* store.updateItem(botId, itemId, {}, yield* nowIso);
-          runtime.publish(botId);
+          runtime.publish(botId, follow === "now" ? undefined : "profile");
           return `Thread ${threadId} started in ${project.title}. ${
             follow === "now"
               ? "It will wake you when it stops; meanwhile the chat shows the user its progress. End your turn now, with NO_REPLY unless you have more to tell them."
@@ -862,6 +863,7 @@ export const makeToolOperations = ({
         question.botId,
         `The user declined your question ${question.id}; it did not run.`,
         true,
+        "chat",
       );
       return {};
     }
@@ -889,6 +891,7 @@ export const makeToolOperations = ({
         ? `The user approved your question ${question.id}, and it ran: ${outcome.output}`
         : `The user approved your question ${question.id}, but it failed: ${outcome.output}`,
       true,
+      "chat",
     );
     return { ok: outcome.ok, output: outcome.output };
   });

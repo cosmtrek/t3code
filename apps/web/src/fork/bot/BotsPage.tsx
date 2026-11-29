@@ -130,16 +130,17 @@ import type {
   BotActivity,
   BotConnectorInstance,
   BotConnectorSettings,
-  BotDetail,
+  BotChatView,
+  BotProfile,
   BotNotebook,
   BotPermission,
   BotQuestion,
   BotSettings,
-  BotSummary,
   PendingBotMessage,
   ShownBotMessage,
 } from "@t3tools/fork-client/bots";
 import {
+  embeddedBotProfile,
   botFailureTime,
   groupBotChat,
   pendingBotMessage,
@@ -148,7 +149,9 @@ import {
 import { TimelineSystemDivider } from "../../components/chat/TimelineSystemDivider";
 import { useProject, useQuietThreadShell } from "../../state/entities";
 import { botStep } from "./botStep";
-import { subscribeToForkEvents, useForkResource, type ForkEvent } from "../useForkResource";
+import { subscribeToForkEvents, useForkResource, type ForkResource } from "../useForkResource";
+import { invalidatesBot } from "@t3tools/fork-client/sse";
+import { useBotListing } from "./botListings";
 import { useBotChatPaging } from "@t3tools/fork-client/useBotChatPaging";
 import { BotComposer, type BotComposerHandle } from "./BotComposer";
 import { BotAvatar } from "./BotAvatar";
@@ -177,8 +180,6 @@ const store = (key: string, value: string) => {
     // Private mode: the choice lasts for this page only.
   }
 };
-
-const isBotEvent = (event: ForkEvent) => event.type === "bots";
 
 const errorText = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 
@@ -254,11 +255,7 @@ function EnvironmentBots({
   readonly botId: string | null;
 }) {
   const navigate = useNavigate();
-  const listing = useForkResource<{ bots: ReadonlyArray<BotSummary> }>(
-    environmentId,
-    "/bots",
-    isBotEvent,
-  );
+  const listing = useBotListing(environmentId);
   const [creating, setCreating] = useState(false);
   const bots = listing.data?.bots ?? [];
   const bot = bots.find((candidate) => candidate.id === botId) ?? bots[0] ?? null;
@@ -457,10 +454,10 @@ export function BotChat({
   const navigate = useNavigate();
   const trigger = useSideThreadTrigger();
   const formatTimestamp = useFormatTimestamp();
-  const detail = useForkResource<BotDetail>(
+  const detail = useForkResource<BotChatView>(
     environmentId,
-    `/bots/bot?botId=${encodeURIComponent(botId)}`,
-    (event) => isBotEvent(event) && event.botId === botId,
+    `/bots/bot?botId=${encodeURIComponent(botId)}&view=chat`,
+    (event) => invalidatesBot(event, botId, "chat"),
   );
   const composerRef = useRef<BotComposerHandle>(null);
   const [chatViewport, setChatViewport] = useState<HTMLDivElement | null>(null);
@@ -513,6 +510,15 @@ export function BotChat({
   const workThreadId = data?.bot.workThreadId ?? null;
   const cwd = data?.workspacePath;
   const files = useBotFiles(environmentId, botId, workThreadId, cwd);
+  const embeddedProfile = embeddedBotProfile(data);
+  const profile = useForkResource<BotProfile>(
+    environmentId,
+    data && !embeddedProfile && (editingSettings || (notebookOpen && files.profileSelected))
+      ? `/bots/profile?botId=${encodeURIComponent(botId)}`
+      : null,
+    (event) => invalidatesBot(event, botId, "profile"),
+  );
+  const profileData = embeddedProfile ?? profile.data;
   const [fileOpenedOverlay, setFileOpenedOverlay] = useState(false);
   const openFileInPanel = (path: string, line?: number) => {
     if (!wide && !notebookOpen) setFileOpenedOverlay(true);
@@ -541,7 +547,6 @@ export function BotChat({
       setPending((current) =>
         current.map((other) => (other.key === entry.key ? { ...other, messageId } : other)),
       );
-      void detail.refresh();
       return null;
     } catch (cause) {
       const error = errorText(cause);
@@ -795,26 +800,49 @@ export function BotChat({
             }
           }}
         >
-          <NotebookPanel
-            environmentId={environmentId}
-            detail={data}
-            onOpenThread={openThread}
-            onOpenSettings={() => setEditingSettings(true)}
-          />
+          {profileData ? (
+            <NotebookPanel
+              environmentId={environmentId}
+              botId={botId}
+              detail={profileData}
+              onOpenThread={openThread}
+              onOpenSettings={() => setEditingSettings(true)}
+            />
+          ) : (
+            <BotProfileStatus profile={profile} />
+          )}
         </BotFilePanel>
       ) : null}
       {editingSettings && data ? (
-        <SettingsDialog
-          key={data.bot.id}
-          environmentId={environmentId}
-          bot={data.bot}
-          connectors={data.connectors}
-          onDelete={() => {
-            setEditingSettings(false);
-            setDeleting(true);
-          }}
-          onClose={() => setEditingSettings(false)}
-        />
+        profileData ? (
+          <SettingsDialog
+            key={data.bot.id}
+            environmentId={environmentId}
+            bot={{ ...data.bot, ...profileData.bot }}
+            connectors={profileData.connectors}
+            onDelete={() => {
+              setEditingSettings(false);
+              setDeleting(true);
+            }}
+            onClose={() => setEditingSettings(false)}
+          />
+        ) : (
+          <Dialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setEditingSettings(false);
+            }}
+          >
+            <DialogPopup>
+              <DialogHeader>
+                <DialogTitle>Settings</DialogTitle>
+              </DialogHeader>
+              <DialogPanel>
+                <BotProfileStatus profile={profile} />
+              </DialogPanel>
+            </DialogPopup>
+          </Dialog>
+        )
       ) : null}
       {deleting && data ? (
         <DeleteBotDialog
@@ -833,7 +861,7 @@ function BotHeaderDetails({
   data,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly data: BotDetail;
+  readonly data: BotChatView;
 }) {
   const { environments } = useEnvironments();
   const connected = useConnectedEnvironmentIds();
@@ -897,12 +925,12 @@ function WorkingRow({
   readonly environmentId: EnvironmentId;
   readonly since: string;
   readonly botId: string;
-  readonly data: BotDetail;
+  readonly data: BotChatView;
   readonly onOpen: OpenBotThread;
 }) {
   // Pushed between reads; a newer read carries the line too, so it wins.
   const [pushed, setPushed] = useState<{
-    readonly read: BotDetail;
+    readonly read: BotChatView;
     readonly activity: BotActivity;
   } | null>(null);
   const onActivity = useEffectEvent((activity: BotActivity) => setPushed({ read: data, activity }));
@@ -1308,19 +1336,37 @@ function CopyPathButton({ path }: { readonly path: string }) {
   );
 }
 
+function BotProfileStatus({ profile }: { readonly profile: ForkResource<BotProfile> }) {
+  return profile.error ? (
+    <Alert variant="error">
+      <AlertDescription>{profile.error.message}</AlertDescription>
+      <AlertAction>
+        <Button size="xs" variant="ghost" onClick={() => void profile.refresh()}>
+          Retry
+        </Button>
+      </AlertAction>
+    </Alert>
+  ) : (
+    <div className="flex justify-center p-4">
+      <Spinner />
+    </div>
+  );
+}
+
 function NotebookPanel({
   environmentId,
+  botId,
   detail,
   onOpenThread,
   onOpenSettings,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly detail: BotDetail;
+  readonly botId: string;
+  readonly detail: BotProfile;
   readonly onOpenThread: OpenBotThread;
   readonly onOpenSettings: () => void;
 }) {
   const { notebook, role } = detail;
-  const botId = detail.bot.id;
   const [error, setError] = useState<string | null>(null);
   const [openFile, setOpenFile] = useState<OpenFile | null>(null);
   // One action at a time: a second click while one runs would fire it twice.
@@ -1637,7 +1683,7 @@ function NoteDialog({
   const note = useForkResource<{ name: string; text: string }>(
     environmentId,
     `/bots/note?botId=${encodeURIComponent(botId)}&kind=${file.kind}&name=${encodeURIComponent(file.name)}`,
-    (event) => isBotEvent(event) && event.botId === botId,
+    (event) => invalidatesBot(event, botId, "profile"),
   );
   return (
     <Dialog
@@ -1856,7 +1902,7 @@ function SettingsDialog({
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly bot: BotDetail["bot"];
+  readonly bot: BotChatView["bot"] & BotProfile["bot"];
   readonly connectors: ReadonlyArray<BotConnectorInstance>;
   readonly onDelete: () => void;
   readonly onClose: () => void;

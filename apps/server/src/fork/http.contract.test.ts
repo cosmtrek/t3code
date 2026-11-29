@@ -4,12 +4,14 @@ import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
+  ProviderInstanceId,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
+import * as Scope from "effect/Scope";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -28,6 +30,8 @@ import * as Artifacts from "./inbox/artifacts.ts";
 import * as InboxRuntime from "./inbox/InboxRuntime.ts";
 import * as BotFiles from "./bot/BotFiles.ts";
 import * as BotRuntime from "./bot/BotRuntime.ts";
+import * as BotStore from "./bot/store.ts";
+import * as Path from "effect/Path";
 import { routesLayer } from "./http.ts";
 
 const channel: Hub.ChannelView = {
@@ -49,6 +53,7 @@ const channel: Hub.ChannelView = {
 const scopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthSettingsWriteScope];
 const fixture = Effect.fn("Test.forkHttp")(function* (
   allowed: ReadonlyArray<AuthEnvironmentScope> = scopes,
+  seedBot = false,
 ) {
   const inboxListeners = new Set<(event: Hub.HubEvent) => void>();
   const botListeners = new Set<(event: BotRuntime.BotEvent) => void>();
@@ -83,21 +88,48 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
       };
     }),
   ).pipe(Layer.provide(hubLayer));
+  const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "t3-fork-http-contract-" });
   const dependencies = Layer.mergeAll(
     inboxLayer,
     Layer.effect(
       BotRuntime.BotRuntime,
       Effect.gen(function* () {
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const path = yield* Path.Path;
+        const botsDir = path.join(stateDir, "bots");
+        const files = yield* BotFiles.BotFiles;
+        const store = seedBot ? yield* BotStore.make(path.join(botsDir, "bots.sqlite")) : null;
+        if (store) {
+          yield* store.createBot(
+            {
+              id: "bot",
+              name: "Test bot",
+              modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
+              createdAt: "2026-11-29T00:00:00.000Z",
+            },
+            "approval-required",
+          );
+          yield* files.ensureWorkspace(botsDir, "bot");
+          yield* files.writeRole(botsDir, "bot", "Watch CI.");
+          yield* store.addChat({
+            id: "message",
+            botId: "bot",
+            role: "user",
+            text: "Hello",
+            createdAt: "2026-11-29T00:00:00.000Z",
+          });
+        }
         return {
-          files: yield* BotFiles.BotFiles,
-          botsDir: "/fixture/bots",
+          files,
+          botsDir,
           cliPath: "/fixture/bots/bin/t3bot",
           ensureCli: Effect.void,
-          existingStore: () => null,
-          store: Effect.die("The HTTP contract never opens the bot store."),
+          existingStore: () => store,
+          store: store ? Effect.succeed(store) : Effect.die("This fixture has no bot store."),
           active: yield* Latch.make(),
           turnLock: yield* Semaphore.make(1),
           threadStartLock: yield* Semaphore.make(1),
+          scheduleMessageDelivery: BotRuntime.makeMessageDelivery(yield* Scope.Scope),
           workThreads: new Map(),
           ownedThreads: new Map(),
           activity: new Map(),
@@ -112,7 +144,11 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
           },
         };
       }),
-    ).pipe(Layer.provide(BotFiles.layer.pipe(Layer.provide(NodeServices.layer)))),
+    ).pipe(
+      Layer.provide(BotFiles.layer),
+      Layer.provide(configLayer),
+      Layer.provide(NodeServices.layer),
+    ),
     Artifacts.layer.pipe(Layer.provide(NodeServices.layer)),
     Layer.mock(Project.ProjectService)({ listShells: () => Effect.succeed([]) }),
     Layer.mock(ThreadManagement.ThreadManagementService)({}),
@@ -122,9 +158,7 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),
     Layer.mock(DocumentText.DocumentText)({}),
     Layer.mock(ServerSettings.ServerSettingsService)({}),
-    ServerConfig.layerTest(process.cwd(), { prefix: "t3-fork-http-contract-" }).pipe(
-      Layer.provide(NodeServices.layer),
-    ),
+    configLayer.pipe(Layer.provide(NodeServices.layer)),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({
       authenticateWebSocketUpgrade: () =>
         Effect.succeed({
@@ -229,6 +263,16 @@ describe("fork HTTP contract", () => {
             { code: "not_found", message: "That bot does not exist." },
           ],
           [
+            yield* h.request("/bots/profile?botId="),
+            400,
+            { code: "bad_request", message: "Name a bot.", field: "botId" },
+          ],
+          [
+            yield* h.request("/bots/profile?botId=missing"),
+            404,
+            { code: "not_found", message: "That bot does not exist." },
+          ],
+          [
             yield* h.json("/bots/create", {}),
             400,
             { code: "bad_request", message: "The request is not valid." },
@@ -245,6 +289,69 @@ describe("fork HTTP contract", () => {
           expect(yield* Effect.promise(() => response.json())).toEqual(body);
         }
       }).pipe(Effect.scoped),
+  );
+
+  it.effect("serves chat and profile separately, preserving the original bot detail", () =>
+    Effect.gen(function* () {
+      const h = yield* fixture([AuthOrchestrationReadScope], true);
+      const get = (path: string) =>
+        h.request(path).pipe(
+          Effect.flatMap((response) => {
+            expect(response.status).toBe(200);
+            expect(response.headers.get("cache-control")).toBe("private, no-cache");
+            return Effect.promise(() => response.json() as Promise<Record<string, unknown>>);
+          }),
+        );
+      const full = yield* get("/bots/bot?botId=bot");
+      const chat = yield* get("/bots/bot?botId=bot&view=chat");
+      const profile = yield* get("/bots/profile?botId=bot");
+      expect(chat).toEqual({
+        bot: {
+          id: "bot",
+          name: "Test bot",
+          modelSelection: { instanceId: "test", model: "test" },
+          workThreadId: null,
+          paused: false,
+        },
+        workingSince: null,
+        activity: null,
+        chat: [
+          {
+            id: "message",
+            botId: "bot",
+            seq: 1,
+            role: "user",
+            text: "Hello",
+            createdAt: "2026-11-29T00:00:00.000Z",
+            turnRunId: null,
+          },
+        ],
+        hasOlder: false,
+        beforeSeq: null,
+        questions: [],
+        workspacePath: expect.stringMatching(/workspace$/),
+      });
+      expect(profile).toEqual({
+        bot: {
+          createdAt: "2026-11-29T00:00:00.000Z",
+          workProjectId: null,
+          lastTurnDay: null,
+          turnsToday: 0,
+          settings: expect.objectContaining({ turnsPerDay: 200 }),
+        },
+        role: "Watch CI.",
+        notebook: { items: [], threads: [], routines: [], memory: [] },
+        notesPath: expect.stringMatching(/notes$/),
+        notes: [],
+        skills: [],
+        connectors: expect.any(Array),
+      });
+      expect(full).toEqual({
+        ...chat,
+        ...profile,
+        bot: { ...(chat.bot as object), ...(profile.bot as object) },
+      });
+    }).pipe(Effect.scoped),
   );
 
   it.effect("keeps JSON and upload limits and media response headers", () =>
@@ -297,6 +404,8 @@ describe("fork HTTP contract", () => {
         ["/channels/save", "POST"],
         ["/inbox/read", "POST"],
         ["/bots/create", "POST"],
+        ["/bots/bot?botId=bot&view=chat", "GET"],
+        ["/bots/profile?botId=bot", "GET"],
         ["/inbox/events", "GET"],
       ] as const) {
         const response = yield* h.request(path, { method });
@@ -340,6 +449,9 @@ describe("fork HTTP contract", () => {
       expect(yield* read()).toBe('data: {"type":"inbox","channelId":"chat"}\n\n');
       for (const listener of h.botListeners) listener({ type: "bots", botId: "bot" });
       expect(yield* read()).toBe('data: {"type":"bots","botId":"bot"}\n\n');
+      for (const listener of h.botListeners)
+        listener({ type: "bots", botId: "bot", scope: "chat" });
+      expect(yield* read()).toBe('data: {"type":"bots","botId":"bot","scope":"chat"}\n\n');
       yield* Effect.promise(() => reader.cancel());
       expect(h.inboxListeners.size).toBe(0);
       expect(h.botListeners.size).toBe(0);

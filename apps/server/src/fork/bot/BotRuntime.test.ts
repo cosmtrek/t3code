@@ -67,6 +67,27 @@ describe("BotRuntime", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("interrupts delivery fibers when the runtime scope closes", () =>
+    Effect.gen(function* () {
+      const h = yield* setup;
+      const runtime = yield* h.build();
+      const started = yield* Deferred.make<void>();
+      const first = yield* Effect.scoped(
+        runtime.scheduleMessageDelivery(
+          "bot",
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        ),
+      );
+      yield* Deferred.await(started);
+      const deliverNext = vi.fn();
+      const next = yield* runtime.scheduleMessageDelivery("bot", Effect.sync(deliverNext));
+      yield* Scope.close(h.scope, Exit.void);
+      expect(Exit.isFailure(yield* Fiber.await(first))).toBe(true);
+      expect(Exit.isFailure(yield* Fiber.await(next))).toBe(true);
+      expect(deliverNext).not.toHaveBeenCalled();
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("interrupts a pending store directory acquisition when its scope closes", () =>
     Effect.gen(function* () {
       const h = yield* setup;

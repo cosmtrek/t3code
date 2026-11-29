@@ -52,8 +52,7 @@ import { NEEDS_YOU_STATUSES, SIDEBAR_STATUS, StatusLabel } from "../inbox/Delega
 import { agoLabel, lastMessageLine, minuteToMs } from "../inbox/inboxView";
 import { useInboxOverviews } from "../inbox/useInboxOverviews";
 import { UnreadCount } from "../presentation";
-import { useEnvironmentReads } from "../useEnvironmentReads";
-import type { ForkEvent } from "../useForkResource";
+import { useBotListings } from "../bot/botListings";
 import { attentionItems, SIDEBAR_INBOX_ROWS, type AttentionItem } from "./sidebarAttention";
 
 export interface EnvironmentBots {
@@ -61,12 +60,6 @@ export interface EnvironmentBots {
   readonly label: string;
   readonly bots: ReadonlyArray<BotSummary>;
 }
-
-const toBots = (
-  body: { readonly bots: ReadonlyArray<BotSummary> },
-  environment: { readonly environmentId: EnvironmentId; readonly label: string },
-): EnvironmentBots => ({ ...environment, bots: body.bots });
-const isBotEvent = (event: ForkEvent) => event.type === "bots";
 
 /**
  * Each connected environment's bots (one without bots, another build, is left out), and the
@@ -76,7 +69,7 @@ export function useBotSidebar(threads: ReadonlyArray<EnvironmentThreadShell>): {
   readonly botListings: ReadonlyArray<EnvironmentBots>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
 } {
-  const botListings = useEnvironmentReads("/bots", toBots, isBotEvent);
+  const botListings = useBotListings();
   const hidden = botWorkThreadKeys(botListings).join("\n");
   return { botListings, threads: withoutThreads(threads, hidden) };
 }
@@ -265,9 +258,7 @@ function GroupRow({
           : "text-sidebar-foreground hover:bg-sidebar-row-hover",
       )}
     >
-      {avatar ? (
-        <span className="absolute top-1.5 left-1 flex">{avatar}</span>
-      ) : null}
+      {avatar ? <span className="absolute top-1.5 left-1 flex">{avatar}</span> : null}
       <span className="flex h-6 min-w-0 items-center gap-2.5">
         <span
           className={cn(
@@ -325,16 +316,27 @@ function botPreviewThreadPriority(status: SidebarThreadStatus | null) {
   return status === "working" || status === "preparing" ? 1 : 2;
 }
 
+type PreviewThreadLinks = NonNullable<BotSummary["lastMessage"]>["threadLinks"];
+
 const botPreviewThreadsAtom = Atom.family((key: string) => {
   const split = key.indexOf("\n");
   const environmentId = key.slice(0, split) as EnvironmentId;
-  const text = key.slice(split + 1);
+  const { text, threadLinks } = JSON.parse(key.slice(split + 1)) as {
+    text: string;
+    threadLinks?: PreviewThreadLinks;
+  };
   const links: Array<{ candidates: ReadonlyArray<ScopedThreadRef>; label: string | undefined }> =
     [];
-  replaceThreadLinks(text, (link, label) => {
-    links.push({ candidates: threadLinkCandidates(link, environmentId), label: label?.trim() });
-    return undefined;
-  });
+  if (threadLinks) {
+    for (const link of threadLinks) {
+      links.push({ candidates: threadLinkCandidates(link, environmentId), label: link.label });
+    }
+  } else {
+    replaceThreadLinks(text, (link, label) => {
+      links.push({ candidates: threadLinkCandidates(link, environmentId), label: label?.trim() });
+      return undefined;
+    });
+  }
 
   return Atom.make((get) => {
     const rows = new Map<
@@ -373,13 +375,15 @@ const botPreviewThreadsAtom = Atom.family((key: string) => {
 });
 
 function BotPreviewThreads({
-  text,
+  message,
   environmentId,
 }: {
-  text: string;
+  message: NonNullable<BotSummary["lastMessage"]>;
   environmentId: EnvironmentId;
 }) {
-  const rows = useAtomValue(botPreviewThreadsAtom(`${environmentId}\n${text}`));
+  const { text, threadLinks } = message;
+  const key = `${environmentId}\n${JSON.stringify(threadLinks ? { text: "", threadLinks } : { text })}`;
+  const rows = useAtomValue(botPreviewThreadsAtom(key));
   if (rows.length === 0) return null;
 
   return (
@@ -457,7 +461,7 @@ function BotRow({
           footer={
             message ? (
               <div className="border-t border-border/60 pt-2 text-xs text-muted-foreground">
-                <BotPreviewThreads text={message.text} environmentId={listing.environmentId} />
+                <BotPreviewThreads message={message} environmentId={listing.environmentId} />
                 <p className="line-clamp-3 whitespace-pre-wrap wrap-break-word">{preview}</p>
                 <div className="mt-1">{agoLabel(message.createdAt, now)}</div>
               </div>
