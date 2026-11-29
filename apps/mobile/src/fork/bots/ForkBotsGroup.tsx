@@ -222,7 +222,7 @@ function BotRow(props: {
     : appearance.mutedForegroundClassName;
 
   const content = (
-    <View className="flex-row items-center gap-3">
+    <View className="flex-row items-start gap-3">
       <View className="size-9 items-center justify-center rounded-full bg-primary/15">
         <Text
           className={cn(

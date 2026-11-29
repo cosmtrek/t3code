@@ -266,7 +266,7 @@ function GroupRow({
       )}
     >
       {avatar ? (
-        <span className="absolute inset-y-0 left-1 flex items-center">{avatar}</span>
+        <span className="absolute top-1.5 left-1 flex">{avatar}</span>
       ) : null}
       <span className="flex h-6 min-w-0 items-center gap-2.5">
         <span
