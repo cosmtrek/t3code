@@ -25,7 +25,7 @@ import { invalidatesBot } from "@t3tools/fork-client/sse";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type * as React from "react";
-import { memo, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { AppState, Platform, Pressable, View } from "react-native";
 import { useMessages } from "gt-react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
@@ -57,6 +57,8 @@ import { useEnvironments } from "../../state/environments";
 import { asForkError, forkRequest, subscribeToForkEvents } from "../forkApi";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useForkResource } from "../useForkResource";
+import { BotNotebookInspector } from "./BotNotebookRouteScreen";
+import { useOpenBotNotebook } from "./botNotebookNavigation";
 import { BotUserMarkdown } from "./BotUserMarkdown";
 import { BotComposer } from "./BotComposer";
 import { botFileLink } from "./botFileLink";
@@ -110,6 +112,8 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const navigation = useNavigation();
   const returnToList = useAndroidWorkspaceBack();
   const { layout } = useAdaptiveWorkspaceLayout();
+  const openNotebook = useOpenBotNotebook();
+  const [notebookInspector, setNotebookInspector] = useState(false);
   const openThreadRef = useOpenThreadLink(environmentId);
   const composerBottomInset = useComposerBottomInset();
   const deviceType = useDeviceType();
@@ -163,10 +167,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
     void tryOpenWebLink(href, "markdown-link");
   });
 
-  const rows = useMemo(
-    () => groupBotChat(withPendingMessages(persistedChat, pending), "last"),
-    [persistedChat, pending],
-  );
+  const rows = groupBotChat(withPendingMessages(persistedChat, pending), "last");
   // The server starts the bot's turn before it answers, so the message shows before that.
   const showPending = (entry: PendingBotMessage) => {
     const confirmedIds = new Set(persistedChat.map((message) => message.id));
@@ -221,10 +222,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
         ? CHAT_CONTENT_MAX_WIDTH
         : undefined;
   // LegendList does not invalidate visible rows when only the renderItem closure changes.
-  const listAppearance = useMemo(
-    () => ({ workThreadId, contentMaxWidth }),
-    [workThreadId, contentMaxWidth],
-  );
+  const listAppearance = { workThreadId, contentMaxWidth };
   const question = data?.questions[0] ?? null;
 
   return (
@@ -233,6 +231,13 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
         title={data?.bot.name ?? ""}
         subtitle={subtitle}
         onBack={layout.usesSplitView ? undefined : returnToList}
+        actions={[
+          {
+            accessibilityLabel: "Notebook",
+            icon: "book.closed",
+            onPress: () => openNotebook({ environmentId, botId }, () => setNotebookInspector(true)),
+          },
+        ]}
         menus={[
           {
             title: "Bot actions",
@@ -269,6 +274,13 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
           },
         ]}
       />
+      {notebookInspector ? (
+        <BotNotebookInspector
+          environmentId={environmentId}
+          botId={botId}
+          botName={data?.bot.name}
+        />
+      ) : null}
       <ScreenContent>
         {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
         {data ? (
@@ -488,7 +500,7 @@ type ChatLineProps = {
   readonly onPressPreview: (source: FilePreviewSource) => void;
 };
 
-const ChatRow = memo(function ChatRow({
+function ChatRow({
   row,
   workThreadId,
   openThread,
@@ -556,9 +568,9 @@ const ChatRow = memo(function ChatRow({
       <ChatLine {...lineProps} message={row.message} />
     </View>
   );
-});
+}
 
-const ChatLine = memo(function ChatLine(props: ChatLineProps) {
+function ChatLine(props: ChatLineProps) {
   const { message } = props;
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   const linkCustomization = useBotThreadLinkStatus(message.text, props.environmentId);
@@ -630,7 +642,7 @@ const ChatLine = memo(function ChatLine(props: ChatLineProps) {
       linkCustomization={linkCustomization}
     />
   );
-});
+}
 
 /** As a thread marks a new session, with the time the next message came. */
 function ChatDivider(props: { readonly children: React.ReactNode }) {

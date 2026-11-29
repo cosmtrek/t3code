@@ -3,6 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   botAttention,
   botFailureTime,
+  botNotebookThreadState,
+  botNotePath,
+  botScheduleLabel,
+  partitionBotNotebook,
   botRoutineNote,
   groupBotChat,
   botInitial,
@@ -14,6 +18,7 @@ import {
   withPendingMessages,
   type BotChatMessage,
   type BotChatPage,
+  type BotNotebook,
   type BotSummary,
 } from "./bots.ts";
 
@@ -338,4 +343,86 @@ it("includes a second date only when failures cross local midnight", () => {
   expect(botFailureTime(first, first, full, clock, utcDay)).toBe("29 Nov 20:21");
   expect(botFailureTime(first, second, full, clock, utcDay)).toBe("29 Nov 20:21–20:31");
   expect(botFailureTime(first, following, full, clock, utcDay)).toBe("29 Nov 20:21–30 Nov 20:31");
+});
+
+describe("Notebook", () => {
+  it("keeps taken-over threads visible, and folds finished threads only for open items or no item", () => {
+    const item = (
+      id: number,
+      status: BotNotebook["items"][number]["status"],
+      setAside = false,
+    ) => ({
+      id,
+      status,
+      setAside,
+      title: String(id),
+      note: "",
+      updatedAt: said.createdAt,
+    });
+    const thread = (
+      threadId: string,
+      itemId: number | null,
+      status: string,
+      takenOver = false,
+    ) => ({
+      threadId,
+      itemId,
+      status,
+      takenOver,
+      title: null,
+      createdAt: said.createdAt,
+      follow: "now" as const,
+    });
+    const waiting = item(1, "waiting");
+    const aside = item(2, "open", true);
+    const linked = thread("a", 1, "starting");
+    const owned = thread("b", 1, "completed", true);
+    const unlinked = thread("c", null, "waiting");
+    const stopped = thread("d", 1, "failed");
+    const finished = thread("e", null, "completed");
+    expect(
+      partitionBotNotebook({
+        items: [waiting, aside, item(3, "done"), item(4, "done", true)],
+        threads: [
+          linked,
+          owned,
+          unlinked,
+          stopped,
+          finished,
+          thread("f", 2, "running"),
+          thread("g", 3, "completed"),
+          thread("h", 99, "queued"),
+        ],
+        routines: [],
+        memory: [],
+      }),
+    ).toEqual({
+      open: [{ item: waiting, threads: [linked, owned] }],
+      setAside: [aside],
+      unlinked: [unlinked],
+      finished: [stopped, finished],
+    });
+    expect([linked, owned, stopped].map(({ status }) => botNotebookThreadState(status))).toEqual([
+      "active",
+      "finished",
+      "stopped",
+    ]);
+  });
+
+  it("formats interval and daily schedules, including selected weekdays and legacy daily data", () => {
+    expect(botScheduleLabel({ type: "every", minutes: 90 })).toBe("Every 90 min");
+    for (const weekdays of [[], [1, 2, 3, 4, 5, 6, 7]]) {
+      expect(botScheduleLabel({ type: "daily", time: "09:00", weekdays })).toBe("Daily 09:00");
+    }
+    expect(botScheduleLabel({ type: "daily", time: "09:00" })).toBe("Daily 09:00");
+    expect(botScheduleLabel({ type: "daily", time: "09:00", weekdays: [1, 5, 7] })).toBe(
+      "Mon, Fri, Sun 09:00",
+    );
+  });
+
+  it("encodes a note's bot and file name while preserving the server's kind", () => {
+    expect(botNotePath("bot/one", "shared-skill", "my skill & tools")).toBe(
+      "/bots/note?botId=bot%2Fone&kind=shared-skill&name=my%20skill%20%26%20tools",
+    );
+  });
 });

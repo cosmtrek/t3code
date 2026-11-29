@@ -1,0 +1,667 @@
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  botNotebookThreadState,
+  botNotePath,
+  botScheduleLabel,
+  type BotNotebook,
+  type BotNoteKind,
+  type BotProfile,
+} from "@t3tools/fork-client/bots";
+import { invalidatesBot } from "@t3tools/fork-client/sse";
+import { useRef, useState, type ReactNode } from "react";
+import { Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { AppBar } from "../../components/ui/AppBar";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { Menu } from "../../components/ui/Menu";
+import { ScreenContent } from "../../components/ui/ScreenContent";
+import { ScreenScrollView, ScreenScrollViewSurface } from "../../components/ui/ScreenScrollView";
+import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
+import { Inspector } from "../../features/layout/AdaptiveWorkspaceLayout";
+import { SettingsSection } from "../../features/settings/components/SettingsSection";
+import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
+import { cn } from "../../lib/cn";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
+import { relativeTime } from "../../lib/time";
+import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { forkRequest } from "../forkApi";
+import { useForkResource } from "../useForkResource";
+import { useListedBotName } from "./botListings";
+import {
+  botNotebookNextTime,
+  botNotebookView,
+  invalidatesBotNotebook,
+  runBotNotebookAction,
+  type BotNotebookAction,
+} from "./botNotebook";
+import type { BotNotebookParams } from "./botNotebookNavigation";
+
+type NotebookIdentity = { readonly environmentId: EnvironmentId; readonly botId: string };
+
+type NotebookFile = {
+  readonly kind: BotNoteKind;
+  readonly name: string;
+  readonly title: string;
+};
+
+type BotNotebookNoteParams = BotNotebookParams & NotebookFile;
+type NotebookThread = BotNotebook["threads"][number];
+
+export function BotNotebookRouteScreen({ route }: StaticScreenProps<BotNotebookParams>) {
+  const navigation = useNavigation();
+  const { botId } = route.params;
+  const environmentId = EnvironmentId.make(route.params.environmentId);
+  const botName = useListedBotName(environmentId, botId);
+  return (
+    <BotNotebookScreen
+      key={`${environmentId}:${botId}`}
+      environmentId={environmentId}
+      botId={botId}
+      botName={botName}
+      onBack={() => navigation.goBack()}
+    />
+  );
+}
+
+export function BotNotebookInspector(props: NotebookIdentity & { readonly botName?: string }) {
+  return (
+    <Inspector
+      content={{
+        active: "bot-notebook",
+        resetKeys: [props.environmentId, props.botId],
+        panes: [
+          {
+            key: "bot-notebook",
+            render: () => (
+              <BotNotebookScreen key={`${props.environmentId}:${props.botId}`} {...props} />
+            ),
+          },
+        ],
+      }}
+    />
+  );
+}
+
+function BotNotebookScreen({
+  environmentId,
+  botId,
+  botName,
+  onBack,
+}: NotebookIdentity & { readonly botName?: string; readonly onBack?: () => void }) {
+  const navigation = useNavigation();
+  const openThreadLink = useOpenThreadLink(environmentId);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const lock = useRef({ pending: false });
+  const [pending, setPending] = useState(false);
+  const [actionError, setActionError] = useState<{
+    readonly type: BotNotebookAction["type"];
+    readonly message: string;
+  } | null>(null);
+  const profile = useForkResource<BotProfile>(
+    environmentId,
+    `/bots/profile?botId=${encodeURIComponent(botId)}`,
+    (event) => invalidatesBotNotebook(event, botId),
+  );
+  const run = (action: BotNotebookAction) => {
+    void runBotNotebookAction({
+      lock: lock.current,
+      botId,
+      action,
+      canOperate: () => readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
+      post: (path, body) => forkRequest(environmentId, path, { method: "POST", body }),
+      onPending: setPending,
+      onError: (message) =>
+        setActionError(message === null ? null : { type: action.type, message }),
+    });
+  };
+  const openThread = (threadId: string) =>
+    openThreadLink(scopeThreadRef(environmentId, ThreadId.make(threadId)));
+  const openFile = (file: NotebookFile) =>
+    navigation.dispatch(StackActions.push("BotNotebookNote", { environmentId, botId, ...file }));
+
+  return (
+    <NotebookScreen title="Notebook" subtitle={botName} onBack={onBack}>
+      {profile.error ? (
+        <NotebookLoadError message={profile.error.message} onRetry={profile.refresh} />
+      ) : null}
+      {profile.data ? (
+        <NotebookSections
+          profile={profile.data}
+          disabled={pending || !canOperate}
+          error={actionError}
+          onAction={run}
+          onOpenThread={openThread}
+          onOpenFile={openFile}
+        />
+      ) : !profile.error ? (
+        <AppActivityIndicator className="my-8" colorClassName="accent-icon" />
+      ) : null}
+    </NotebookScreen>
+  );
+}
+
+export function BotNotebookNoteRouteScreen({ route }: StaticScreenProps<BotNotebookNoteParams>) {
+  const navigation = useNavigation();
+  const { botId, kind, name, title } = route.params;
+  const environmentId = EnvironmentId.make(route.params.environmentId);
+  const note = useForkResource<{ readonly name: string; readonly text: string }>(
+    environmentId,
+    botNotePath(botId, kind, name),
+    (event) => invalidatesBot(event, botId, "profile"),
+  );
+  const { nativeTextStyle } = useMarkdownPreviewStyles();
+  return (
+    <NotebookScreen title={title} onBack={() => navigation.goBack()}>
+      {note.data ? (
+        kind !== "note" || name.endsWith(".md") ? (
+          <SelectableMarkdownText
+            markdown={note.data.text}
+            textStyle={nativeTextStyle}
+            onLinkPress={openWebLink}
+          />
+        ) : (
+          <Text selectable className="font-mono text-sm text-foreground">
+            {note.data.text}
+          </Text>
+        )
+      ) : note.error ? (
+        <NotebookLoadError message={note.error.message} onRetry={note.refresh} />
+      ) : (
+        <AppActivityIndicator className="my-8" colorClassName="accent-icon" />
+      )}
+    </NotebookScreen>
+  );
+}
+
+function NotebookScreen(props: {
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly onBack?: () => void;
+  readonly children: ReactNode;
+}) {
+  const insets = useSafeAreaInsets();
+  return (
+    <View className="flex-1 bg-sheet">
+      <AppBar
+        title={props.title}
+        subtitle={props.subtitle}
+        onBack={props.onBack}
+        hideBottomBorder
+      />
+      <ScreenContent>
+        <ScreenScrollViewSurface value="bg-sheet">
+          <ScreenScrollView
+            className="flex-1"
+            contentInsetAdjustmentBehavior="automatic"
+            showsVerticalScrollIndicator={false}
+            contentContainerClassName="gap-5 px-5 pt-4"
+            contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+          >
+            {props.children}
+          </ScreenScrollView>
+        </ScreenScrollViewSurface>
+      </ScreenContent>
+    </View>
+  );
+}
+
+function NotebookLoadError(props: { readonly message: string; readonly onRetry: () => void }) {
+  return (
+    <View className="gap-1 px-2">
+      <NotebookError message={props.message} />
+      <Button label="Retry" tone="text" size="compact" onPress={props.onRetry} />
+    </View>
+  );
+}
+
+function NotebookError({ message }: { readonly message: string }) {
+  return (
+    <Text accessibilityLiveRegion="polite" selectable className="text-sm text-danger-foreground">
+      {message}
+    </Text>
+  );
+}
+
+function NotebookRow(props: { readonly divided?: boolean; readonly children: ReactNode }) {
+  return (
+    <View className={cn("gap-1 px-4 py-3", props.divided && "border-t border-border-subtle")}>
+      {props.children}
+    </View>
+  );
+}
+
+function openWebLink(href: string) {
+  void tryOpenWebLink(href, "markdown-link");
+}
+
+function RoleSection({ role }: { readonly role: string }) {
+  const { nativeTextStyle } = useMarkdownPreviewStyles();
+  const [expanded, setExpanded] = useState(false);
+  const [height, setHeight] = useState(0);
+  const collapsedHeight = Math.ceil(nativeTextStyle.lineHeight * 4);
+  const canCollapse = height > collapsedHeight;
+  const collapsed = canCollapse && !expanded;
+  return (
+    <SettingsSection title="Role · set by you">
+      <NotebookRow>
+        <View style={collapsed ? { maxHeight: collapsedHeight, overflow: "hidden" } : undefined}>
+          <View
+            onLayout={(event) => {
+              // Yoga can report the clipped height while collapsed.
+              if (!collapsed) setHeight(event.nativeEvent.layout.height);
+            }}
+          >
+            <SelectableMarkdownText
+              markdown={role}
+              textStyle={nativeTextStyle}
+              onLinkPress={openWebLink}
+            />
+          </View>
+        </View>
+        {canCollapse ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded }}
+            onPress={() => setExpanded(!expanded)}
+            className="min-h-9 justify-center self-start active:opacity-70"
+          >
+            <Text className="font-t3-medium text-sm text-primary-text">
+              {expanded ? "Show less" : "Show all"}
+            </Text>
+          </Pressable>
+        ) : null}
+      </NotebookRow>
+    </SettingsSection>
+  );
+}
+
+const CONNECTOR_STATUS = {
+  ok: { label: "OK", color: "text-adaptive-emerald-700-300" },
+  degraded: { label: "Degraded", color: "text-warning-foreground" },
+  down: { label: "Down", color: "text-danger-foreground" },
+} as const;
+
+function NotebookSections({
+  profile,
+  disabled,
+  error,
+  onAction,
+  onOpenThread,
+  onOpenFile,
+}: {
+  readonly profile: BotProfile;
+  readonly disabled: boolean;
+  readonly error: { readonly type: BotNotebookAction["type"]; readonly message: string } | null;
+  readonly onAction: (action: BotNotebookAction) => void;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenFile: (file: NotebookFile) => void;
+}) {
+  const { notebook, notes, skills } = profile;
+  const view = botNotebookView(profile);
+  const [finishedExpanded, setFinishedExpanded] = useState(false);
+  const errorSectionMissing =
+    (error?.type === "handback" && !view.hasWork) ||
+    (error?.type === "reopen" && view.setAside.length === 0) ||
+    (error?.type === "run" && notebook.routines.length === 0);
+  const onHandBack = (threadId: string) => onAction({ type: "handback", threadId });
+  const renderThread = (thread: NotebookThread) => (
+    <ThreadRow
+      key={thread.threadId}
+      thread={thread}
+      disabled={disabled}
+      onOpen={onOpenThread}
+      onHandBack={onHandBack}
+    />
+  );
+  return (
+    <>
+      {error && errorSectionMissing ? <NotebookError message={error.message} /> : null}
+      {profile.role.trim() ? <RoleSection key={profile.role} role={profile.role} /> : null}
+      {view.hasWork ? (
+        <SettingsSection title={view.workCount ? `In progress · ${view.workCount}` : "In progress"}>
+          {error?.type === "handback" ? (
+            <NotebookRow>
+              <NotebookError message={error.message} />
+            </NotebookRow>
+          ) : null}
+          {view.open.map(({ item, threads }, index) => (
+            <NotebookRow key={item.id} divided={index > 0 || error?.type === "handback"}>
+              <View className="flex-row items-center gap-2">
+                <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
+                  {item.title}
+                </Text>
+                {item.status === "waiting" ? (
+                  <Text className="rounded-md bg-warning px-1.5 py-0.5 font-t3-medium text-xs text-warning-foreground">
+                    Waiting
+                  </Text>
+                ) : null}
+                <Age at={item.updatedAt} />
+              </View>
+              {item.note ? <ClampedNote key={item.note} text={item.note} /> : null}
+              {threads.map(renderThread)}
+            </NotebookRow>
+          ))}
+          {view.unlinked.map((thread, index) => (
+            <NotebookRow
+              key={thread.threadId}
+              divided={view.open.length > 0 || index > 0 || error?.type === "handback"}
+            >
+              {renderThread(thread)}
+            </NotebookRow>
+          ))}
+          {view.finished.length > 0 ? (
+            <NotebookRow divided={view.workCount > 0 || error?.type === "handback"}>
+              <FoldRow
+                expanded={finishedExpanded}
+                label={
+                  finishedExpanded
+                    ? "Hide finished threads"
+                    : `${view.finished.length} finished threads`
+                }
+                onPress={() => setFinishedExpanded(!finishedExpanded)}
+              />
+              {finishedExpanded ? [...view.finished].reverse().map(renderThread) : null}
+            </NotebookRow>
+          ) : null}
+        </SettingsSection>
+      ) : null}
+      {view.setAside.length > 0 ? (
+        <SettingsSection title={`Set aside · ${view.setAside.length}`}>
+          {error?.type === "reopen" ? (
+            <NotebookRow>
+              <NotebookError message={error.message} />
+            </NotebookRow>
+          ) : null}
+          {view.setAside.map((item, index) => (
+            <NotebookRow key={item.id} divided={index > 0 || error?.type === "reopen"}>
+              <View className="flex-row items-center gap-3">
+                <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
+                  {item.title}
+                </Text>
+                <Button
+                  label="Reopen"
+                  accessibilityLabel={`Reopen ${item.title}`}
+                  size="compact"
+                  disabled={disabled}
+                  onPress={() => onAction({ type: "reopen", itemId: item.id })}
+                />
+              </View>
+            </NotebookRow>
+          ))}
+        </SettingsSection>
+      ) : null}
+      {notebook.routines.length > 0 ? (
+        <SettingsSection title={`Routines · ${notebook.routines.length}`}>
+          {error?.type === "run" ? (
+            <NotebookRow>
+              <NotebookError message={error.message} />
+            </NotebookRow>
+          ) : null}
+          {notebook.routines.map((routine, index) => {
+            const next = routine.nextDueAt ? botNotebookNextTime(routine.nextDueAt) : "";
+            return (
+              <NotebookRow key={routine.id} divided={index > 0 || error?.type === "run"}>
+                <View className="flex-row items-center gap-1">
+                  <View className="min-w-0 flex-1 gap-1">
+                    <Text numberOfLines={1} className="text-base text-foreground">
+                      {routine.title}
+                    </Text>
+                    <Text numberOfLines={2} className="text-sm text-foreground-muted">
+                      {botScheduleLabel(routine.schedule)}
+                      {next ? ` · next ${next}` : ""}
+                    </Text>
+                  </View>
+                  <Menu
+                    actions={[{ id: "run", title: "Run now", attributes: { disabled } }]}
+                    onPressAction={({ nativeEvent }) => {
+                      if (nativeEvent.event === "run")
+                        onAction({ type: "run", routineId: routine.id });
+                    }}
+                  >
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Actions for ${routine.title}`}
+                      className="h-11 w-11 items-center justify-center"
+                    >
+                      <SymbolView name="ellipsis" size={18} tintColorClassName="accent-icon" />
+                    </Pressable>
+                  </Menu>
+                </View>
+              </NotebookRow>
+            );
+          })}
+        </SettingsSection>
+      ) : null}
+      {notebook.memory.length > 0 ? <MemorySection memory={notebook.memory} /> : null}
+      {notes.length > 0 ? (
+        <SettingsSection title={`Notes · ${notes.length}`}>
+          {notes.map((note, index) => (
+            <NotebookRow key={note.name} divided={index > 0}>
+              <FileRow
+                title={note.name}
+                trailing={<Age at={note.updatedAt} />}
+                onPress={() => onOpenFile({ kind: "note", name: note.name, title: note.name })}
+              />
+            </NotebookRow>
+          ))}
+        </SettingsSection>
+      ) : null}
+      {skills.length > 0 ? (
+        <SettingsSection title={`Skills · ${skills.length}`}>
+          {skills.map((skill, index) => (
+            <NotebookRow key={skill.path} divided={index > 0}>
+              <FileRow
+                title={skill.name}
+                detail={skill.description}
+                trailing={
+                  skill.shared ? (
+                    <Text className="text-xs text-foreground-muted">shared</Text>
+                  ) : null
+                }
+                onPress={() =>
+                  onOpenFile({
+                    kind: skill.shared ? "shared-skill" : "skill",
+                    name: skill.folder,
+                    title: skill.name,
+                  })
+                }
+              />
+            </NotebookRow>
+          ))}
+        </SettingsSection>
+      ) : null}
+      {view.connectors.length > 0 ? (
+        <SettingsSection title={`Connectors · ${view.connectors.length}`}>
+          {view.connectors.map((connector, index) => {
+            const status = CONNECTOR_STATUS[connector.status];
+            return (
+              <NotebookRow key={connector.id} divided={index > 0}>
+                <View className="flex-row items-center gap-2">
+                  <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
+                    {connector.name}
+                  </Text>
+                  <Text className={cn("font-t3-medium text-xs", status.color)}>{status.label}</Text>
+                </View>
+              </NotebookRow>
+            );
+          })}
+        </SettingsSection>
+      ) : null}
+      <Text textRole="footnote" className="px-2 text-foreground-muted">
+        {view.empty.length > 0 ? `${view.empty.join(" · ")}\n` : ""}
+        Edit the role, memory and settings on desktop.
+      </Text>
+    </>
+  );
+}
+
+function Age({ at }: { readonly at: string }) {
+  return <Text className="text-xs text-foreground-muted tabular-nums">{relativeTime(at)}</Text>;
+}
+
+function ThreadRow({
+  thread,
+  disabled,
+  onOpen,
+  onHandBack,
+}: {
+  readonly thread: NotebookThread;
+  readonly disabled: boolean;
+  readonly onOpen: (threadId: string) => void;
+  readonly onHandBack: (threadId: string) => void;
+}) {
+  const state = botNotebookThreadState(thread.status);
+  const title = thread.title ?? "Untitled thread";
+  return (
+    <View className="flex-row items-center gap-2">
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => onOpen(thread.threadId)}
+        className="min-h-9 min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
+      >
+        <View
+          className={cn(
+            "size-1.5 rounded-full",
+            state === "active"
+              ? "bg-adaptive-blue-600-400"
+              : state === "stopped"
+                ? "bg-danger-foreground"
+                : "bg-foreground-muted",
+          )}
+        />
+        <Text
+          numberOfLines={1}
+          className={cn(
+            "min-w-0 flex-1 text-sm",
+            state === "active" ? "text-foreground" : "text-foreground-muted",
+          )}
+        >
+          {title}
+        </Text>
+        {thread.takenOver ? null : state === "active" ? (
+          <Text className="font-t3-medium text-xs text-adaptive-blue-600-400">Working</Text>
+        ) : state === "stopped" ? (
+          <Text className="text-xs text-danger-foreground">Stopped</Text>
+        ) : (
+          <Age at={thread.createdAt} />
+        )}
+        <Chevron />
+      </Pressable>
+      {thread.takenOver ? (
+        <Button
+          label="Hand back"
+          accessibilityLabel={`Hand back ${title}`}
+          size="compact"
+          disabled={disabled}
+          onPress={() => onHandBack(thread.threadId)}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+const MEMORY_PREVIEW_COUNT = 2;
+
+/** Two lines, as on desktop; a tap shows the rest. */
+function ClampedNote({ text }: { readonly text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <Pressable accessibilityRole="button" onPress={() => setExpanded(!expanded)}>
+      <Text numberOfLines={expanded ? undefined : 2} className="text-sm text-foreground-muted">
+        {text}
+      </Text>
+    </Pressable>
+  );
+}
+
+function MemorySection({ memory }: { readonly memory: BotNotebook["memory"] }) {
+  const [expanded, setExpanded] = useState(false);
+  const { nativeTextStyle } = useMarkdownPreviewStyles();
+  const shown = expanded ? memory : memory.slice(0, MEMORY_PREVIEW_COUNT);
+  return (
+    <SettingsSection title={`Memory · ${memory.length} · facts it found`}>
+      {shown.map((entry, index) => (
+        <NotebookRow key={entry.id} divided={index > 0}>
+          <SelectableMarkdownText
+            markdown={entry.text}
+            textStyle={nativeTextStyle}
+            onLinkPress={openWebLink}
+          />
+        </NotebookRow>
+      ))}
+      {memory.length > MEMORY_PREVIEW_COUNT ? (
+        <NotebookRow divided>
+          <FoldRow
+            expanded={expanded}
+            label={expanded ? "Show fewer" : `${memory.length - MEMORY_PREVIEW_COUNT} more`}
+            onPress={() => setExpanded(!expanded)}
+          />
+        </NotebookRow>
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+function FileRow(props: {
+  readonly title: string;
+  readonly detail?: string;
+  readonly trailing: ReactNode;
+  readonly onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={props.onPress}
+      className="gap-1 active:opacity-70"
+    >
+      <View className="flex-row items-center gap-2">
+        <SymbolView name="doc.text" size={15} tintColorClassName="accent-icon-muted" />
+        <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
+          {props.title}
+        </Text>
+        {props.trailing}
+        <Chevron />
+      </View>
+      {props.detail ? (
+        <Text numberOfLines={2} className="text-sm text-foreground-muted">
+          {props.detail}
+        </Text>
+      ) : null}
+    </Pressable>
+  );
+}
+
+function FoldRow(props: {
+  readonly expanded: boolean;
+  readonly label: string;
+  readonly onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: props.expanded }}
+      onPress={props.onPress}
+      className="min-h-8 flex-row items-center gap-2 active:opacity-70"
+    >
+      <Text className="flex-1 text-sm text-foreground-muted">{props.label}</Text>
+      <Chevron expanded={props.expanded} />
+    </Pressable>
+  );
+}
+
+function Chevron({ expanded = false }: { readonly expanded?: boolean }) {
+  return (
+    <SymbolView
+      name={expanded ? "chevron.down" : "chevron.right"}
+      size={12}
+      tintColorClassName="accent-icon-muted"
+    />
+  );
+}

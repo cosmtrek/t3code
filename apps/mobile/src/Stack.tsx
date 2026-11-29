@@ -153,6 +153,10 @@ import {
   registerPresentedRoutes,
 } from "./features/layout/workspace-overlay-routes";
 import { ShowcaseReadyMarker } from "./features/showcase/ShowcaseCaptureCoordinator";
+import {
+  BotNotebookNoteRouteScreen,
+  BotNotebookRouteScreen,
+} from "./fork/bots/BotNotebookRouteScreen";
 import { BotRouteScreen } from "./fork/bots/BotRouteScreen";
 import { immersiveRoute, modalRoute, pageRoute, sheetRoute } from "./features/layout/route-options";
 import { deriveLayout } from "./lib/layout";
@@ -638,6 +642,14 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: BotRouteScreen,
       linking: "bots/:environmentId/:botId",
       options: pageRoute({ duoMinimize: "never" }),
+    }),
+    BotNotebook: createNativeStackScreen({
+      screen: BotNotebookRouteScreen,
+      options: pageRoute(),
+    }),
+    BotNotebookNote: createNativeStackScreen({
+      screen: BotNotebookNoteRouteScreen,
+      options: pageRoute(),
     }),
     Issue: createNativeStackScreen({
       screen: IssueRouteScreen,

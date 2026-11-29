@@ -1,7 +1,7 @@
 # Bots on mobile (draft)
 
-Status: steps 1–4 built and verified on Android. Per-bot attachment drafts are implemented.
-The Notebook sheet and iOS verification are still pending.
+Status: steps 1–5 and per-bot attachment drafts are implemented. Steps 1–4 were verified on
+Android. Notebook device verification and the iOS pass are pending.
 
 ## Problem
 
@@ -20,8 +20,8 @@ Not in this step:
 - **The inbox.** Its UI and the follow-up flow are still changing. It stays web and desktop only
   until that settles, and then gets its own design.
 - **A badge on the Threads tab.** Upstream's tab has none, and the bot's row already shows Input.
-- **Creating, configuring, or deleting a bot.** These stay on desktop. Editing the role and
-  notebook does too.
+- **Creating, configuring, or deleting a bot.** These stay on desktop. Editing the role, memory,
+  or note files does too.
 - **Push notifications for bot questions.** These need the fork server to use the existing push
   registration, which is its own piece of work.
 
@@ -133,13 +133,18 @@ Citations and quotes:
 
 ### Notebook
 
-Notebook is an inspector pane, declared with `<Inspector>` and opened with `showInspector()`. The
-shell shows it as a column beside the chat where there is room, which matches the desktop side
-panel, and as a sheet on a phone.
+Open Notebook from the book button beside the bot chat's ⋯ menu. On iOS Duo, the toolbar groups
+both under More actions. Notebook opens alongside the chat when there is an inspector column.
+On phones it opens as a page, and Back returns to the chat.
 
-It is read-only on mobile. It shows the bot's role, work items, routines, memory, and threads,
-each in a `FormSection`. A thread in it opens the thread screen after the sheet closes
-(`InspectorSheetContext`). Editing stays on desktop, and the pane says so in one line.
+Notebook shows the bot's role, work in progress, set-aside items, routines, memory, notes, skills,
+and enabled connectors. Expand the role, finished threads, or the rest of the memory list in
+place. Notes and skills open in a read-only viewer. A footer lists the sections with nothing to
+show.
+
+You can open a work thread, hand a thread back to the bot, reopen a set-aside item, and run a
+routine now. Editing the role, memory, and settings is available on desktop. The Notebook follows
+chat and profile events for the bot on the environment's existing event stream.
 
 ## Live updates
 
@@ -193,7 +198,7 @@ and upstream's `client-runtime` stays untouched:
 - the row status rule (`botRowStatus`, `botAttention`) and the work-thread keys lists leave out;
 - the event-stream parser, which mobile needs and web does not.
 
-Request paths stay literal in each client, as on web.
+The clients share the Notebook's work grouping, schedule labels, and note query.
 
 Each client keeps its own transport:
 
@@ -216,19 +221,20 @@ Two more constraints apply to mobile code:
 These are the upstream files touched. They go in one `fork(mobile-bots): wire seams` commit and are
 added to the seam check.
 
-| File                                                       | Change                                                                   |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `apps/mobile/src/features/home/HomeScreen.tsx`             | `<ForkBotsGroup />` in `v2ListHeader`                                    |
-| `apps/mobile/src/features/home/HomeRouteScreen.tsx`        | Bot work threads left out of `threads`                                   |
-| `apps/mobile/src/Stack.tsx`                                | `Bot` route, `bots/:environmentId/:botId`                                |
-| `.../layout/workspace/workspace-detail-selection.ts`       | `Bot` in `WorkspaceDetail` and `IDENTITY`                                |
-| `.../threads/thread-list-v2-items.tsx`                     | Export `ThreadListV2Section`, `STATUS_LABEL_BY_STATUS`                   |
-| `.../issues/IssueCommentComposer.tsx`                      | Optional copy, draft state, attachment slots, and native image paste     |
-| `.../threads/ThreadFeed.tsx`                               | Shared message image tiles and file cards that can open without a thread |
-| `apps/mobile/src/state/use-composer-attachment-actions.ts` | Optional attachment intake without inline references                     |
-| `apps/mobile/vite.config.ts`                               | Run the bot attachment rendering test in the mobile React test project   |
-| `apps/mobile/src/lib/android-workspace-navigation.ts`      | `Bot` swaps the detail pane without a push                               |
-| `vite.config.ts`                                           | Copy lint exception and theme allowance for fork files                   |
+| File                                                       | Change                                                                     |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `apps/mobile/src/features/home/HomeScreen.tsx`             | `<ForkBotsGroup />` in `v2ListHeader`                                      |
+| `apps/mobile/src/features/home/HomeRouteScreen.tsx`        | Bot work threads left out of `threads`                                     |
+| `apps/mobile/src/Stack.tsx`                                | `Bot` (`bots/:environmentId/:botId`), `BotNotebook`, and `BotNotebookNote` |
+| `apps/mobile/src/components/ui/AppSymbol.android.tsx`      | Android icon for the `book.closed` Notebook toolbar symbol                 |
+| `.../layout/workspace/workspace-detail-selection.ts`       | `Bot` in `WorkspaceDetail` and `IDENTITY`                                  |
+| `.../threads/thread-list-v2-items.tsx`                     | Export `ThreadListV2Section`, `STATUS_LABEL_BY_STATUS`                     |
+| `.../issues/IssueCommentComposer.tsx`                      | Optional copy, draft state, attachment slots, and native image paste       |
+| `.../threads/ThreadFeed.tsx`                               | Shared message image tiles and file cards that can open without a thread   |
+| `apps/mobile/src/state/use-composer-attachment-actions.ts` | Optional attachment intake without inline references                       |
+| `apps/mobile/vite.config.ts`                               | Run the bot attachment rendering test in the mobile React test project     |
+| `apps/mobile/src/lib/android-workspace-navigation.ts`      | `Bot` swaps the detail pane without a push                                 |
+| `vite.config.ts`                                           | Copy lint exception and theme allowance for fork files                     |
 
 ## Build order
 
@@ -237,7 +243,7 @@ added to the seam check.
 2. The mobile transport and event reader, with tests against the example server.
 3. The Bots group and the work-thread filter.
 4. The bot screen: chat, questions, working row, pause, and composer.
-5. The Notebook sheet.
+5. The Notebook page and inspector, with a read-only note and skill viewer.
 6. An Android pass in a real app against dev state, then the iOS tab bar and header check.
 7. Attachments: composer and message display implemented. Sharing to a bot remains optional.
 

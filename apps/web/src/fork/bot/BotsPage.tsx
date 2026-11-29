@@ -27,7 +27,6 @@ import {
 } from "lucide-react";
 import {
   Fragment,
-  memo,
   useEffect,
   useEffectEvent,
   useId,
@@ -135,6 +134,7 @@ import type {
   BotChatView,
   BotProfile,
   BotNotebook,
+  BotNoteKind,
   BotPermission,
   BotQuestion,
   BotSettings,
@@ -144,6 +144,11 @@ import type {
 import {
   embeddedBotProfile,
   botFailureTime,
+  botNotebookThreadState,
+  botNotePath,
+  botScheduleLabel,
+  enabledBotConnectors,
+  partitionBotNotebook,
   botRoutineNote,
   groupBotChat,
   pendingBotMessage,
@@ -1027,7 +1032,7 @@ function WorkingRow({
 }
 
 /** Drawn as a thread's timeline draws its messages, so the two read the same. */
-const ChatLine = memo(function ChatLine({
+function ChatLine({
   message,
   environmentId,
   botId,
@@ -1134,7 +1139,7 @@ const ChatLine = memo(function ChatLine({
       )}
     </div>
   );
-});
+}
 
 /** Copy and the time, on hover as the timeline shows them; always shown on touch screens. */
 function MessageMeta({ text, createdAt }: { readonly text: string; readonly createdAt: string }) {
@@ -1173,16 +1178,6 @@ function renderBotQuote({
 }
 
 const USER_MESSAGE_MARKDOWN = { userMessage: true, leadingWhitespace: true } as const;
-
-const DAY_NAMES = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
-function scheduleLabel(schedule: BotNotebook["routines"][number]["schedule"]) {
-  if (schedule.type === "every") return `Every ${schedule.minutes} min`;
-  const days = schedule.weekdays;
-  return !days || days.length === 0 || days.length === 7
-    ? `Daily ${schedule.time}`
-    : `${days.map((day) => DAY_NAMES[day]).join(", ")} ${schedule.time}`;
-}
 
 /** "3h", as the sidebar dates threads. */
 const shortSince = (iso: string) => formatSpan(Date.now() - Date.parse(iso));
@@ -1420,21 +1415,8 @@ function NotebookPanel({
       (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
     if (confirmed) await post(`memory:${memoryId}`, "/bots/memory/forget", { memoryId });
   };
-  const open = notebook.items.filter((item) => item.status !== "done" && !item.setAside);
-  const setAside = notebook.items.filter((item) => item.status !== "done" && item.setAside);
-  const openItemIds = new Set(open.map((item) => item.id));
-  const unlinked = notebook.threads.filter(
-    (thread) => thread.itemId === null && (ACTIVE_RUN.has(thread.status) || thread.takenOver),
-  );
-  const finished = notebook.threads.filter(
-    (thread) =>
-      (thread.itemId === null || openItemIds.has(thread.itemId)) &&
-      !ACTIVE_RUN.has(thread.status) &&
-      !thread.takenOver,
-  );
-  const connectors = detail.connectors.filter(
-    (instance) => detail.bot.settings.connectors[instance.id]?.enabled === true,
-  );
+  const { open, setAside, unlinked, finished } = partitionBotNotebook(notebook);
+  const connectors = enabledBotConnectors(detail);
   const empty = [
     open.length === 0 && unlinked.length === 0 && finished.length === 0 && "No work",
     notebook.routines.length === 0 && "No routines",
@@ -1451,7 +1433,7 @@ function NotebookPanel({
         <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
         {open.length > 0 || unlinked.length > 0 || finished.length > 0 ? (
           <NotebookSection title="In progress" count={open.length + unlinked.length}>
-            {open.map((item) => (
+            {open.map(({ item, threads }) => (
               <div key={item.id} className="flex flex-col gap-1 pb-1">
                 <div className="flex min-w-0 items-center gap-2 text-sm">
                   <span className="min-w-0 flex-1 truncate">{item.title}</span>
@@ -1467,22 +1449,16 @@ function NotebookPanel({
                 {item.note ? (
                   <ClampedLines text={item.note} className="text-xs text-muted-foreground" />
                 ) : null}
-                {notebook.threads
-                  .filter(
-                    (thread) =>
-                      thread.itemId === item.id &&
-                      (ACTIVE_RUN.has(thread.status) || thread.takenOver),
-                  )
-                  .map((thread) => (
-                    <ThreadLink
-                      key={thread.threadId}
-                      thread={thread}
-                      environmentId={environmentId}
-                      onOpen={onOpenThread}
-                      onHandBack={handBack}
-                      busy={pending !== null}
-                    />
-                  ))}
+                {threads.map((thread) => (
+                  <ThreadLink
+                    key={thread.threadId}
+                    thread={thread}
+                    environmentId={environmentId}
+                    onOpen={onOpenThread}
+                    onHandBack={handBack}
+                    busy={pending !== null}
+                  />
+                ))}
               </div>
             ))}
             {unlinked.map((thread) => (
@@ -1538,7 +1514,7 @@ function NotebookPanel({
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm">{routine.title}</div>
                     <div className="truncate text-xs text-muted-foreground">
-                      {scheduleLabel(routine.schedule)}
+                      {botScheduleLabel(routine.schedule)}
                       {next ? ` · next ${next}` : ""}
                     </div>
                   </div>
@@ -1690,7 +1666,7 @@ function ConnectorSummary({
 }
 
 interface OpenFile {
-  readonly kind: "note" | "skill" | "shared-skill";
+  readonly kind: BotNoteKind;
   /** The note's file name, or the skill's folder. */
   readonly name: string;
   readonly title: string;
@@ -1710,7 +1686,7 @@ function NoteDialog({
   const name = file.kind === "note" ? file.name : "SKILL.md";
   const note = useForkResource<{ name: string; text: string }>(
     environmentId,
-    `/bots/note?botId=${encodeURIComponent(botId)}&kind=${file.kind}&name=${encodeURIComponent(file.name)}`,
+    botNotePath(botId, file.kind, file.name),
     (event) => invalidatesBot(event, botId, "profile"),
   );
   return (
@@ -2285,9 +2261,6 @@ const FOLLOW_LABELS = {
   routine: "only at its routines",
 } as const;
 
-const ACTIVE_RUN = new Set(["preparing", "queued", "starting", "running", "waiting"]);
-const STOPPED_RUN = new Set(["failed", "interrupted", "cancelled"]);
-
 /** Finished notebook threads, newest first, folded behind one line. */
 function FinishedThreads({
   threads,
@@ -2335,8 +2308,9 @@ function ThreadLink({
 }) {
   const trigger = useSideThreadTrigger();
   const ref = scopeThreadRef(environmentId, ThreadId.make(thread.threadId));
-  const active = ACTIVE_RUN.has(thread.status);
-  const stopped = STOPPED_RUN.has(thread.status);
+  const state = botNotebookThreadState(thread.status);
+  const active = state === "active";
+  const stopped = state === "stopped";
   return (
     <div className="flex min-w-0 items-center gap-2 text-xs">
       <Tooltip>

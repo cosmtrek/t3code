@@ -240,6 +240,58 @@ export interface BotNotebook {
   readonly memory: ReadonlyArray<{ readonly id: number; readonly text: string }>;
 }
 
+type NotebookThread = BotNotebook["threads"][number];
+
+const ACTIVE_RUN = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const STOPPED_RUN = new Set(["failed", "interrupted", "cancelled"]);
+
+export function botNotebookThreadState(status: string) {
+  return ACTIVE_RUN.has(status) ? "active" : STOPPED_RUN.has(status) ? "stopped" : "finished";
+}
+
+export function partitionBotNotebook(notebook: BotNotebook) {
+  const open = notebook.items.filter((item) => item.status !== "done" && !item.setAside);
+  const setAside = notebook.items.filter((item) => item.status !== "done" && item.setAside);
+  const threadsByItem = new Map(open.map((item) => [item.id, [] as NotebookThread[]]));
+  const unlinked: NotebookThread[] = [];
+  const finished: NotebookThread[] = [];
+  for (const thread of notebook.threads) {
+    const threads = thread.itemId === null ? unlinked : threadsByItem.get(thread.itemId);
+    if (threads === undefined) continue;
+    if (thread.takenOver || botNotebookThreadState(thread.status) === "active")
+      threads.push(thread);
+    else finished.push(thread);
+  }
+  return {
+    open: open.map((item) => ({ item, threads: threadsByItem.get(item.id) ?? [] })),
+    setAside,
+    unlinked,
+    finished,
+  };
+}
+
+export function enabledBotConnectors(profile: BotProfile) {
+  return profile.connectors.filter(
+    (instance) => profile.bot.settings.connectors[instance.id]?.enabled === true,
+  );
+}
+
+const DAY_NAMES = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+export function botScheduleLabel(schedule: BotNotebook["routines"][number]["schedule"]) {
+  if (schedule.type === "every") return `Every ${schedule.minutes} min`;
+  const days = schedule.weekdays;
+  return !days || days.length === 0 || days.length === 7
+    ? `Daily ${schedule.time}`
+    : `${days.map((day) => DAY_NAMES[day]).join(", ")} ${schedule.time}`;
+}
+
+export type BotNoteKind = "note" | "skill" | "shared-skill";
+
+export function botNotePath(botId: string, kind: BotNoteKind, name: string) {
+  return `/bots/note?botId=${encodeURIComponent(botId)}&kind=${kind}&name=${encodeURIComponent(name)}`;
+}
+
 /**
  * A bot row's one status, the most pressing: a question, its work thread waiting on the user,
  * unread posts, work under way, paused, or its age. `blocked` is the work thread's status only

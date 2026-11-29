@@ -117,6 +117,16 @@ const subscribe = (listener: () => void) => {
 };
 const getListings = () => listings;
 
+export function useListedBotName(environmentId: EnvironmentId, botId: string) {
+  return useSyncExternalStore(
+    subscribe,
+    () =>
+      getListings()
+        .get(environmentId)
+        ?.bots.find((bot) => bot.id === botId)?.name,
+  );
+}
+
 /** Each connected environment's bots, in the order of the environment list. */
 export function useBotListings(): ReadonlyArray<BotListing> {
   const { environments } = useEnvironments();
