@@ -60,6 +60,43 @@ const seedLegacy = (file: string) => {
 };
 
 describe("BotStore", () => {
+  it.effect("returns empty and exact-sized pages scoped to one bot", () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(yield* filePath);
+      const empty = { chat: [], hasOlder: false, beforeSeq: null };
+      expect(yield* store.chatPage("bot", 2)).toEqual(empty);
+      for (const id of ["bot", "other"]) {
+        yield* store.addChat({
+          id: `${id}-first`,
+          botId: id,
+          role: "event",
+          text: "Event",
+          createdAt: AT,
+        });
+        yield* store.addChat({
+          id: `${id}-second`,
+          botId: id,
+          role: "bot",
+          text: "Reply",
+          createdAt: AT,
+        });
+      }
+      const exact = yield* store.chatPage("bot", 2, 3);
+      expect(exact.chat.map(({ id, seq }) => [id, seq])).toEqual([
+        ["bot-first", 1],
+        ["bot-second", 2],
+      ]);
+      expect(exact).toMatchObject({ hasOlder: false, beforeSeq: null });
+      const newest = yield* store.chatPage("bot", 1);
+      expect(newest).toMatchObject({ chat: [{ seq: 2 }], hasOlder: true, beforeSeq: 2 });
+      expect(yield* store.chatPage("bot", 1, 2)).toMatchObject({
+        chat: [{ seq: 1, role: "event" }],
+        hasOlder: false,
+        beforeSeq: null,
+      });
+      expect(yield* store.chatPage("bot", 2, 1)).toEqual(empty);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
   it.effect(
     "upgrades a v1 database, writes through the service, and preserves encodings on reopen",
     () =>

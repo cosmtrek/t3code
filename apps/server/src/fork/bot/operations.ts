@@ -63,8 +63,8 @@ import {
   TERMINAL_RUN_STATUSES,
 } from "./store.ts";
 
-/** Chat shown on the Bots page; older messages stay in the store. */
-const CHAT_PAGE = 200;
+const CHAT_PAGE = 50;
+const MAX_CHAT_PAGE = 100;
 const NAME_CHARS = 60;
 const MESSAGE_CHARS = 20_000;
 export const ROLE_CHARS = 20_000;
@@ -300,7 +300,7 @@ const readBot = Effect.fn("ForkBot.readBot")(function* (params: URLSearchParams)
     role: yield* runtime.files.readRole(runtime.botsDir, bot.id),
     workingSince: since,
     activity: activityOf(runtime, bot.id, since),
-    chat: yield* store.recentChat(bot.id, CHAT_PAGE),
+    ...(yield* store.chatPage(bot.id, CHAT_PAGE)),
     notebook: yield* readNotebook(bot.id),
     questions: yield* store.openQuestions(bot.id),
     workspacePath: runtime.files.workspacePath(runtime.botsDir, bot.id),
@@ -314,6 +314,31 @@ const readBot = Effect.fn("ForkBot.readBot")(function* (params: URLSearchParams)
       ),
     ),
   };
+});
+
+const ChatPageInput = Schema.Struct({
+  botId: Schema.String,
+  beforeSeq: Schema.String,
+  limit: Schema.optional(Schema.String),
+});
+
+const positiveInteger = (value: string) =>
+  /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0;
+
+const readChatPage = Effect.fn("ForkBot.readChatPage")(function* (params: URLSearchParams) {
+  const runtime = yield* BotRuntime;
+  const input = yield* decode(ChatPageInput, Object.fromEntries(params));
+  if (input.botId.trim() === "") return yield* badRequest("Name a bot.", "botId");
+  if (!positiveInteger(input.beforeSeq)) {
+    return yield* badRequest("Use a positive integer cursor.", "beforeSeq");
+  }
+  if (input.limit !== undefined && !positiveInteger(input.limit)) {
+    return yield* badRequest("Use a positive integer limit.", "limit");
+  }
+  const bot = yield* requireBot(input.botId);
+  const limit =
+    input.limit === undefined ? CHAT_PAGE : Math.min(Number(input.limit), MAX_CHAT_PAGE);
+  return yield* (yield* runtime.store).chatPage(bot.id, limit, Number(input.beforeSeq));
 });
 
 const NoteInput = Schema.Struct({
@@ -1341,6 +1366,7 @@ const makeCore = Effect.gen(function* () {
       readNotebook: bind(readNotebook),
       listBots: bind(listBots),
       readBot: bind(readBot),
+      readChatPage: bind(readChatPage),
       readNote: bind(readNote),
       createBot: bind(createBot),
       saveRole: bind(saveRole),

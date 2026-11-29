@@ -7,10 +7,12 @@ import {
   botInitial,
   botRowStatus,
   botWorkThreadKeys,
+  mergeBotChat,
   pendingBotMessage,
   startsChatBreak,
   withPendingMessages,
   type BotChatMessage,
+  type BotChatPage,
   type BotSummary,
 } from "./bots.ts";
 
@@ -28,6 +30,85 @@ const bot = (extra: Partial<BotSummary>) =>
   }) as BotSummary;
 
 const said = { role: "bot", text: "hi", createdAt: "2026-11-27T10:00:00Z" } as const;
+
+describe("mergeBotChat", () => {
+  const message = (seq: number): BotChatMessage => ({
+    ...said,
+    id: String(seq),
+    seq,
+    turnRunId: null,
+  });
+  const page = (seqs: number[], beforeSeq: number | null): BotChatPage => ({
+    chat: seqs.map(message),
+    hasOlder: beforeSeq !== null,
+    beforeSeq,
+  });
+
+  it("preserves older pages and messages sliding out of a continuous tail", () => {
+    const tail = mergeBotChat(null, "bot", page([3, 4], 3));
+    const older = mergeBotChat(tail, "bot", page([1, 2], null), true);
+    const next = mergeBotChat(older, "bot", page([5, 6], 5));
+    expect(next.chat.map((line) => line.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(next.beforeSeq).toBeNull();
+    expect(next.generation).toBe(tail.generation);
+  });
+
+  it("deduplicates an overlapping tail, replaces changed messages and shares unchanged rows", () => {
+    const tail = mergeBotChat(null, "bot", page([3, 4, 5], 3));
+    const updated = { ...message(4), turnRunId: "run" };
+    const next = mergeBotChat(tail, "bot", {
+      ...page([4, 5, 6], 4),
+      chat: [updated, message(5), message(6)],
+    });
+    expect(next.chat.map((line) => line.seq)).toEqual([3, 4, 5, 6]);
+    expect(next.chat[1]).toBe(updated);
+    expect(next.chat[2]).toBe(tail.chat[2]);
+    expect(next.beforeSeq).toBe(3);
+  });
+
+  it.each([
+    { key: "env:bot", seqs: [7, 8], reason: "the tail skips past the known chat" },
+    { key: "env:other", seqs: [3, 4], reason: "the bot changes" },
+    { key: "other:bot", seqs: [3, 4], reason: "the environment changes" },
+  ])("resets history when $reason", ({ key, seqs }) => {
+    const tail = mergeBotChat(null, "env:bot", page([3, 4], 3));
+    const older = mergeBotChat(tail, "env:bot", page([1, 2], null), true);
+    const replacement = page(seqs, seqs[0] ?? null);
+    const next = mergeBotChat(older, key, replacement);
+    expect(next.chat).toBe(replacement.chat);
+    expect(next.beforeSeq).toBe(replacement.beforeSeq);
+    expect(next.generation).toBeGreaterThan(older.generation);
+  });
+
+  it("replaces the chat and suppresses history for servers without paging fields or sequences", () => {
+    const paged = mergeBotChat(null, "bot", page([3, 4], 3));
+    const chat = [{ ...said, id: "5", turnRunId: null }];
+    expect(mergeBotChat(paged, "bot", { chat })).toMatchObject({ chat, beforeSeq: null });
+    expect(mergeBotChat(paged, "bot", { chat, hasOlder: true, beforeSeq: 5 })).toMatchObject({
+      chat,
+      beforeSeq: null,
+    });
+  });
+
+  it("recomputes groups while preserving the visible failure key on prepend", () => {
+    const failure = (seq: number) => ({
+      ...message(seq),
+      role: "error" as const,
+      text: "The turn ended: failed.",
+    });
+    const tail = mergeBotChat(null, "bot", { chat: [failure(3)], hasOlder: true, beforeSeq: 3 });
+    const older = mergeBotChat(
+      tail,
+      "bot",
+      { chat: [failure(2)], hasOlder: false, beforeSeq: null },
+      true,
+    );
+    expect(groupBotChat(tail.chat, "last")).toMatchObject([{ kind: "failure", id: "3", count: 1 }]);
+    expect(groupBotChat(older.chat, "last")).toMatchObject([
+      { kind: "failure", id: "3", count: 2 },
+    ]);
+  });
+});
 
 it("derives an initial from the first non-space character", () => {
   expect(botInitial("  release watcher")).toBe("R");

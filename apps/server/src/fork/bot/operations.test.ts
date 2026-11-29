@@ -680,6 +680,74 @@ describe("bot creation", () => {
   );
 });
 
+describe("bot chat paging", () => {
+  it.effect("reads the recent page and caps requests for older messages", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Chat", modelSelection: MODEL });
+        const runtimeStore = yield* h.runtime.store;
+        for (let seq = 1; seq <= 151; seq++) {
+          yield* runtimeStore.addChat({
+            id: `page-message-${seq}`,
+            botId,
+            role: seq === 102 ? "event" : "bot",
+            text: String(seq),
+            createdAt: "2026-11-29T00:00:00.000Z",
+          });
+        }
+
+        const detail = yield* h.bot.readBot(new URLSearchParams({ botId }));
+        expect(detail.chat.map((message) => message.seq)).toEqual(
+          Array.from({ length: 50 }, (_, index) => index + 102),
+        );
+        expect(detail.chat[0]?.role).toBe("event");
+        expect(detail).toMatchObject({ hasOlder: true, beforeSeq: 102 });
+        const readPage = (beforeSeq: string, limit?: string) =>
+          h.bot.readChatPage(
+            new URLSearchParams({ botId, beforeSeq, ...(limit ? { limit } : {}) }),
+          );
+        const defaultPage = yield* readPage("102");
+        expect(defaultPage.chat).toHaveLength(50);
+        expect(defaultPage).toMatchObject({ hasOlder: true, beforeSeq: 52 });
+        const capped = yield* readPage("152", "200");
+        expect(capped.chat.map((message) => message.seq)).toEqual(
+          Array.from({ length: 100 }, (_, index) => index + 52),
+        );
+        expect(capped.chat.find((message) => message.seq === 102)?.role).toBe("event");
+        expect(capped).toMatchObject({ hasOlder: true, beforeSeq: 52 });
+      }),
+    ),
+  );
+
+  it.effect("validates cursors and limits before reading chat", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Chat", modelSelection: MODEL });
+        expect(
+          yield* h.bot.readChatPage(new URLSearchParams({ botId, beforeSeq: "1" })),
+        ).toEqual({ chat: [], hasOlder: false, beforeSeq: null });
+        for (const query of [
+          { beforeSeq: "1" },
+          { botId: "", beforeSeq: "1" },
+          { botId },
+          { botId, beforeSeq: "0" },
+          { botId, beforeSeq: "1.5" },
+          { botId, beforeSeq: "9007199254740992" },
+          { botId, beforeSeq: "1", limit: "0" },
+          { botId, beforeSeq: "1", limit: "bad" },
+        ]) {
+          const result = yield* Effect.flip(h.bot.readChatPage(new URLSearchParams(query)));
+          expect(result).toMatchObject({ code: "bad_request" });
+        }
+        const missing = yield* Effect.flip(
+          h.bot.readChatPage(new URLSearchParams({ botId: "missing", beforeSeq: "1" })),
+        );
+        expect(missing).toMatchObject({ code: "not_found" });
+      }),
+    ),
+  );
+});
+
 describe("bot chat attachments", () => {
   it.effect(
     "claims attachments-only and mixed messages before launch, then sends them in chat order",

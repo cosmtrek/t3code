@@ -541,6 +541,9 @@ export class BotStore extends Context.Service<
     readonly recentChat: (
       ...args: Parameters<BotDatabase["recentChat"]>
     ) => Effect.Effect<ReturnType<BotDatabase["recentChat"]>, BotStoreError>;
+    readonly chatPage: (
+      ...args: Parameters<BotDatabase["chatPage"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["chatPage"]>, BotStoreError>;
     readonly recentConversation: (
       ...args: Parameters<BotDatabase["recentConversation"]>
     ) => Effect.Effect<ReturnType<BotDatabase["recentConversation"]>, BotStoreError>;
@@ -885,6 +888,24 @@ class BotDatabase {
     )
       .map(toChat)
       .toReversed();
+  }
+
+  chatPage(botId: string, limit: number, beforeSeq?: number) {
+    const rows = (
+      beforeSeq === undefined
+        ? this.db
+            .prepare("SELECT * FROM chat WHERE bot_id = ? ORDER BY seq DESC LIMIT ?")
+            .all(botId, limit + 1)
+        : this.db
+            .prepare("SELECT * FROM chat WHERE bot_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?")
+            .all(botId, beforeSeq, limit + 1)
+    ) as Row[];
+    const hasOlder = rows.length > limit;
+    const chat = rows
+      .slice(0, limit)
+      .map((row) => ({ ...toChat(row), seq: Number(row.seq) }))
+      .reverse();
+    return { chat, hasOlder, beforeSeq: hasOlder ? (chat[0]?.seq ?? null) : null };
   }
 
   /** The latest `limit` messages without the service's event lines, oldest first. */
@@ -1527,6 +1548,12 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
       Effect.try({
         try: () => database.recentChat(...args),
         catch: (cause) => new BotStoreError({ operation: "recentChat", path: filePath, cause }),
+      }),
+    ),
+    chatPage: Effect.fn("BotStore.chatPage")((...args: Parameters<BotDatabase["chatPage"]>) =>
+      Effect.try({
+        try: () => database.chatPage(...args),
+        catch: (cause) => new BotStoreError({ operation: "chatPage", path: filePath, cause }),
       }),
     ),
     recentConversation: Effect.fn("BotStore.recentConversation")(

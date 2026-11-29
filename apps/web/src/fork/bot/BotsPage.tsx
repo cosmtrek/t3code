@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import {
   Fragment,
+  memo,
   useEffect,
   useEffectEvent,
   useId,
@@ -101,6 +102,7 @@ import { WorkEntryIcon } from "../../components/chat/TimelineToolActivityIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { getTriggerDisplayModelName } from "../../components/chat/providerIconUtils";
@@ -147,6 +149,7 @@ import { TimelineSystemDivider } from "../../components/chat/TimelineSystemDivid
 import { useProject, useQuietThreadShell } from "../../state/entities";
 import { botStep } from "./botStep";
 import { subscribeToForkEvents, useForkResource, type ForkEvent } from "../useForkResource";
+import { useBotChatPaging } from "@t3tools/fork-client/useBotChatPaging";
 import { BotComposer, type BotComposerHandle } from "./BotComposer";
 import { BotAvatar } from "./BotAvatar";
 import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFormat";
@@ -478,7 +481,22 @@ export function BotChat({
     store(NOTEBOOK_STORAGE_KEY, next ? "shown" : "hidden");
   };
   const data = detail.data;
-  const lastPostId = data?.chat.findLast((message) => message.role !== "user")?.id ?? null;
+  const paging = useBotChatPaging(environmentId, botId, data, forkRequest);
+  const { beforeSeq, loadOlder } = paging;
+  const [chatStart, setChatStart] = useState<HTMLDivElement | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches the history boundary in the reversed scroll viewport
+  useEffect(() => {
+    if (beforeSeq === null || !chatViewport || !chatStart) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadOlder();
+      },
+      { root: chatViewport, rootMargin: "96px 0px 0px" },
+    );
+    observer.observe(chatStart);
+    return () => observer.disconnect();
+  }, [beforeSeq, chatStart, chatViewport, loadOlder]);
+  const lastPostId = paging.chat.findLast((message) => message.role !== "user")?.id ?? null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server the user has seen the bot's latest post, here or when the tab comes back
   useEffect(() => {
     if (lastPostId === null) return;
@@ -501,39 +519,11 @@ export function BotChat({
     files.open(path, line);
     setNotebookOpen(true);
   };
-  // Pushed between reads; a newer read carries the line too, so it wins.
-  const [pushed, setPushed] = useState<{
-    readonly read: BotDetail | null;
-    readonly activity: BotActivity;
-  } | null>(null);
-  const onActivity = useEffectEvent((activity: BotActivity) => setPushed({ read: data, activity }));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the server's live status line for this bot's turn
-  useEffect(
-    () =>
-      subscribeToForkEvents(environmentId, (event) => {
-        if (
-          event.type === "bot-activity" &&
-          event.botId === botId &&
-          event.text !== undefined &&
-          event.threadId !== undefined
-        ) {
-          onActivity({
-            text: event.text,
-            threadId: event.threadId,
-            ...(event.step === undefined ? {} : { step: event.step }),
-          });
-        }
-      }),
-    [environmentId, botId],
-  );
-  const activity =
-    pushed !== null && pushed.read === data ? pushed.activity : (data?.activity ?? null);
-
-  const chat = withPendingMessages(data?.chat ?? [], pending);
+  const chat = withPendingMessages(paging.chat, pending);
   // The server starts the bot's turn before it answers, so the message shows before that.
   const send = async (message: string, attachments?: ReadonlyArray<ChatAttachment>) => {
     const entry = pendingBotMessage(message, attachments);
-    const carried = new Set(data?.chat.map((line) => line.id));
+    const carried = new Set(paging.chat.map((line) => line.id));
     setPending((current) => [
       ...current.filter((other) => other.messageId === undefined || !carried.has(other.messageId)),
       entry,
@@ -596,6 +586,9 @@ export function BotChat({
     files.openThread(ref);
     setNotebookOpen(true);
   };
+  const openChatFile = useStableCallback(openFileInPanel);
+  const retryChatMessage = useStableCallback(retry);
+  const openChatThread = useStableCallback(openThread);
   const workThreadRef =
     workThreadId === null ? null : scopeThreadRef(environmentId, ThreadId.make(workThreadId));
 
@@ -667,14 +660,32 @@ export function BotChat({
           className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col-reverse overflow-y-auto"
           onClickCapture={revealOnCitationClick}
         >
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-6">
+          <div className="relative mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-6">
+            {beforeSeq !== null ? (
+              <div
+                ref={setChatStart}
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 h-px w-px"
+              />
+            ) : null}
+            {paging.loadingOlder || paging.olderFailed ? (
+              <div className="flex justify-center">
+                {paging.loadingOlder ? (
+                  <Spinner size="sm" tone="muted" />
+                ) : (
+                  <Button type="button" variant="ghost" size="sm" onClick={loadOlder}>
+                    Retry
+                  </Button>
+                )}
+              </div>
+            ) : null}
             {data?.chat.length === 0 ? (
               <p className="py-10 text-center text-sm text-muted-foreground">
                 Tell {data.bot.name} what it is responsible for.
               </p>
             ) : null}
-            <MarkdownThreadChipContext value={{ Chip: BotThreadLink, onOpen: openThread }}>
-              {groupBotChat(chat).map((row) =>
+            <MarkdownThreadChipContext value={{ Chip: BotThreadLink, onOpen: openChatThread }}>
+              {groupBotChat(chat, "last").map((row) =>
                 row.kind === "event" ? (
                   <TimelineSystemDivider
                     key={row.id}
@@ -716,8 +727,8 @@ export function BotChat({
                       botId={botId}
                       workThreadId={workThreadId}
                       cwd={cwd}
-                      onOpenFileInPanel={openFileInPanel}
-                      onRetry={retry}
+                      onOpenFileInPanel={openChatFile}
+                      onRetry={retryChatMessage}
                     />
                   </Fragment>
                 ),
@@ -735,8 +746,9 @@ export function BotChat({
               <WorkingRow
                 environmentId={environmentId}
                 since={data.workingSince}
-                activity={activity}
-                onOpen={openThread}
+                botId={botId}
+                data={data}
+                onOpen={openChatThread}
               />
             ) : null}
           </div>
@@ -878,14 +890,42 @@ function BotHeaderDetails({
 function WorkingRow({
   environmentId,
   since,
-  activity,
+  botId,
+  data,
   onOpen,
 }: {
   readonly environmentId: EnvironmentId;
   readonly since: string;
-  readonly activity: BotActivity | null;
+  readonly botId: string;
+  readonly data: BotDetail;
   readonly onOpen: OpenBotThread;
 }) {
+  // Pushed between reads; a newer read carries the line too, so it wins.
+  const [pushed, setPushed] = useState<{
+    readonly read: BotDetail;
+    readonly activity: BotActivity;
+  } | null>(null);
+  const onActivity = useEffectEvent((activity: BotActivity) => setPushed({ read: data, activity }));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the server's live status line for this bot's turn
+  useEffect(
+    () =>
+      subscribeToForkEvents(environmentId, (event) => {
+        if (
+          event.type === "bot-activity" &&
+          event.botId === botId &&
+          event.text !== undefined &&
+          event.threadId !== undefined
+        ) {
+          onActivity({
+            text: event.text,
+            threadId: event.threadId,
+            ...(event.step === undefined ? {} : { step: event.step }),
+          });
+        }
+      }),
+    [environmentId, botId],
+  );
+  const activity = pushed !== null && pushed.read === data ? pushed.activity : data.activity;
   const trigger = useSideThreadTrigger();
   const ref =
     activity === null ? null : scopeThreadRef(environmentId, ThreadId.make(activity.threadId));
@@ -931,7 +971,7 @@ function WorkingRow({
 }
 
 /** Drawn as a thread's timeline draws its messages, so the two read the same. */
-function ChatLine({
+const ChatLine = memo(function ChatLine({
   message,
   environmentId,
   botId,
@@ -1038,7 +1078,7 @@ function ChatLine({
       )}
     </div>
   );
-}
+});
 
 /** Copy and the time, on hover as the timeline shows them; always shown on touch screens. */
 function MessageMeta({ text, createdAt }: { readonly text: string; readonly createdAt: string }) {

@@ -477,6 +477,12 @@ const routes = (
       query.pipe(Effect.flatMap(bot.readBot)),
     ),
     route(
+      "GET",
+      `${BOTS}/chat`,
+      AuthOrchestrationReadScope,
+      query.pipe(Effect.flatMap(bot.readChatPage)),
+    ),
+    route(
       "POST",
       `${BOTS}/create`,
       AuthOrchestrationOperateScope,

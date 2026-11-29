@@ -7,6 +7,10 @@
       "types": "./src/bots.ts",
       "import": "./src/bots.ts"
     },
+    "./useBotChatPaging": {
+      "types": "./src/useBotChatPaging.ts",
+      "import": "./src/useBotChatPaging.ts"
+    },
     "./sse": {
       "types": "./src/sse.ts",
       "import": "./src/sse.ts"
@@ -27,9 +31,11 @@
   "dependencies": {
     "@t3tools/contracts": "workspace:*",
     "@t3tools/shared": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "react": "catalog:"
   },
   "devDependencies": {
+    "@types/react": "catalog:",
     "vite-plus": "catalog:"
   }
 }

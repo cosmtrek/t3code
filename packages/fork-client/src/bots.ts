@@ -69,6 +69,7 @@ export interface BotQuestion {
 
 export interface BotChatMessage {
   readonly id: string;
+  readonly seq?: number;
   /** `event`: a line the service wrote, such as a routine the bot ran. */
   readonly role: "user" | "bot" | "error" | "event";
   readonly text: string;
@@ -80,6 +81,15 @@ export interface BotChatMessage {
   readonly attachments?: ReadonlyArray<ChatAttachment>;
 }
 
+export interface BotChatPage {
+  /** Oldest first. */
+  readonly chat: ReadonlyArray<BotChatMessage>;
+  readonly hasOlder: boolean;
+  readonly beforeSeq: number | null;
+}
+
+type BotChatTail = Pick<BotChatPage, "chat"> & Partial<Omit<BotChatPage, "chat">>;
+
 export interface BotActivity {
   readonly text: string;
   readonly threadId: string;
@@ -87,7 +97,7 @@ export interface BotActivity {
   readonly step?: unknown;
 }
 
-export interface BotDetail {
+export interface BotDetail extends BotChatTail {
   readonly workspacePath: string;
   readonly bot: {
     readonly id: string;
@@ -104,8 +114,6 @@ export interface BotDetail {
   readonly workingSince: string | null;
   /** The latest message or tool call of the thread working on it; null while idle. */
   readonly activity: BotActivity | null;
-  /** Oldest first. */
-  readonly chat: ReadonlyArray<BotChatMessage>;
   readonly notebook: BotNotebook;
   readonly questions: ReadonlyArray<BotQuestion>;
   /** The folder the bot keeps longer notes in, and its files, newest first. */
@@ -125,6 +133,63 @@ export interface BotDetail {
   }>;
   /** The environment's connector instances, such as its chat channels. */
   readonly connectors: ReadonlyArray<BotConnectorInstance>;
+}
+
+export interface LoadedBotChat {
+  readonly key: string;
+  readonly chat: ReadonlyArray<BotChatMessage>;
+  readonly beforeSeq: number | null;
+  readonly generation: number;
+}
+
+function sameChatMessage(previous: BotChatMessage, next: BotChatMessage): boolean {
+  return (
+    previous.seq === next.seq &&
+    previous.role === next.role &&
+    previous.createdAt === next.createdAt &&
+    previous.text === next.text &&
+    previous.turnRunId === next.turnRunId &&
+    JSON.stringify(previous.attachments) === JSON.stringify(next.attachments) &&
+    JSON.stringify(previous.renders) === JSON.stringify(next.renders)
+  );
+}
+
+export function mergeBotChat(
+  previous: LoadedBotChat | null,
+  key: string,
+  page: BotChatTail,
+  older = false,
+): LoadedBotChat {
+  const pageable =
+    page.beforeSeq !== undefined &&
+    page.hasOlder !== undefined &&
+    page.chat.every((message) => message.seq !== undefined);
+  const beforeSeq = pageable && page.hasOlder ? (page.beforeSeq ?? null) : null;
+  const first = page.chat[0]?.seq;
+  const previousLast = previous?.chat.at(-1)?.seq;
+  if (
+    previous === null ||
+    previous.key !== key ||
+    !pageable ||
+    (!older && (first === undefined || previousLast === undefined || first > previousLast + 1))
+  ) {
+    return { key, chat: page.chat, beforeSeq, generation: (previous?.generation ?? 0) + 1 };
+  }
+
+  const messages = new Map(previous.chat.map((message) => [message.id, message]));
+  for (const message of page.chat) {
+    const existing = messages.get(message.id);
+    if (existing === undefined || (!older && !sameChatMessage(existing, message))) {
+      messages.set(message.id, message);
+    }
+  }
+  const chat = Array.from(messages.values()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  return {
+    key,
+    chat: chat.every((message, index) => message === previous.chat[index]) ? previous.chat : chat,
+    beforeSeq: older ? beforeSeq : previous.beforeSeq,
+    generation: previous.generation,
+  };
 }
 
 export interface BotNotebook {
@@ -259,7 +324,7 @@ export interface PendingBotMessage {
 
 export type ShownBotMessage = BotChatMessage & { readonly pending?: PendingBotMessage };
 
-type BotChatRow =
+export type BotChatRow =
   | { readonly kind: "message"; readonly message: ShownBotMessage; readonly timeBreak: boolean }
   | {
       readonly kind: "event";
@@ -279,11 +344,20 @@ function isTurnFailure(message: BotChatMessage): boolean {
   return message.role === "error" && message.text === "The turn ended: failed.";
 }
 
-export function groupBotChat(messages: ReadonlyArray<ShownBotMessage>): ReadonlyArray<BotChatRow> {
+export function groupBotChat(
+  messages: ReadonlyArray<ShownBotMessage>,
+  // The newest failure keeps its row key when a history page extends the group upwards.
+  failureKey: "first" | "last" = "first",
+): ReadonlyArray<BotChatRow> {
   const rows: BotChatRow[] = [];
   for (const [index, message] of messages.entries()) {
     if (message.role === "event") {
-      rows.push({ kind: "event", id: message.id, text: message.text, createdAt: message.createdAt });
+      rows.push({
+        kind: "event",
+        id: message.id,
+        text: message.text,
+        createdAt: message.createdAt,
+      });
       continue;
     }
     if (!isTurnFailure(message)) {
@@ -296,7 +370,12 @@ export function groupBotChat(messages: ReadonlyArray<ShownBotMessage>): Readonly
     }
     const previous = rows.at(-1);
     if (previous?.kind === "failure") {
-      rows[rows.length - 1] = { ...previous, end: message.createdAt, count: previous.count + 1 };
+      rows[rows.length - 1] = {
+        ...previous,
+        id: failureKey === "last" ? message.id : previous.id,
+        end: message.createdAt,
+        count: previous.count + 1,
+      };
     } else {
       rows.push({
         kind: "failure",

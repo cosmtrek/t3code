@@ -1,3 +1,6 @@
+import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
+import type { LegendListRef } from "@legendapp/list/react-native";
+import Animated from "react-native-reanimated";
 import { useResolveClassNames } from "uniwind";
 import { themeColorWithContrast } from "../../lib/mobileTheme";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
@@ -5,6 +8,8 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type {
   BotActivity,
+  BotChatMessage,
+  BotChatRow,
   BotDetail,
   BotQuestion,
   PendingBotMessage,
@@ -15,8 +20,8 @@ import type { ForkEvent } from "@t3tools/fork-client/sse";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type * as React from "react";
-import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
-import { AppState, Platform, Pressable, ScrollView, View } from "react-native";
+import { memo, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { AppState, Platform, Pressable, View } from "react-native";
 import { useMessages } from "gt-react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 
@@ -40,11 +45,12 @@ import { deriveBottomControlInsets, type NativeLayoutMetrics } from "../../lib/r
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useDeviceType, useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
-import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { asForkError, forkRequest, subscribeToForkEvents } from "../forkApi";
+import { useStableCallback } from "../../lib/useStableCallback";
 import { useForkResource } from "../useForkResource";
 import { BotUserMarkdown } from "./BotUserMarkdown";
 import { BotComposer } from "./BotComposer";
@@ -52,14 +58,36 @@ import { botFileLink } from "./botFileLink";
 import { BotMessageAttachments } from "./BotMessageAttachments";
 import { useBotThreadLinkStatus } from "./useBotThreadLinkStatus";
 import { botStepLabel } from "./botStep";
+import { useBotChatPaging } from "@t3tools/fork-client/useBotChatPaging";
+import {
+  THREAD_FEED_MAINTAIN_SCROLL_AT_END,
+  THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD,
+} from "../../features/threads/threadFeedEndFollow";
 
 export type BotParams = {
   readonly environmentId: string;
   readonly botId: string;
 };
 
-/** Within this distance of the end, new messages keep the chat scrolled to the newest. */
-const STICK_TO_END_DISTANCE = 80;
+function BotChatScrollView(props: React.ComponentPropsWithRef<typeof Animated.ScrollView>) {
+  return (
+    <NativeScrollViewMarker style={{ flex: 1 }}>
+      <Animated.ScrollView {...props} />
+    </NativeScrollViewMarker>
+  );
+}
+
+function botChatRowKey(row: BotChatRow) {
+  return row.kind === "message" ? row.message.id : row.id;
+}
+
+function botChatRowType(row: BotChatRow) {
+  return row.kind;
+}
+
+function BotChatRowSeparator() {
+  return <View className="h-4" />;
+}
 
 export function BotRouteScreen({ route }: StaticScreenProps<BotParams>) {
   return (
@@ -78,7 +106,6 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const returnToList = useAndroidWorkspaceBack();
   const { layout } = useAdaptiveWorkspaceLayout();
   const openThreadRef = useOpenThreadLink(environmentId);
-  const markdown = useMarkdownPreviewStyles();
   const composerBottomInset = useComposerBottomInset();
   const deviceType = useDeviceType();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
@@ -92,8 +119,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const [pending, setPending] = useState<ReadonlyArray<PendingBotMessage>>([]);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
-  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const nearEnd = useRef(true);
+  const listRef = useRef<LegendListRef>(null);
 
   const detail = useForkResource<BotDetail>(
     environmentId,
@@ -101,12 +127,14 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
     (event: ForkEvent) => event.type === "bots" && event.botId === botId,
   );
   const data = detail.data;
-  const activity = usePushedActivity(environmentId, botId, data);
-  useMarkSeen(environmentId, botId, data);
+  const paging = useBotChatPaging(environmentId, botId, data, forkRequest);
+  const persistedChat = paging.chat;
+  useMarkSeen(environmentId, botId, persistedChat);
 
-  const openThread = (threadId: string) =>
-    openThreadRef(scopeThreadRef(environmentId, ThreadId.make(threadId)));
-  const onLinkPress = (href: string) => {
+  const openThread = useStableCallback((threadId: string) =>
+    openThreadRef(scopeThreadRef(environmentId, ThreadId.make(threadId))),
+  );
+  const onLinkPress = useStableCallback((href: string) => {
     const link = parseThreadLinkHref(href);
     if (link) {
       openThreadRef(scopeThreadRef(link.environmentId ?? environmentId, link.threadId));
@@ -128,17 +156,20 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
       return;
     }
     void tryOpenWebLink(href, "markdown-link");
-  };
+  });
 
-  const chat = withPendingMessages(data?.chat ?? [], pending);
+  const rows = useMemo(
+    () => groupBotChat(withPendingMessages(persistedChat, pending), "last"),
+    [persistedChat, pending],
+  );
   // The server starts the bot's turn before it answers, so the message shows before that.
   const showPending = (entry: PendingBotMessage) => {
-    const confirmedIds = new Set(data?.chat.map((message) => message.id));
+    const confirmedIds = new Set(persistedChat.map((message) => message.id));
     setPending((current) => [
       ...current.filter((other) => !other.messageId || !confirmedIds.has(other.messageId)),
       entry,
     ]);
-    nearEnd.current = true;
+    void listRef.current?.scrollToEnd({ animated: false });
   };
   const confirmSent = (key: string, messageId: string) => {
     setPending((current) =>
@@ -188,6 +219,11 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
       : layout.usesSplitView
         ? CHAT_CONTENT_MAX_WIDTH
         : undefined;
+  // LegendList does not invalidate visible rows when only the renderItem closure changes.
+  const listAppearance = useMemo(
+    () => ({ workThreadId, contentMaxWidth }),
+    [workThreadId, contentMaxWidth],
+  );
   const question = data?.questions[0] ?? null;
 
   return (
@@ -234,96 +270,93 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
       />
       <ScreenContent>
         {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
-        <NativeScrollView
-          ref={scrollRef}
-          className="flex-1"
-          contentInsetAdjustmentBehavior="automatic"
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="interactive"
-          scrollEventThrottle={64}
-          onScroll={({ nativeEvent }) => {
-            const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
-            nearEnd.current =
-              contentSize.height - contentOffset.y - layoutMeasurement.height <
-              STICK_TO_END_DISTANCE;
-          }}
-          onContentSizeChange={() => {
-            if (nearEnd.current) scrollRef.current?.scrollToEnd({ animated: false });
-          }}
-          contentContainerStyle={{
-            paddingHorizontal: 16,
-            paddingTop: 8,
-            paddingBottom: dockHeight + 16,
-          }}
-        >
-          <View className="w-full gap-4 self-center" style={{ maxWidth: contentMaxWidth }}>
-            {!data ? (
-              detail.error ? (
-                <EmptyState
-                  title="Couldn't load this bot"
-                  detail={detail.error.message}
-                  variant="plain"
-                />
-              ) : (
-                <AppActivityIndicator className="my-12" colorClassName="accent-icon" />
-              )
-            ) : chat.length === 0 ? (
+        {data ? (
+          // oxlint-disable-next-line t3code/require-registered-list-scroll -- BotChatScrollView is passed only on iOS, where the native header needs it.
+          <KeyboardAwareLegendList
+            ref={listRef}
+            style={{ flex: 1 }}
+            {...(Platform.OS === "ios" ? { ScrollViewComponent: BotChatScrollView } : {})}
+            applyWorkaroundForContentInsetHitTestBug
+            contentInsetAdjustmentBehavior="automatic"
+            keyboardOffset={composerBottomInset}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            keyboardLiftBehavior="whenAtEnd"
+            scrollsChildToFocus={false}
+            maintainScrollAtEnd={THREAD_FEED_MAINTAIN_SCROLL_AT_END}
+            maintainScrollAtEndThreshold={THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD}
+            maintainVisibleContentPosition
+            alignItemsAtEnd
+            initialScrollAtEnd
+            estimatedItemSize={120}
+            onStartReached={paging.beforeSeq === null ? undefined : paging.loadOlder}
+            onStartReachedThreshold={0.25}
+            data={rows}
+            extraData={listAppearance}
+            keyExtractor={botChatRowKey}
+            getItemType={botChatRowType}
+            ItemSeparatorComponent={BotChatRowSeparator}
+            contentContainerStyle={{
+              paddingHorizontal: 16,
+              paddingTop: 8,
+              paddingBottom: dockHeight + 16,
+            }}
+            ListHeaderComponent={
+              paging.loadingOlder || paging.olderFailed ? (
+                <View className="items-center pb-4">
+                  {paging.loadingOlder ? (
+                    <AppActivityIndicator colorClassName="accent-icon" />
+                  ) : (
+                    <Button label="Retry" tone="text" size="compact" onPress={paging.loadOlder} />
+                  )}
+                </View>
+              ) : null
+            }
+            ListEmptyComponent={
               <EmptyState
                 title="No messages yet"
                 detail={`Write to ${data.bot.name} below.`}
                 variant="plain"
               />
-            ) : (
-              groupBotChat(chat).map((row) =>
-                row.kind === "event" ? (
-                  <ChatDivider key={row.id}>
-                    <Text className="min-w-0 shrink text-center font-t3-medium text-xs text-foreground-muted tabular-nums">
-                      {row.text}
-                      {" · "}
-                      {chatTime(row.createdAt)}
-                    </Text>
-                  </ChatDivider>
-                ) : row.kind === "failure" ? (
-                  <ChatDivider key={row.id}>
-                    <Text className="min-w-0 shrink text-center font-t3-medium text-xs text-foreground-muted tabular-nums">
-                      {row.count === 1 ? "Failed" : `Failed ${row.count}×`}
-                      {" · "}
-                      {botFailureTime(row.start, row.end, chatTime, minuteTime)}
-                    </Text>
-                    {workThreadId !== null ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => openThread(workThreadId)}
-                      >
-                        <Text className="text-xs text-foreground-muted underline">View thread</Text>
-                      </Pressable>
-                    ) : null}
-                  </ChatDivider>
-                ) : (
-                  <Fragment key={row.message.id}>
-                    {row.timeBreak ? (
-                      <ChatDivider>
-                        <Text className="font-t3-medium text-xs text-foreground-muted tabular-nums">
-                          {chatTime(row.message.createdAt)}
-                        </Text>
-                      </ChatDivider>
-                    ) : null}
-                    <ChatLine
-                      message={row.message}
-                      environmentId={environmentId}
-                      textStyle={markdown.nativeTextStyle}
-                      onLinkPress={onLinkPress}
-                      onPressPreview={setPreview}
-                    />
-                  </Fragment>
-                ),
-              )
+            }
+            ListFooterComponent={
+              data.workingSince !== null ? (
+                <View className="w-full self-center pt-4" style={{ maxWidth: contentMaxWidth }}>
+                  <WorkingRow
+                    environmentId={environmentId}
+                    botId={botId}
+                    data={data}
+                    onOpen={openThread}
+                  />
+                </View>
+              ) : null
+            }
+            renderItem={({ item }) => (
+              <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
+                <ChatRow
+                  row={item}
+                  environmentId={environmentId}
+                  workThreadId={workThreadId}
+                  openThread={openThread}
+                  onLinkPress={onLinkPress}
+                  onPressPreview={setPreview}
+                />
+              </View>
             )}
-            {data && data.workingSince !== null ? (
-              <WorkingRow activity={activity} onOpen={openThread} />
-            ) : null}
+          />
+        ) : (
+          <View className="flex-1 px-4 pt-2">
+            {detail.error ? (
+              <EmptyState
+                title="Couldn't load this bot"
+                detail={detail.error.message}
+                variant="plain"
+              />
+            ) : (
+              <AppActivityIndicator className="my-12" colorClassName="accent-icon" />
+            )}
           </View>
-        </NativeScrollView>
+        )}
         <KeyboardStickyView
           enabled={deviceType !== "duo-unfolded" || composerFocused}
           pointerEvents="box-none"
@@ -424,9 +457,13 @@ function usePushedActivity(
 }
 
 /** Tells the server the user has seen the bot's latest post, here or when the app comes back. */
-function useMarkSeen(environmentId: EnvironmentId, botId: string, data: BotDetail | null) {
+function useMarkSeen(
+  environmentId: EnvironmentId,
+  botId: string,
+  chat: ReadonlyArray<BotChatMessage>,
+) {
   const focused = useIsFocused();
-  const lastPostId = data?.chat.findLast((message) => message.role !== "user")?.id ?? null;
+  const lastPostId = chat.findLast((message) => message.role !== "user")?.id ?? null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the seen post to the server while the screen shows it
   useEffect(() => {
     if (!focused || lastPostId === null) return;
@@ -444,14 +481,67 @@ function useMarkSeen(environmentId: EnvironmentId, botId: string, data: BotDetai
   }, [environmentId, botId, lastPostId, focused]);
 }
 
-function ChatLine(props: {
+type ChatLineProps = {
   readonly message: ShownBotMessage;
   readonly environmentId: EnvironmentId;
-  readonly textStyle: ReturnType<typeof useMarkdownPreviewStyles>["nativeTextStyle"];
   readonly onLinkPress: (href: string) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
+};
+
+const ChatRow = memo(function ChatRow({
+  row,
+  workThreadId,
+  openThread,
+  ...lineProps
+}: Omit<ChatLineProps, "message"> & {
+  readonly row: BotChatRow;
+  readonly workThreadId: string | null;
+  readonly openThread: (threadId: string) => void;
 }) {
+  if (row.kind === "event") {
+    return (
+      <ChatDivider>
+        <Text className="min-w-0 shrink text-center font-t3-medium text-xs text-foreground-muted tabular-nums">
+          {row.text}
+          {" · "}
+          {chatTime(row.createdAt)}
+        </Text>
+      </ChatDivider>
+    );
+  }
+  if (row.kind === "failure") {
+    return (
+      <ChatDivider>
+        <Text className="min-w-0 shrink text-center font-t3-medium text-xs text-foreground-muted tabular-nums">
+          {row.count === 1 ? "Failed" : `Failed ${row.count}×`}
+          {" · "}
+          {botFailureTime(row.start, row.end, chatTime, minuteTime)}
+        </Text>
+        {workThreadId !== null ? (
+          <Pressable accessibilityRole="button" onPress={() => openThread(workThreadId)}>
+            <Text className="text-xs text-foreground-muted underline">View thread</Text>
+          </Pressable>
+        ) : null}
+      </ChatDivider>
+    );
+  }
+  return (
+    <View className="gap-4">
+      {row.timeBreak ? (
+        <ChatDivider>
+          <Text className="font-t3-medium text-xs text-foreground-muted tabular-nums">
+            {chatTime(row.message.createdAt)}
+          </Text>
+        </ChatDivider>
+      ) : null}
+      <ChatLine {...lineProps} message={row.message} />
+    </View>
+  );
+});
+
+const ChatLine = memo(function ChatLine(props: ChatLineProps) {
   const { message } = props;
+  const { nativeTextStyle } = useMarkdownPreviewStyles();
   const linkCustomization = useBotThreadLinkStatus(message.text, props.environmentId);
   const userStyle = useResolveClassNames("text-sm text-user-bubble-foreground bg-user-bubble");
   const userCodeStyle = useResolveClassNames("text-md-user-code-text bg-md-user-code-bg");
@@ -476,7 +566,7 @@ function ChatLine(props: {
             <BotUserMarkdown
               markdown={message.text}
               textStyle={{
-                ...props.textStyle,
+                ...nativeTextStyle,
                 color: userColor,
                 strongColor: userColor,
                 mutedColor: userColor,
@@ -516,12 +606,12 @@ function ChatLine(props: {
   return (
     <SelectableMarkdownText
       markdown={message.text}
-      textStyle={props.textStyle}
+      textStyle={nativeTextStyle}
       onLinkPress={props.onLinkPress}
       linkCustomization={linkCustomization}
     />
   );
-}
+});
 
 /** As a thread marks a new session, with the time the next message came. */
 function ChatDivider(props: { readonly children: React.ReactNode }) {
@@ -555,10 +645,12 @@ function chatTime(iso: string) {
 }
 
 function WorkingRow(props: {
-  readonly activity: BotActivity | null;
+  readonly environmentId: EnvironmentId;
+  readonly botId: string;
+  readonly data: BotDetail;
   readonly onOpen: (threadId: string) => void;
 }) {
-  const { activity } = props;
+  const activity = usePushedActivity(props.environmentId, props.botId, props.data);
   const messages = useMessages();
   const text = activity === null ? null : (botStepLabel(activity.step, messages) ?? activity.text);
   const line = (
