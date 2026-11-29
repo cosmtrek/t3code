@@ -105,12 +105,17 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { getTriggerDisplayModelName } from "../../components/chat/providerIconUtils";
 import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
+import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
 import {
   deriveProviderInstanceEntries,
   providerInstanceEntriesFor,
   shouldShowInstanceBadge,
 } from "../../providerInstances";
-import { useConnectedEnvironmentIds, useEnvironments } from "../../state/environments";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironmentMachines,
+  useEnvironments,
+} from "../../state/environments";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import { forkRequest } from "../forkApiAccess";
@@ -824,6 +829,7 @@ function BotHeaderDetails({
     connected.length > 1
       ? environments.find((candidate) => candidate.environmentId === environmentId)?.label
       : undefined;
+  const machine = useEnvironmentMachines().get(environmentId) ?? "server";
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const entries = deriveProviderInstanceEntries(config?.providers ?? EMPTY_SERVER_PROVIDERS);
   const selection = data.bot.modelSelection;
@@ -834,8 +840,16 @@ function BotHeaderDetails({
   const modelLabel = model ? getTriggerDisplayModelName(model, entry?.driverKind) : selection.model;
   return (
     <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs whitespace-nowrap text-muted-foreground">
-      {environment ? <span className="min-w-0 truncate">{environment}</span> : null}
-      {environment ? <span aria-hidden>·</span> : null}
+      {environment ? (
+        <>
+          <EnvironmentMachineIcon
+            kind={machine}
+            className="size-3 shrink-0 stroke-muted-foreground"
+          />
+          <span className="min-w-0 truncate">{environment}</span>
+          <span aria-hidden>·</span>
+        </>
+      ) : null}
       {entry ? (
         <ProviderInstanceIcon
           {...entry}

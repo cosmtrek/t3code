@@ -266,7 +266,7 @@ function GroupRow({
       )}
     >
       {avatar ? (
-        <span className="absolute top-1.5 left-2.5 flex h-6 items-center">{avatar}</span>
+        <span className="absolute inset-y-0 left-1 flex items-center">{avatar}</span>
       ) : null}
       <span className="flex h-6 min-w-0 items-center gap-2.5">
         <span
@@ -433,7 +433,7 @@ function BotRow({
   return (
     <GroupRow
       title={bot.name}
-      avatar={<BotAvatar name={bot.name} compact />}
+      avatar={<BotAvatar name={bot.name} />}
       status={<BotStatus status={status} now={now} />}
       botStatus={status}
       empty={message === null}
@@ -467,7 +467,7 @@ function BotRow({
           <div className="flex min-w-0 items-start gap-2">
             <EnvironmentMachineIcon
               kind={machines.get(listing.environmentId) ?? "server"}
-              className="size-3 shrink-0 stroke-muted-foreground"
+              className="size-3 h-lh shrink-0 stroke-muted-foreground"
             />
             <span className="min-w-0 wrap-break-word">{listing.label}</span>
           </div>
