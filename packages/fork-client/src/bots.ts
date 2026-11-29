@@ -325,6 +325,8 @@ export function startsChatBreak(
   const gap = at - before;
   if (Number.isNaN(gap)) return false;
   if (gap >= LONG_GAP_MS || dayOf(at) !== dayOf(before)) return true;
+  // An event line, such as the routine a post answers, already marks the time.
+  if (previous.role === "event") return false;
   return previous.role !== "user" && message.role !== "user" && gap >= SAME_POST_MS;
 }
 
@@ -349,6 +351,17 @@ export type BotChatRow =
       readonly createdAt: string;
     }
   | {
+      /** One routine run, or back-to-back runs of one routine that each had nothing to report. */
+      readonly kind: "routine";
+      readonly id: string;
+      readonly title: string;
+      readonly manual: boolean;
+      readonly quiet: boolean;
+      readonly start: string;
+      readonly end: string;
+      readonly count: number;
+    }
+  | {
       readonly kind: "failure";
       readonly id: string;
       readonly start: string;
@@ -356,24 +369,66 @@ export type BotChatRow =
       readonly count: number;
     };
 
+// The server writes these lines as plain text (see `fireRoutine` and `finishRun`), so older
+// history groups the same way without a migration.
+const ROUTINE_LINE = /^Routine "(.*)" (triggered|run by hand)$/s;
+const QUIET_ROUTINE_LINE = "Nothing new to report";
+
 function isTurnFailure(message: BotChatMessage): boolean {
   return message.role === "error" && message.text === "The turn ended: failed.";
 }
 
 export function groupBotChat(
   messages: ReadonlyArray<ShownBotMessage>,
-  // The newest failure keeps its row key when a history page extends the group upwards.
-  failureKey: "first" | "last" = "first",
+  // The newest line of a group keeps its row key when a history page extends the group upwards.
+  groupKey: "first" | "last" = "first",
 ): ReadonlyArray<BotChatRow> {
   const rows: BotChatRow[] = [];
+  let skipQuietLine = -1;
   for (const [index, message] of messages.entries()) {
     if (message.role === "event") {
-      rows.push({
-        kind: "event",
-        id: message.id,
-        text: message.text,
-        createdAt: message.createdAt,
-      });
+      if (skipQuietLine === index) continue;
+      const routine = ROUTINE_LINE.exec(message.text);
+      if (routine === null) {
+        rows.push({
+          kind: "event",
+          id: message.id,
+          text: message.text,
+          createdAt: message.createdAt,
+        });
+        continue;
+      }
+      const next = messages[index + 1];
+      const quiet = next?.role === "event" && next.text === QUIET_ROUTINE_LINE;
+      if (quiet) skipQuietLine = index + 1;
+      const title = routine[1]!;
+      const manual = routine[2] === "run by hand";
+      const previous = rows.at(-1);
+      if (
+        quiet &&
+        previous?.kind === "routine" &&
+        previous.quiet &&
+        previous.title === title &&
+        previous.manual === manual
+      ) {
+        rows[rows.length - 1] = {
+          ...previous,
+          id: groupKey === "last" ? message.id : previous.id,
+          end: message.createdAt,
+          count: previous.count + 1,
+        };
+      } else {
+        rows.push({
+          kind: "routine",
+          id: message.id,
+          title,
+          manual,
+          quiet,
+          start: message.createdAt,
+          end: message.createdAt,
+          count: 1,
+        });
+      }
       continue;
     }
     if (!isTurnFailure(message)) {
@@ -388,7 +443,7 @@ export function groupBotChat(
     if (previous?.kind === "failure") {
       rows[rows.length - 1] = {
         ...previous,
-        id: failureKey === "last" ? message.id : previous.id,
+        id: groupKey === "last" ? message.id : previous.id,
         end: message.createdAt,
         count: previous.count + 1,
       };
@@ -403,6 +458,14 @@ export function groupBotChat(
     }
   }
   return rows;
+}
+
+/** What a routine row says besides its title and time, such as "Nothing new ×3". */
+export function botRoutineNote(row: BotChatRow): string | null {
+  if (row.kind !== "routine") return null;
+  if (!row.quiet) return row.manual ? "By hand" : null;
+  const times = row.count === 1 ? "" : ` ×${row.count}`;
+  return row.manual ? `By hand, nothing new${times}` : `Nothing new${times}`;
 }
 
 export function botFailureTime(

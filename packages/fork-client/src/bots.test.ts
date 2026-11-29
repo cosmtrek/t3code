@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   botAttention,
   botFailureTime,
+  botRoutineNote,
   groupBotChat,
   botInitial,
   botRowStatus,
@@ -262,18 +263,68 @@ it("groups only consecutive turn failures and keeps other errors in order", () =
   ]);
 });
 
-it("shows the service's event lines as their own rows", () => {
-  const event: BotChatMessage = {
-    id: "e1",
-    role: "event",
-    text: 'Routine "PR check" triggered',
-    createdAt: "2026-11-29T20:00:00Z",
-    turnRunId: null,
-  };
-  const reply: BotChatMessage = { ...event, id: "b1", role: "bot", text: "Two PRs wait." };
-  expect(groupBotChat([event, reply])).toEqual([
-    { kind: "event", id: "e1", text: event.text, createdAt: event.createdAt },
+it("shows a routine run as one row and folds back-to-back quiet runs", () => {
+  const line = (id: string, role: BotChatMessage["role"], text: string, hour: number) =>
+    ({
+      id,
+      role,
+      text,
+      createdAt: `2026-11-29T${String(10 + hour).padStart(2, "0")}:20:00Z`,
+      turnRunId: null,
+    }) satisfies BotChatMessage;
+  const fired = (id: string, hour: number, how = "triggered") =>
+    line(id, "event", `Routine "Check "PRs"" ${how}`, hour);
+  const quiet = (id: string, hour: number) => line(id, "event", "Nothing new to report", hour);
+  const reply = line("b1", "bot", "Two PRs wait.", 4);
+  const other = line("o1", "event", "Paused", 5);
+  const messages = [
+    fired("r1", 0),
+    quiet("q1", 0),
+    fired("r2", 1),
+    quiet("q2", 1),
+    fired("r3", 2, "run by hand"),
+    quiet("q3", 2),
+    fired("r4", 4),
+    reply,
+    other,
+  ];
+  const routine = { kind: "routine", title: 'Check "PRs"' };
+  expect(groupBotChat(messages, "last")).toEqual([
+    {
+      ...routine,
+      id: "r2",
+      manual: false,
+      quiet: true,
+      start: messages[0]!.createdAt,
+      end: messages[2]!.createdAt,
+      count: 2,
+    },
+    {
+      ...routine,
+      id: "r3",
+      manual: true,
+      quiet: true,
+      start: messages[4]!.createdAt,
+      end: messages[4]!.createdAt,
+      count: 1,
+    },
+    {
+      ...routine,
+      id: "r4",
+      manual: false,
+      quiet: false,
+      start: messages[6]!.createdAt,
+      end: messages[6]!.createdAt,
+      count: 1,
+    },
     { kind: "message", message: reply, timeBreak: false },
+    { kind: "event", id: "o1", text: "Paused", createdAt: other.createdAt },
+  ]);
+  const [folded, byHand, answered] = groupBotChat(messages);
+  expect([folded, byHand, answered].map((row) => row && botRoutineNote(row))).toEqual([
+    "Nothing new ×2",
+    "By hand, nothing new",
+    null,
   ]);
 });
 

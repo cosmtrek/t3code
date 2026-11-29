@@ -15,7 +15,12 @@ import type {
   PendingBotMessage,
   ShownBotMessage,
 } from "@t3tools/fork-client/bots";
-import { botFailureTime, groupBotChat, withPendingMessages } from "@t3tools/fork-client/bots";
+import {
+  botFailureTime,
+  botRoutineNote,
+  groupBotChat,
+  withPendingMessages,
+} from "@t3tools/fork-client/bots";
 import { invalidatesBot } from "@t3tools/fork-client/sse";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -502,6 +507,25 @@ const ChatRow = memo(function ChatRow({
           {chatTime(row.createdAt)}
         </Text>
       </ChatDivider>
+    );
+  }
+  if (row.kind === "routine") {
+    const note = botRoutineNote(row);
+    return (
+      <View className="flex-row items-center gap-1.5 px-1">
+        <SymbolView name="clock" size={11} tintColorClassName="accent-icon-muted" />
+        <Text
+          numberOfLines={1}
+          className="min-w-0 shrink font-t3-medium text-xs text-foreground-muted"
+        >
+          {row.title}
+        </Text>
+        <Text className="text-xs text-foreground-muted tabular-nums opacity-70">
+          {note === null ? "" : `· ${note} `}
+          {"· "}
+          {botFailureTime(row.start, row.end, chatTime, minuteTime)}
+        </Text>
+      </View>
     );
   }
   if (row.kind === "failure") {

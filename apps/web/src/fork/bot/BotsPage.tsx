@@ -13,6 +13,7 @@ import {
   ArrowUpToLineIcon,
   CheckIcon,
   ChevronDownIcon,
+  ClockIcon,
   QuoteIcon,
   CopyIcon,
   EllipsisIcon,
@@ -128,6 +129,7 @@ import { PaneHeader } from "../inbox/PaneHeader";
 import { formatSince, formatSpan, useFormatTimestamp } from "../presentation";
 import type {
   BotActivity,
+  BotChatRow,
   BotConnectorInstance,
   BotConnectorSettings,
   BotChatView,
@@ -142,6 +144,7 @@ import type {
 import {
   embeddedBotProfile,
   botFailureTime,
+  botRoutineNote,
   groupBotChat,
   pendingBotMessage,
   withPendingMessages,
@@ -444,6 +447,29 @@ export function CreateBotDialog({
   );
 }
 
+function BotRoutineLine({
+  row,
+}: {
+  readonly row: Extract<BotChatRow, { readonly kind: "routine" }>;
+}) {
+  const note = botRoutineNote(row);
+  const time = botFailureTime(
+    row.start,
+    row.end,
+    (iso) => formatDayAwareTimestamp(iso, "24-hour"),
+    (iso) => formatShortTimestamp(iso, "24-hour"),
+  );
+  return (
+    <div className="-my-1 flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+      <ClockIcon aria-hidden className="size-3 shrink-0" />
+      <span className="min-w-0 truncate font-medium">{row.title}</span>
+      <span className="shrink-0 tabular-nums opacity-70">
+        {note === null ? "" : `· ${note} `}· {time}
+      </span>
+    </div>
+  );
+}
+
 export function BotChat({
   environmentId,
   botId,
@@ -697,6 +723,8 @@ export function BotChat({
                     label={row.text}
                     detail={formatTimestamp(row.createdAt)}
                   />
+                ) : row.kind === "routine" ? (
+                  <BotRoutineLine key={row.id} row={row} />
                 ) : row.kind === "failure" ? (
                   <TimelineSystemDivider
                     key={row.id}
