@@ -1282,7 +1282,7 @@ function MemoryList({
         <button
           type="button"
           onClick={() => setAll(!all)}
-          className="self-start text-xs text-muted-foreground hover:text-foreground"
+          className="cursor-pointer self-start text-xs text-muted-foreground hover:text-foreground"
         >
           {all ? "Show fewer" : `Show all ${memory.length}`}
         </button>
@@ -2337,19 +2337,12 @@ function ThreadLink({
               type="button"
               {...trigger((intent) => onOpen(ref, intent))}
               className={cn(
-                "flex min-w-0 flex-1 items-center gap-2 text-left hover:text-foreground",
+                "flex min-w-0 flex-1 cursor-pointer items-center text-left hover:text-foreground",
                 active ? "text-foreground" : "text-muted-foreground",
               )}
             />
           }
         >
-          <span
-            aria-hidden
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              active ? "bg-info" : stopped ? "bg-destructive" : "bg-muted-foreground/40",
-            )}
-          />
           <span className="min-w-0 flex-1 truncate">{thread.title ?? "Untitled thread"}</span>
         </TooltipTrigger>
         <TooltipPopup side="top">Wakes the bot {FOLLOW_LABELS[thread.follow]}</TooltipPopup>
