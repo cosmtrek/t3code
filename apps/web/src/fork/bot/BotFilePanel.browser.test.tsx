@@ -69,7 +69,7 @@ function Harness({ threadId }: { threadId: string | null }) {
           onHide={() => setOpen(false)}
           onCloseFile={files.close}
         >
-          <p>Profile content</p>
+          <p>{files.page === "items" ? "Items content" : "Profile content"}</p>
         </BotFilePanel>
       )}
     </>
@@ -85,7 +85,10 @@ it.each([null, "work-thread"])(
     };
     useRightPanelStore.setState({ byThreadKey: {} });
     await using _screen = await render(<Harness threadId={threadId} />);
-    await expect.element(page.getByRole("tablist")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Items content")).toBeVisible();
+    await expect
+      .element(page.getByRole("tab", { name: "Items", exact: true }))
+      .toHaveAttribute("aria-selected", "true");
     await page.getByRole("link").filter({ hasText: "a.ts" }).click();
     await expect
       .element(page.getByRole("tabpanel"))
@@ -106,7 +109,9 @@ it.each([null, "work-thread"])(
       .element(page.getByRole("tabpanel"))
       .toHaveTextContent(`/workspace/b.ts:2:1:${targetKind}`);
     await page.getByRole("button", { name: "Close /workspace/b.ts", exact: true }).click();
-    await expect.element(page.getByRole("tablist")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("tab", { name: "a.ts", exact: true }))
+      .not.toBeInTheDocument();
     await expect.element(page.getByText("Profile content")).toBeVisible();
   },
 );

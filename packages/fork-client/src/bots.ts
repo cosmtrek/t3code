@@ -216,6 +216,8 @@ export interface BotNotebook {
     readonly note: string;
     readonly updatedAt: string;
     readonly setAside: boolean;
+    /** Set for an inbox follow-up; once done it is settled and cannot reopen. */
+    readonly followUp?: { readonly delegationId: string };
   }>;
   readonly threads: ReadonlyArray<{
     readonly threadId: string;

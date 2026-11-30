@@ -1294,7 +1294,18 @@ const reopenItem = Effect.fn("ForkBot.reopenItem")(function* (input: unknown) {
   const runtime = yield* BotRuntime;
   const decoded = yield* decode(ItemInput, input);
   const bot = yield* requireBot(decoded.botId);
-  if (!(yield* (yield* runtime.store).updateItem(bot.id, decoded.itemId, {}, yield* nowIso))) {
+  const store = yield* runtime.store;
+  const item = (yield* store.listItems(bot.id)).find(
+    (candidate) => candidate.id === decoded.itemId,
+  );
+  if (item?.followUp && item.status === "done") {
+    return yield* new BotRejection({
+      code: "bad_request",
+      message: "A settled follow-up cannot be reopened.",
+    });
+  }
+  const patch = item?.status === "done" ? { status: "open" as const } : {};
+  if (!item || !(yield* store.updateItem(bot.id, item.id, patch, yield* nowIso))) {
     return yield* new BotRejection({
       code: "not_found",
       message: "That item does not exist.",
@@ -1552,9 +1563,27 @@ const handBack = Effect.fn("ForkBot.handBack")(function* (input: unknown) {
   }
   const handedBackAt = yield* nowIso;
   yield* store.updateThread(owned.threadId, { takenOver: false, handedBackAt }, handedBackAt);
+  let reopenedItem = false;
+  if (owned.itemId !== null) {
+    const item = (yield* store.listItems(bot.id)).find(
+      (candidate) => candidate.id === owned.itemId,
+    );
+    if (
+      item &&
+      (item.status === "done" || item.setAside) &&
+      !(item.followUp && item.status === "done")
+    ) {
+      reopenedItem = yield* store.updateItem(bot.id, item.id, { status: "open" }, handedBackAt);
+    }
+  }
+  const itemLabel =
+    owned.itemId === null ? "" : ` (item #${owned.itemId}${reopenedItem ? ", reopened" : ""})`;
+  const guidance = reopenedItem
+    ? "Read it to see what they did, then decide whether to continue or mark the item done again."
+    : "Read it to see what they did, then carry on.";
   yield* notify(
     bot.id,
-    `The user handed thread ${owned.threadId}${owned.itemId === null ? "" : ` (item #${owned.itemId})`} back to you. Read it to see what they did, then carry on.`,
+    `The user handed thread ${owned.threadId}${itemLabel} back to you. ${guidance}`,
     true,
     owned.follow === "now" ? undefined : "profile",
   );

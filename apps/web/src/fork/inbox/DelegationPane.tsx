@@ -152,10 +152,6 @@ export function DelegationPane({
   );
 }
 
-type ProfileItem = BotProfile["notebook"]["items"][number] & {
-  readonly followUp?: { readonly delegationId: string };
-};
-
 function BotFollowUp({
   environmentId,
   detail,
@@ -173,7 +169,7 @@ function BotFollowUp({
     (event) => invalidatesBot(event, botId, "profile"),
   );
   const item = profile.data?.notebook.items.findLast(
-    (entry: ProfileItem) => entry.followUp?.delegationId === delegation.id,
+    (entry) => entry.followUp?.delegationId === delegation.id,
   );
   const linked = delegation.thread
     ? [delegation.thread, ...detail.previousThreads]
