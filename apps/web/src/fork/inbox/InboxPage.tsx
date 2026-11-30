@@ -1,4 +1,5 @@
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { invalidatesInbox } from "@t3tools/fork-client/sse";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
@@ -283,12 +284,10 @@ function EnvironmentInboxView({
   // Reads sent but not yet read back, shown at once so the list answers the click.
   const [pendingReads, setPendingReads] = useState<ReadonlySet<string>>(new Set());
 
-  const refreshChannel = (event: { type: string; channelId?: string }) =>
-    event.type === "channels" || (event.type === "inbox" && event.channelId === channel.id);
   const listing = useForkResource<InboxResponse>(
     channel.access.read ? environmentId : null,
     `/inbox/conversations?channelId=${encodeURIComponent(channel.id)}`,
-    refreshChannel,
+    (event) => invalidatesInbox(event, channel.id),
   );
   const conversations = (listing.data?.conversations ?? []).map((conversation) =>
     pendingReads.has(conversation.id)
@@ -310,7 +309,7 @@ function EnvironmentInboxView({
   const detail = useForkResource<DelegationDetail>(
     delegation ? environmentId : null,
     delegation ? delegationPath(channel.id, delegation.id) : null,
-    refreshChannel,
+    (event) => invalidatesInbox(event, channel.id, delegation?.conversationId),
   );
   const visibleConversations = conversations.filter((candidate) =>
     matchesFilter(filter, candidate.kind),
@@ -535,7 +534,7 @@ function EnvironmentInboxView({
             newSince={opened.id === conversation.id ? opened.newSince : null}
             readOnly={readOnly}
             capabilities={channel.capabilities}
-            refreshOn={refreshChannel}
+            refreshOn={(event) => invalidatesInbox(event, channel.id, conversation.id)}
             // With a delegation open, the chat shares the width only on a wide screen.
             className={delegationOpen ? "hidden @5xl/inbox:flex" : "flex"}
             handlers={{

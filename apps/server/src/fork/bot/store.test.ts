@@ -3,7 +3,9 @@ import { ProviderInstanceId } from "@t3tools/contracts";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
@@ -60,6 +62,32 @@ const seedLegacy = (file: string) => {
 };
 
 describe("BotStore", () => {
+  it.effect("keeps a scan's newer mention watermark when a due read finishes later", () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(":memory:");
+      const older = "2026-11-01T08:00:00.1239+08:00";
+      const newer = "2026-11-01T00:00:00.124Z";
+      yield* store.markMentionPending("chat", "conversation", older, AT, AT);
+      const read = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      const due = yield* Effect.forkChild(
+        Effect.gen(function* () {
+          const [mark] = yield* store.dueMentions(AT);
+          yield* Deferred.succeed(read, undefined);
+          yield* Deferred.await(finish);
+          yield* store.markMentionHandled(mark!.channelId, mark!.conversationId, mark!.pendingAt!);
+        }),
+      );
+      yield* Deferred.await(read);
+      yield* store.markMentionHandled("chat", "conversation", newer);
+      yield* Deferred.succeed(finish, undefined);
+      yield* Fiber.join(due);
+      expect(yield* store.listMentions("chat")).toMatchObject([
+        { handledThrough: newer, pendingAt: null, dueAt: null },
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("returns empty and exact-sized pages scoped to one bot", () =>
     Effect.gen(function* () {
       const store = yield* BotStore.make(yield* filePath);

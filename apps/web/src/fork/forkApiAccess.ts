@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/deviceHubAccess";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { ForkApiError, forkApiErrorFrom } from "@t3tools/fork-client/http";
+import type { ForkEvent } from "@t3tools/fork-client/sse";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -126,12 +127,7 @@ export async function forkRequest<T>(
 /** Follows the environment's fork events; reconnects with a fresh ticket when the stream drops. */
 export function subscribeForkEvents(
   environmentId: EnvironmentId,
-  onEvent: (event: {
-    readonly type: string;
-    readonly channelId?: string;
-    readonly botId?: string;
-    readonly text?: string;
-  }) => void,
+  onEvent: (event: ForkEvent) => void,
 ): () => void {
   let closed = false;
   let source: EventSource | null = null;

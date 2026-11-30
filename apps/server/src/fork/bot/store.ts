@@ -690,6 +690,13 @@ class BotDatabase {
   constructor(db: NodeSqlite.DatabaseSync) {
     this.db = db;
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+    this.db.function("is_later_mention_time", { deterministic: true }, (candidate, current) => {
+      const candidateMs = Date.parse(String(candidate));
+      const currentMs = Date.parse(String(current));
+      return Number(
+        !Number.isNaN(candidateMs) && (Number.isNaN(currentMs) || candidateMs > currentMs),
+      );
+    });
     this.migrate();
   }
 
@@ -1459,7 +1466,12 @@ class BotDatabase {
       .prepare(
         `INSERT INTO mentions (channel_id, conversation_id, handled_through) VALUES (?, ?, ?)
        ON CONFLICT (channel_id, conversation_id) DO UPDATE SET
-         handled_through = excluded.handled_through, pending_at = NULL, due_at = NULL`,
+         handled_through = CASE
+           WHEN is_later_mention_time(excluded.handled_through, mentions.handled_through)
+             THEN excluded.handled_through
+           ELSE mentions.handled_through
+         END,
+         pending_at = NULL, due_at = NULL`,
       )
       .run(channelId, conversationId, through);
   }

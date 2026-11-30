@@ -571,7 +571,7 @@ describe("ChannelHub token redaction", () => {
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
-  it.effect("tells the browser only which channel changed, never the adapter's ids", () =>
+  it.effect("sends a channel-wide signal when the adapter does not name a conversation", () =>
     Effect.gen(function* () {
       const dir = yield* tempDir();
       const tokenFile = NodePath.join(dir, "token");
@@ -628,13 +628,13 @@ const delivered = Effect.fn("Test.delivered")(function* (
   hub: Hub.ChannelHub["Service"],
   send: () => void,
 ) {
-  const result = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<Extract<Hub.HubEvent, { type: "inbox" }>>();
   const stop = yield* hub.subscribe((event) => {
-    if (event.type === "inbox") result.resolve();
+    if (event.type === "inbox") result.resolve(event);
   });
   try {
     send();
-    yield* Effect.promise(() => result.promise);
+    return yield* Effect.promise(() => result.promise);
   } finally {
     yield* stop;
   }
@@ -696,18 +696,36 @@ describe("ChannelHub events", () => {
           concurrency: "unbounded",
         });
       yield* readAll();
+      const revision = hub.revision("chat");
       asked.length = 0;
-      yield* send({ type: "message.created", conversationId: "c 1" });
+      expect(yield* send({ type: "message.created", conversationId: "c 1" })).toEqual({
+        type: "inbox",
+        channelId: "chat",
+        conversationId: "c 1",
+      });
+      expect(hub.revision("chat")).toBe(revision + 2);
       yield* readAll();
       expect(asked).toEqual(paths.slice(0, 3));
       asked.length = 0;
-      yield* send({ type: "conversation.updated", conversationId: "c2" });
+      expect(yield* send({ type: "conversation.updated", conversationId: "c2" })).toEqual({
+        type: "inbox",
+        channelId: "chat",
+        conversationId: "c2",
+      });
       yield* readAll();
       expect(asked).toEqual([paths[0], ...paths.slice(3)]);
       asked.length = 0;
-      yield* send({ type: "conversation.updated" });
+      expect(yield* send({ type: "conversation.updated" })).toEqual({
+        type: "inbox",
+        channelId: "chat",
+      });
       yield* readAll();
       expect(asked).toEqual(paths);
+      expect(yield* send({ type: "message.created", conversationId: "secret-token" })).toEqual({
+        type: "inbox",
+        channelId: "chat",
+        conversationId: "***",
+      });
       yield* hub.stop();
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );

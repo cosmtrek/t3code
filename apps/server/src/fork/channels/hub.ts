@@ -111,10 +111,9 @@ export type ChannelProbe = Pick<
   "status" | "steps" | "tokenWarning" | "health" | "config"
 >;
 
-/** What reaches the browser: which local channel changed, never an adapter's own ids. */
 export type HubEvent =
   | { readonly type: "channels" }
-  | { readonly type: "inbox"; readonly channelId: string }
+  | { readonly type: "inbox"; readonly channelId: string; readonly conversationId?: string }
   /** Only `lastSyncAt` or the latency moved: nothing a list shows, just "synced x ago". */
   | { readonly type: "sync"; readonly channelId: string }
   /** A listing the overview stopped waiting for has landed: its counts can be read now. */
@@ -792,10 +791,11 @@ export const make = Effect.fn("ChannelHub.make")(function* (options: ChannelHubO
     runtime: Runtime,
     event: ChannelEvent,
   ) {
-    if ("conversationId" in event && event.conversationId !== undefined) {
+    const conversationId = "conversationId" in event ? event.conversationId : undefined;
+    if (conversationId !== undefined) {
       yield* dropCached(runtime, [
         "/conversations?",
-        `/conversations/${encodeURIComponent(event.conversationId)}/`,
+        `/conversations/${encodeURIComponent(conversationId)}/`,
       ]);
     } else {
       yield* dropCached(runtime);
@@ -804,7 +804,13 @@ export const make = Effect.fn("ChannelHub.make")(function* (options: ChannelHubO
       yield* runCheck(runtime).pipe(Effect.forkIn(runtime.scope));
       return;
     }
-    yield* publish({ type: "inbox", channelId: runtime.entry.id });
+    yield* publish({
+      type: "inbox",
+      channelId: runtime.entry.id,
+      ...(conversationId === undefined
+        ? {}
+        : { conversationId: redactToken(conversationId, runtime.token) }),
+    });
   });
 
   /** One check at a time per channel; a forced check waits for the running one and runs again. */

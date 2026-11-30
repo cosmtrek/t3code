@@ -1796,6 +1796,58 @@ describe("bot turns", () => {
     ),
   );
 
+  it.effect("marks through the newest mention in detail when the conversation list lags", () =>
+    withChat((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Mentions", modelSelection: MODEL });
+        yield* h.bot.saveSettings({
+          botId,
+          settings: {
+            turnsPerDay: 100,
+            maxThreads: 3,
+            connectors: {
+              example: { enabled: true, permissions: { send: "ask" }, config: { mentions: true } },
+            },
+          },
+        });
+        const inbox = yield* Inbox.InboxOperations;
+        const conversationId = "c-platform";
+        const page = yield* inbox.readConversation(
+          new URLSearchParams({ channelId: "example", conversationId }),
+        );
+        const newest = page.messages.find((message) => message.id === "m-10")!.createdAt;
+        const older = DateTime.formatIso(
+          DateTime.subtract(DateTime.makeUnsafe(newest), { minutes: 1 }),
+        );
+        const staleInbox = {
+          ...inbox,
+          readChannel: (channelId: string) =>
+            inbox.readChannel(channelId).pipe(
+              Effect.map((listing) => ({
+                ...listing,
+                raw: listing.raw
+                  .filter((conversation) => conversation.id === conversationId)
+                  .map((conversation) => ({ ...conversation, lastMentionAt: older })),
+              })),
+            ),
+        };
+        const store = h.runtime.existingStore()!;
+        yield* Chat.scanMentions("example").pipe(
+          Effect.provideService(Inbox.InboxOperations, staleInbox),
+        );
+        expect(yield* store.listMentions("example")).toMatchObject([{ pendingAt: older }]);
+        yield* TestClock.adjust(30_000);
+        yield* Chat.fireDueMentions().pipe(
+          Effect.provideService(Inbox.InboxOperations, staleInbox),
+        );
+        expect(yield* store.listMentions("example")).toMatchObject([
+          { conversationId, handledThrough: newest, pendingAt: null },
+        ]);
+        expect(h.runs).toHaveLength(1);
+      }),
+    ),
+  );
+
   it.effect(
     "gives one bot per channel the user's mentions, and none while the channel is off",
     () =>

@@ -70,16 +70,16 @@ export function topFollowUp(
 }
 
 /**
- * The list puts what waits on you on top: an unread DM, a mention of you, or a delegation that
- * waits on you. Everything else follows in the chat app's order.
+ * The list puts what waits on you on top: an unmuted unread DM, a mention of you, or a delegation
+ * that waits on you. Everything else follows in the chat app's order.
  */
 export function needsYou(
-  conversation: Pick<InboxConversation, "kind" | "unread" | "mentioned">,
+  conversation: Pick<InboxConversation, "kind" | "unread" | "mentioned" | "muted">,
   openDelegations: ReadonlyArray<DelegationAttention>,
   blockedThreadIds: ReadonlySet<string> = NO_THREADS,
 ): boolean {
   return (
-    (conversation.kind === "dm" && conversation.unread) ||
+    (conversation.kind === "dm" && conversation.unread && conversation.muted !== true) ||
     conversation.mentioned ||
     openDelegations.some((delegation) => followUpNeedsYou(delegation, blockedThreadIds))
   );

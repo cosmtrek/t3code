@@ -447,6 +447,11 @@ describe("fork HTTP contract", () => {
       yield* Effect.promise(() => h.subscribed);
       for (const listener of h.inboxListeners) listener({ type: "inbox", channelId: "chat" });
       expect(yield* read()).toBe('data: {"type":"inbox","channelId":"chat"}\n\n');
+      for (const listener of h.inboxListeners)
+        listener({ type: "inbox", channelId: "chat", conversationId: "c1" });
+      expect(yield* read()).toBe(
+        'data: {"type":"inbox","channelId":"chat","conversationId":"c1"}\n\n',
+      );
       for (const listener of h.botListeners) listener({ type: "bots", botId: "bot" });
       expect(yield* read()).toBe('data: {"type":"bots","botId":"bot"}\n\n');
       for (const listener of h.botListeners)

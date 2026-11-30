@@ -550,7 +550,11 @@ const fireMention = Effect.fn("ForkBot.fireMention")(function* (
     read.toSorted((left, right) => ms(left.createdAt) - ms(right.createdAt)),
     mark.handledThrough,
   );
-  yield* store.markMentionHandled(mark.channelId, mark.conversationId, latest);
+  const handledThrough = mentions.reduce(
+    (through, mention) => latestOf(through, mention.createdAt),
+    latest,
+  );
+  yield* store.markMentionHandled(mark.channelId, mark.conversationId, handledThrough);
   const command = channel.id;
   const where = `"${conversation?.name ?? mark.conversationId}" in ${channelName(channel)} (${mark.conversationId})`;
   const lines =

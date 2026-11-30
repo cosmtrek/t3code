@@ -39,7 +39,13 @@ describe("emptyListTitle", () => {
 
 describe("needsYou", () => {
   const conversation = (extra: Partial<InboxConversation>) =>
-    ({ kind: "group", unread: false, mentioned: false, ...extra }) as InboxConversation;
+    ({
+      kind: "group",
+      unread: false,
+      mentioned: false,
+      muted: false,
+      ...extra,
+    }) as InboxConversation;
   const delegation = (agentUnseen: boolean, hasDraft: boolean) => ({
     agentUnseen,
     hasDraft,
@@ -66,6 +72,13 @@ describe("needsYou", () => {
     expect(needsYou(conversation({}), [live], blocked)).toBe(true);
     expect(needsYou(conversation({}), [live], new Set())).toBe(false);
     expect(needsYou(conversation({}), [detached], blocked)).toBe(false);
+  });
+
+  it("includes a muted unread DM only when a mention or delegation needs you", () => {
+    const mutedDm = conversation({ kind: "dm", unread: true, muted: true });
+    expect(needsYou(mutedDm, [])).toBe(false);
+    expect(needsYou({ ...mutedDm, mentioned: true }, [])).toBe(true);
+    expect(needsYou(mutedDm, [delegation(true, false)])).toBe(true);
   });
 
   it("is not group chatter or a delegation still working", () => {

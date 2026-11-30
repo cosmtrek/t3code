@@ -33,12 +33,24 @@ export type BotScope = "chat" | "profile";
 export interface ForkEvent {
   readonly type: string;
   readonly channelId?: string;
+  readonly conversationId?: string;
   readonly botId?: string;
   readonly scope?: BotScope;
   /** A `bot-activity` event's line, its tool call if it is one, and the thread it came from. */
   readonly text?: string;
   readonly step?: unknown;
   readonly threadId?: string;
+}
+
+export function invalidatesInbox(event: ForkEvent, channelId: string, conversationId?: string) {
+  return (
+    event.type === "channels" ||
+    (event.type === "inbox" &&
+      event.channelId === channelId &&
+      (conversationId === undefined ||
+        event.conversationId === undefined ||
+        event.conversationId === conversationId))
+  );
 }
 
 export function invalidatesBot(event: ForkEvent, botId: string, scope: BotScope): boolean {

@@ -102,9 +102,9 @@ export function agentUnseen(input: {
  */
 export function conversationCountsTowardBadge(
   kind: Conversation["kind"],
-  state: Pick<ConversationState, "unread" | "mentioned">,
+  state: Pick<ConversationState, "unread" | "mentioned"> & { readonly muted: boolean },
 ): boolean {
-  return kind === "dm" ? state.unread : state.mentioned;
+  return state.mentioned || (kind === "dm" && state.unread && !state.muted);
 }
 
 /** Newest first. */

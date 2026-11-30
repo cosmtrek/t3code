@@ -1,6 +1,21 @@
 import { expect, it } from "vite-plus/test";
 
-import { invalidatesBot, type ForkEvent } from "./sse.ts";
+import { invalidatesBot, invalidatesInbox, type ForkEvent } from "./sse.ts";
+
+it.each([
+  [{ type: "channels" }, true, true],
+  [{ type: "inbox", channelId: "chat" }, true, true],
+  [{ type: "inbox", channelId: "chat", conversationId: "current" }, true, true],
+  [{ type: "inbox", channelId: "chat", conversationId: "other" }, true, false],
+  [{ type: "inbox", channelId: "other", conversationId: "current" }, false, false],
+  [{ type: "sync", channelId: "chat" }, false, false],
+] satisfies Array<[ForkEvent, boolean, boolean]>)(
+  "matches inbox invalidation %j",
+  (event, list, detail) => {
+    expect(invalidatesInbox(event, "chat")).toBe(list);
+    expect(invalidatesInbox(event, "chat", "current")).toBe(detail);
+  },
+);
 
 it.each([
   [{ type: "bots", botId: "bot", scope: "chat" }, true, false],

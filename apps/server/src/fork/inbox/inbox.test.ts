@@ -158,11 +158,16 @@ describe("deriveConversation", () => {
     expect(deriveConversation(input)).toMatchObject(expected);
   });
 
-  it("counts unread DMs and groups that mention me toward the badge", () => {
-    expect(conversationCountsTowardBadge("dm", { unread: true, mentioned: false })).toBe(true);
-    expect(conversationCountsTowardBadge("group", { unread: true, mentioned: false })).toBe(false);
-    expect(conversationCountsTowardBadge("group", { unread: true, mentioned: true })).toBe(true);
-    expect(conversationCountsTowardBadge("dm", { unread: false, mentioned: false })).toBe(false);
+  it("counts unmuted unread DMs and conversations that mention me toward the badge", () => {
+    const state = { unread: true, mentioned: false, muted: false };
+    expect(conversationCountsTowardBadge("dm", state)).toBe(true);
+    expect(conversationCountsTowardBadge("group", state)).toBe(false);
+    expect(conversationCountsTowardBadge("group", { ...state, mentioned: true })).toBe(true);
+    expect(conversationCountsTowardBadge("dm", { ...state, unread: false })).toBe(false);
+    expect(conversationCountsTowardBadge("dm", { ...state, muted: true })).toBe(false);
+    expect(conversationCountsTowardBadge("dm", { ...state, muted: true, mentioned: true })).toBe(
+      true,
+    );
   });
 
   it("lists the newest first, ties by id", () => {

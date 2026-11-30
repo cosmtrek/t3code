@@ -98,9 +98,10 @@ the thread's own chat, so requests, approvals, and launched threads read as they
 
 ## Change signals
 
-Nothing pushes data to the browser. Every source below only says that a channel changed, as
-`{ type: "inbox", channelId }` on `/api/fork/inbox/events`. The client waits 250 ms, then fetches
-again.
+The SSE stream at `/api/fork/inbox/events` sends invalidation signals. An `inbox` signal carries
+the channel ID and may carry a conversation ID from the adapter. The client waits 250 ms, then
+refreshes the channel's conversation list. Open conversation and delegation details refresh if
+the signal names their conversation or omits the conversation ID.
 
 | Source                                                                   | Raised by                    |
 | ------------------------------------------------------------------------ | ---------------------------- |
@@ -161,13 +162,13 @@ last looked. Each mark moves forward only and compares with one kind of time:
 
 The client reports reads; fetching never does, since polls and background tabs fetch too. A
 message that arrives while a conversation is open stays unread until the user acts on it again.
-The badge counts unread DMs, groups with an unread mention, and unseen agent results; groups
-with only new messages show in Unread but are not counted. It means "waiting on me". The
-sidebar's Inbox group lists the conversations that need you by the list's own rule, so the
-overview sends each channel's candidates (`attention`: unread DMs, mentions, and conversations
-with an open follow-up, with those follow-ups) and the client applies it, because a follow-up's
-blocked thread is client state. It shows the first three, follow-ups first, then DMs, then
-mentions.
+The badge counts unmuted unread DMs, conversations with an unread mention, and unseen agent
+results; groups with only new messages show in Unread but are not counted. It means "waiting on
+me". The sidebar's Inbox group follows the list's Needs you rule: a muted DM qualifies only when
+it mentions the user or has a follow-up waiting on them. The overview sends each channel's
+candidates (`attention`: the badge's conversations and those with an open follow-up, with those
+follow-ups) and the client applies it, because a follow-up's blocked thread is client state. It
+shows the first three, follow-ups first, then DMs, then mentions.
 
 The Unread view follows the chat app instead: a muted conversation shows there only when it
 mentions me, and the tab counts unread messages, using the adapter's `unreadCount` and 1 when it
