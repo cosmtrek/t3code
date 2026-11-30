@@ -136,6 +136,8 @@ interface Harness {
   readonly sends: Array<{ readonly mode: string; readonly freshContext: boolean }>;
   /** Titles set on threads with a metadata update, in order. */
   readonly titles: Array<{ readonly threadId: string; readonly title: string | undefined }>;
+  /** Thread ids deleted via `thread.delete`, in order. */
+  readonly deletedThreads: string[];
   /** A thread's latest context usage, as its provider reported it. */
   readonly usage: Map<string, { usedTokens: number; maxTokens: number }>;
   /** What T3 answers a steer with: a provider turn to join, or only the queue. */
@@ -229,6 +231,7 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
     const models: unknown[] = [];
     const sends: Harness["sends"] = [];
     const titles: Harness["titles"] = [];
+    const deletedThreads: string[] = [];
     const usage: Harness["usage"] = new Map();
     const nextRun = (threadId: string) => {
       const runId = `run-${runs.length + 1}`;
@@ -259,6 +262,9 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
           if (command.type === "thread.runtime-mode.set") {
             modes.push(command.runtimeMode);
             threadModes.set(command.threadId, command.runtimeMode);
+          }
+          if (command.type === "thread.delete") {
+            deletedThreads.push(command.threadId);
           }
           return Effect.succeed({} as never);
         },
@@ -404,6 +410,7 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
       steerDelivery: "queued",
       sends,
       titles,
+      deletedThreads,
       usage,
       projects,
       ownedAtLaunch,
@@ -2504,6 +2511,50 @@ describe("bot memory", () => {
             NodeFSP.readFile(NodePath.join(h.runtime.botsDir, botId, "role.md"), "utf8"),
           ),
         ).toBe("Watch CI.\n- Never run bare t3 update.");
+      }),
+    ),
+  );
+
+  it.effect("deletes the bot's work thread when deleting a bot, leaving owned threads intact", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({
+          name: "Release Watcher",
+          modelSelection: MODEL,
+        });
+        const store = h.runtime.existingStore()!;
+        yield* h.bot.sendMessage({ botId, text: "Check releases" });
+        yield* h.drainDeliveries;
+        const workThreadId = (yield* store.getBot(botId))!.workThreadId!;
+        expect(h.runtime.workThreads.get(workThreadId)).toBe(botId);
+
+        h.runtime.ownedThreads.set("owned-thread-1", botId);
+
+        yield* h.bot.deleteBot({ botId });
+
+        expect(yield* store.getBot(botId)).toBeNull();
+        expect(h.runtime.workThreads.has(workThreadId)).toBe(false);
+        expect(h.runtime.ownedThreads.has("owned-thread-1")).toBe(false);
+        expect(h.deletedThreads).toEqual([workThreadId]);
+      }),
+    ),
+  );
+
+  it.effect("skips work thread deletion when deleting a bot without a launched work thread", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({
+          name: "Idle Bot",
+          modelSelection: MODEL,
+        });
+        const store = h.runtime.existingStore()!;
+        // Simulate a reserved workThreadId with no launched thread yet (workProjectId === null).
+        yield* store.setWorkThread(botId, "reserved-thread-1", null);
+
+        yield* h.bot.deleteBot({ botId });
+
+        expect(yield* store.getBot(botId)).toBeNull();
+        expect(h.deletedThreads).toEqual([]);
       }),
     ),
   );

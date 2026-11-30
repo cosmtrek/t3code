@@ -509,7 +509,7 @@ const saveRole = Effect.fn("ForkBot.saveRole")(function* (input: unknown) {
 
 const BotIdInput = Schema.Struct({ botId: Schema.String });
 
-/** Its threads stay as ordinary threads; only the bot and its notebook go. */
+/** Threads it started stay as ordinary threads; the bot, its work thread, and its notebook go. */
 const deleteBot = Effect.fn("ForkBot.deleteBot")(function* (input: unknown) {
   const runtime = yield* BotRuntime;
   const { botId } = yield* decode(BotIdInput, input);
@@ -525,6 +525,19 @@ const deleteBot = Effect.fn("ForkBot.deleteBot")(function* (input: unknown) {
       return bot;
     }),
   );
+  if (bot.workThreadId !== null && bot.workProjectId !== null) {
+    yield* (yield* ThreadManagement.ThreadManagementService)
+      .dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make(newId("fork-bot")),
+        threadId: ThreadId.make(bot.workThreadId),
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("A bot could not delete its work thread.", { cause }),
+        ),
+      );
+  }
   yield* runtime.files.removeBot(runtime.botsDir, bot.id);
   runtime.publish(bot.id);
   return {};
