@@ -71,6 +71,34 @@ export function topFollowUp(
 }
 
 /**
+ * The delegation to show beside a conversation when selecting it on a wide layout:
+ * the one the user last left open for this conversation (if still present), else
+ * an open follow-up that waits on them.
+ */
+export function delegationForConversationSelect(
+  delegations: ReadonlyArray<InboxDelegation>,
+  conversationId: string,
+  rememberedDelegationId: string | undefined,
+  blockedThreadIds: ReadonlySet<string> = NO_THREADS,
+): InboxDelegation | null {
+  if (rememberedDelegationId !== undefined) {
+    const remembered = delegations.find(
+      (candidate) =>
+        candidate.id === rememberedDelegationId && candidate.conversationId === conversationId,
+    );
+    if (remembered) return remembered;
+  }
+  return (
+    delegations.find(
+      (candidate) =>
+        candidate.conversationId === conversationId &&
+        candidate.settledAt === null &&
+        followUpNeedsYou(candidate, blockedThreadIds),
+    ) ?? null
+  );
+}
+
+/**
  * The list puts what waits on you on top: an unmuted unread DM, a mention of you, or a delegation
  * that waits on you. Everything else follows in the chat app's order.
  */
