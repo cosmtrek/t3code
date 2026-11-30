@@ -213,7 +213,7 @@ export function MessageView({
           ? "items-start self-stretch"
           : // Room beside the bubble for the toolbar, as the chat app leaves it.
             [
-              toolbar ? "max-w-[min(85%,calc(100%-6rem))]" : "max-w-[85%]",
+              toolbar ? "max-w-[min(85%,calc(100%-9rem))]" : "max-w-[85%]",
               atEnd ? "items-end self-end" : "items-start self-start",
             ],
       )}

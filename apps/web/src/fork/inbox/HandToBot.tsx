@@ -3,6 +3,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { BotAvatar } from "../bot/BotAvatar";
+import { IconAction } from "./IconAction";
 
 export interface BotHandlerChoice {
   readonly id: string;
@@ -33,15 +34,13 @@ export function HandToBot({
   return (
     <span className="inline-flex shrink-0 items-center">
       {!pickerOnly && selected ? (
-        <Button
-          size="xs"
-          variant="ghost-muted"
+        <IconAction
+          label={`Hand to ${selected.name}`}
           disabled={pending}
           onClick={() => onHandOff(selected)}
         >
           <BotAvatar name={selected.name} size="sm" />
-          <span className="max-w-32 truncate">Hand to {selected.name}</span>
-        </Button>
+        </IconAction>
       ) : null}
       <Menu>
         <MenuTrigger
