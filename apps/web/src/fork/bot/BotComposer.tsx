@@ -290,7 +290,8 @@ export function BotComposer({
           data-chat-composer-main-surface="true"
           className={cn(dragActive && "bg-accent/45 ring-1 ring-inset ring-primary/70")}
         >
-          <div className="relative z-10 flex flex-col">
+          {/* p-px matches ComposerSurface.Main's inset in the thread composer, so both cards are equally tall. */}
+          <div className="relative z-10 flex flex-col p-px">
             <div className="px-4 pt-3.5 pb-2 sm:pt-4">
               {images.length + files.length + attachments.preparingImages.length > 0 ? (
                 <fieldset disabled={sending} className="min-w-0 border-0 p-0">
