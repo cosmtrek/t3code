@@ -132,6 +132,14 @@ describe("wake packet", () => {
     expect(text).toContain('"comment": "Why not B?"');
   });
 
+  it("tells the bot to refer to items by title rather than numeric IDs when talking to the user", () => {
+    const { sections } = buildPacket(input({}));
+    expect(sections.brief).toContain("refer to items by their title");
+    expect(sections.brief).toContain("never by internal numeric IDs");
+    expect(sections.brief).toContain("`item edit <id>`");
+    expect(sections.brief).toContain("`item done <id>`");
+  });
+
   it("previews a message with its citations as quoted words, spaced from the text", () => {
     const cite = (text: string, comment?: string) =>
       serializeAssistantCitation({
