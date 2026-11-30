@@ -2498,6 +2498,103 @@ describe("bot turns", () => {
       ),
   );
 
+  it.effect("reopens a done or set-aside item on handback, but not a settled inbox followUp", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const oldAt = "2026-01-01T00:00:00.000Z";
+
+        const doneItemId = yield* store.addItem(
+          botId,
+          { title: "Done item", note: "finished earlier" },
+          oldAt,
+        );
+        yield* store.updateItem(botId, doneItemId, { status: "done" }, oldAt);
+        yield* store.addThread({
+          threadId: "t-done",
+          botId,
+          projectId: "p",
+          itemId: doneItemId,
+          follow: "attention",
+          createdAt: oldAt,
+        });
+        yield* store.updateThread("t-done", { takenOver: true }, oldAt);
+
+        yield* h.bot.handBack({ botId, threadId: "t-done" });
+        const reopened = (yield* store.listItems(botId)).find((item) => item.id === doneItemId);
+        expect(reopened).toMatchObject({ status: "open", setAside: false });
+        expect(reopened?.updatedAt).not.toBe(oldAt);
+        expect(h.packets).toHaveLength(1);
+        expect(h.packets[0]).toContain(`item #${doneItemId}, reopened`);
+        expect(h.packets[0]).toContain("decide whether to continue or mark the item done again");
+
+        const asideItemId = yield* store.addItem(
+          botId,
+          { title: "Aside item", note: "" },
+          oldAt,
+        );
+        yield* store.setAsideStale("2026-02-01T00:00:00.000Z");
+        expect(
+          (yield* store.listItems(botId)).find((item) => item.id === asideItemId)?.setAside,
+        ).toBe(true);
+        yield* store.addThread({
+          threadId: "t-aside",
+          botId,
+          projectId: "p",
+          itemId: asideItemId,
+          follow: "attention",
+          createdAt: oldAt,
+        });
+        yield* store.updateThread("t-aside", { takenOver: true }, oldAt);
+
+        yield* h.bot.handBack({ botId, threadId: "t-aside" });
+        const reopenedAside = (yield* store.listItems(botId)).find(
+          (item) => item.id === asideItemId,
+        );
+        expect(reopenedAside).toMatchObject({ status: "open", setAside: false });
+        expect(reopenedAside?.updatedAt).not.toBe(oldAt);
+
+        const followUp = {
+          channelId: "example",
+          delegationId: "del-1",
+          conversationId: "conv-1",
+          anchorMessageId: "msg-1",
+          scope: "conversation" as const,
+          untilMessageId: null,
+          untilAt: null,
+          linkedThreadIds: [],
+        };
+        const { itemId: followUpItemId } = yield* store.assignFollowUp(
+          botId,
+          followUp,
+          "Inbox follow-up",
+          "",
+          oldAt,
+          () => "assigned",
+        );
+        yield* store.updateItem(botId, followUpItemId, { status: "done" }, oldAt);
+        yield* store.addThread({
+          threadId: "t-followup",
+          botId,
+          projectId: "p",
+          itemId: followUpItemId,
+          follow: "attention",
+          createdAt: oldAt,
+        });
+        yield* store.updateThread("t-followup", { takenOver: true }, oldAt);
+
+        yield* h.bot.handBack({ botId, threadId: "t-followup" });
+        const settledFollowUp = (yield* store.listItems(botId)).find(
+          (item) => item.id === followUpItemId,
+        );
+        expect(settledFollowUp).toMatchObject({ status: "done", setAside: false });
+        expect(settledFollowUp?.updatedAt).toBe(oldAt);
+        expect((yield* store.queued(botId)).at(-1)?.text).not.toContain("reopened");
+      }),
+    ),
+  );
+
   it.effect(
     "takes a thread as the user's from a run seen only as ended, and never from T3's own messages",
     () =>

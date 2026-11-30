@@ -1552,9 +1552,25 @@ const handBack = Effect.fn("ForkBot.handBack")(function* (input: unknown) {
   }
   const handedBackAt = yield* nowIso;
   yield* store.updateThread(owned.threadId, { takenOver: false, handedBackAt }, handedBackAt);
+  let reopenedItem = false;
+  if (owned.itemId !== null) {
+    const item = (yield* store.listItems(bot.id)).find((candidate) => candidate.id === owned.itemId);
+    if (
+      item &&
+      (item.status === "done" || item.setAside) &&
+      !(item.followUp && item.status === "done")
+    ) {
+      reopenedItem = yield* store.updateItem(bot.id, item.id, { status: "open" }, handedBackAt);
+    }
+  }
+  const itemLabel =
+    owned.itemId === null ? "" : ` (item #${owned.itemId}${reopenedItem ? ", reopened" : ""})`;
+  const guidance = reopenedItem
+    ? "Read it to see what they did, then decide whether to continue or mark the item done again."
+    : "Read it to see what they did, then carry on.";
   yield* notify(
     bot.id,
-    `The user handed thread ${owned.threadId}${owned.itemId === null ? "" : ` (item #${owned.itemId})`} back to you. Read it to see what they did, then carry on.`,
+    `The user handed thread ${owned.threadId}${itemLabel} back to you. ${guidance}`,
     true,
     owned.follow === "now" ? undefined : "profile",
   );

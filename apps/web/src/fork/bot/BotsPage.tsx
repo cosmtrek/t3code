@@ -1295,9 +1295,21 @@ function MemoryList({
 }
 
 /** Text past two lines opens on a click; nothing changes when it already fits. */
-function ClampedLines({ text, className }: { readonly text: string; readonly className?: string }) {
+function ClampedLines({
+  text,
+  collapseNewlines = false,
+  className,
+}: {
+  readonly text: string;
+  readonly collapseNewlines?: boolean;
+  readonly className?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   const [cut, setCut] = useState(false);
+  const display =
+    collapseNewlines && !expanded
+      ? text.trim().replace(/\s*\n+\s*/g, " ")
+      : text.trim().replace(/\n{3,}/g, "\n\n");
   return (
     <p
       ref={(node) => {
@@ -1305,13 +1317,14 @@ function ClampedLines({ text, className }: { readonly text: string; readonly cla
       }}
       onClick={cut || expanded ? () => setExpanded(!expanded) : undefined}
       className={cn(
-        "min-w-0 whitespace-pre-wrap wrap-anywhere",
+        "min-w-0 wrap-anywhere",
+        collapseNewlines && !expanded ? "whitespace-normal" : "whitespace-pre-wrap",
         !expanded && "line-clamp-2",
         (cut || expanded) && "cursor-pointer",
         className,
       )}
     >
-      {text}
+      {display}
     </p>
   );
 }
@@ -1434,9 +1447,9 @@ function NotebookPanel({
         {open.length > 0 || unlinked.length > 0 || finished.length > 0 ? (
           <NotebookSection title="In progress" count={open.length + unlinked.length}>
             {open.map(({ item, threads }) => (
-              <div key={item.id} className="flex flex-col gap-1 pb-1">
+              <div key={item.id} className="flex flex-col gap-1.5 pb-1.5">
                 <div className="flex min-w-0 items-center gap-2 text-sm">
-                  <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                  <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>
                   {item.status === "waiting" ? (
                     <Badge size="sm" variant="warning">
                       Waiting
@@ -1447,18 +1460,26 @@ function NotebookPanel({
                   </span>
                 </div>
                 {item.note ? (
-                  <ClampedLines text={item.note} className="text-xs text-muted-foreground" />
-                ) : null}
-                {threads.map((thread) => (
-                  <ThreadLink
-                    key={thread.threadId}
-                    thread={thread}
-                    environmentId={environmentId}
-                    onOpen={onOpenThread}
-                    onHandBack={handBack}
-                    busy={pending !== null}
+                  <ClampedLines
+                    text={item.note}
+                    collapseNewlines
+                    className="text-xs leading-relaxed text-muted-foreground"
                   />
-                ))}
+                ) : null}
+                {threads.length > 0 ? (
+                  <div className="mt-0.5 flex flex-col gap-1 border-l border-border/60 pl-2.5">
+                    {threads.map((thread) => (
+                      <ThreadLink
+                        key={thread.threadId}
+                        thread={thread}
+                        environmentId={environmentId}
+                        onOpen={onOpenThread}
+                        onHandBack={handBack}
+                        busy={pending !== null}
+                      />
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ))}
             {unlinked.map((thread) => (
@@ -1474,6 +1495,7 @@ function NotebookPanel({
             {finished.length > 0 ? (
               <FinishedThreads
                 threads={finished}
+                separated={open.length > 0 || unlinked.length > 0}
                 environmentId={environmentId}
                 onOpen={onOpenThread}
                 onHandBack={handBack}
@@ -2264,9 +2286,11 @@ const FOLLOW_LABELS = {
 /** Finished notebook threads, newest first, folded behind one line. */
 function FinishedThreads({
   threads,
+  separated,
   ...rest
 }: {
   readonly threads: BotNotebook["threads"];
+  readonly separated: boolean;
   readonly environmentId: EnvironmentId;
   readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
@@ -2274,21 +2298,36 @@ function FinishedThreads({
 }) {
   const [shown, setShown] = useState(false);
   return (
-    <>
+    <div
+      className={cn(
+        "flex flex-col gap-1.5",
+        separated && "mt-1 border-t border-border/60 pt-2.5",
+      )}
+    >
       <button
         type="button"
         onClick={() => setShown(!shown)}
         aria-expanded={shown}
-        className="self-start text-xs text-muted-foreground hover:text-foreground"
+        className="flex cursor-pointer items-center gap-1 self-start text-xs text-muted-foreground hover:text-foreground"
       >
-        {shown ? "Hide finished threads" : `${threads.length} finished threads`}
+        <ChevronDownIcon
+          aria-hidden
+          className={cn("size-3.5 shrink-0 transition-transform", !shown && "-rotate-90")}
+        />
+        <span>
+          {shown
+            ? "Hide finished threads"
+            : `${threads.length} finished ${threads.length === 1 ? "thread" : "threads"}`}
+        </span>
       </button>
-      {shown
-        ? threads
-            .toReversed()
-            .map((thread) => <ThreadLink key={thread.threadId} thread={thread} {...rest} />)
-        : null}
-    </>
+      {shown ? (
+        <div className="flex flex-col gap-1 pl-0.5">
+          {threads.toReversed().map((thread) => (
+            <ThreadLink key={thread.threadId} thread={thread} {...rest} />
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
