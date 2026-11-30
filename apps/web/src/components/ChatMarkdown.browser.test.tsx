@@ -1873,3 +1873,24 @@ it("follows a link to a heading in a separate reply in the same pop-out", async 
   expect(popoutScroll).toHaveBeenCalledOnce();
   expect(mainScroll).not.toHaveBeenCalled();
 });
+
+it("keeps a squeezed CJK table column wider than one character", async () => {
+  const table = [
+    "| 维度 | `settle` / `unsettle` | `snooze` / `unsnooze` |",
+    "| --- | --- | --- |",
+    "| 核心字段 | `settledOverride`、`settledAt`、`unsettledAt` | `snoozedUntil`、`lastSnoozeWakeAt` |",
+  ].join("\n");
+  await using screen = await render(
+    <div style={{ width: 320 }}>
+      <ChatMarkdown cwd="/tmp/project" text={table} />
+    </div>,
+  );
+  const label = await vi.waitFor(() => {
+    const cell = screen.container.querySelector("tbody td");
+    expect(cell?.textContent).toBe("核心字段");
+    return cell!;
+  });
+  const range = document.createRange();
+  range.selectNodeContents(label);
+  expect(range.getClientRects()).toHaveLength(1);
+});
