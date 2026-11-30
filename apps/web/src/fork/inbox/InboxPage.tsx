@@ -75,9 +75,9 @@ import { readMentionable, sendReply } from "./sendReply";
 import {
   INBOX_FILTERS,
   channelBanner,
+  delegationForConversationSelect,
   draftReplyMode,
   emptyListTitle,
-  followUpNeedsYou,
   matchesFilter,
   needsYou,
   replyModes,
@@ -121,6 +121,7 @@ interface RememberedView {
   readonly opened: { readonly id: string; readonly newSince: string | null };
   readonly heldId: string | null;
   readonly delegationId: string | null;
+  readonly delegationByConversation: Readonly<Record<string, string>>;
 }
 
 // Leaving the page unmounts it; coming back opens it where it was left, per environment.
@@ -278,6 +279,10 @@ function EnvironmentInboxView({
   // Opened from Needs you, it stays there while open, so reading it does not move it under the pointer.
   const [heldId, setHeldId] = remember("heldId", null);
   const [delegationId, setDelegationId] = remember("delegationId", null);
+  const [delegationByConversation, setDelegationByConversation] = remember(
+    "delegationByConversation",
+    {},
+  );
   const [delegating, setDelegating] = useState<DelegateTarget | null>(null);
   const [focus, setFocus] = useState<FocusRequest | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -338,7 +343,30 @@ function EnvironmentInboxView({
       await listing.refresh();
     }
   };
-  // Opening lands at the reading place, and opens the follow-up waiting on you beside it.
+  const rememberConversationDelegation = (
+    targetConversationId: string,
+    targetDelegationId: string | null,
+  ) => {
+    if (targetDelegationId === null) {
+      if (!(targetConversationId in delegationByConversation)) return;
+      const { [targetConversationId]: _, ...rest } = delegationByConversation;
+      setDelegationByConversation(rest);
+      return;
+    }
+    if (delegationByConversation[targetConversationId] === targetDelegationId) return;
+    setDelegationByConversation({
+      ...delegationByConversation,
+      [targetConversationId]: targetDelegationId,
+    });
+  };
+  const closeDelegation = () => {
+    const targetConversationId = delegation?.conversationId ?? conversationId;
+    if (targetConversationId !== null) {
+      rememberConversationDelegation(targetConversationId, null);
+    }
+    setDelegationId(null);
+  };
+  // Opening lands at the reading place, and restores or opens the follow-up beside it.
   const selectConversation = (target: InboxConversation) => {
     setConversationId(target.id);
     setOpened({ id: target.id, newSince: target.unread ? target.readThroughAt : null });
@@ -346,13 +374,19 @@ function EnvironmentInboxView({
     setFocus(null);
     // Without room for both, the chat comes first; the follow-up opens from its header.
     const wide = (containerRef.current?.clientWidth ?? 0) >= WIDE_INBOX_PX;
-    const waiting = wide
-      ? (followUpsOf(target.id).find((candidate) =>
-          followUpNeedsYou(candidate, blockedThreadIds),
-        ) ?? null)
+    const nextDelegation = wide
+      ? delegationForConversationSelect(
+          delegations,
+          target.id,
+          delegationByConversation[target.id],
+          blockedThreadIds,
+        )
       : null;
-    setDelegationId(waiting?.id ?? null);
-    if (waiting) void seeDelegation(waiting);
+    setDelegationId(nextDelegation?.id ?? null);
+    if (nextDelegation) {
+      rememberConversationDelegation(target.id, nextDelegation.id);
+      void seeDelegation(nextDelegation);
+    }
     setHeldId(needsYou(target, followUpsOf(target.id), blockedThreadIds) ? target.id : null);
     void readConversation(target);
   };
@@ -371,6 +405,7 @@ function EnvironmentInboxView({
   }, [requestReady]);
   const selectDelegation = (target: InboxDelegation) => {
     setDelegationId(target.id);
+    rememberConversationDelegation(target.conversationId, target.id);
     void seeDelegation(target);
   };
   const showMessage = (target: InboxDelegation) => {
@@ -529,7 +564,7 @@ function EnvironmentInboxView({
               (candidate) => candidate.conversationId === conversation.id,
             )}
             selectedDelegationId={delegationId}
-            onCloseDelegation={() => setDelegationId(null)}
+            onCloseDelegation={closeDelegation}
             focus={focus}
             newSince={opened.id === conversation.id ? opened.newSince : null}
             readOnly={readOnly}
@@ -588,7 +623,7 @@ function EnvironmentInboxView({
                 variant="ghost"
                 aria-label={conversation ? "Back to the conversation" : "Back to the list"}
                 className="@5xl/inbox:hidden"
-                onClick={() => setDelegationId(null)}
+                onClick={closeDelegation}
               >
                 <ArrowLeftIcon />
               </Button>
@@ -624,7 +659,7 @@ function EnvironmentInboxView({
                 />
               ) : null}
               <span className="hidden @5xl/inbox:inline-flex">
-                <IconAction label="Close delegation" onClick={() => setDelegationId(null)}>
+                <IconAction label="Close delegation" onClick={closeDelegation}>
                   <XIcon />
                 </IconAction>
               </span>
@@ -696,8 +731,10 @@ function EnvironmentInboxView({
           target={delegating}
           onClose={() => setDelegating(null)}
           onDelegated={(id) => {
+            const targetConversationId = delegating.conversation.id;
             setDelegating(null);
             setDelegationId(id);
+            rememberConversationDelegation(targetConversationId, id);
             void listing.refresh();
           }}
         />

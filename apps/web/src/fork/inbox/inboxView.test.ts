@@ -4,6 +4,7 @@ import type { InboxConversation, InboxDelegation, InboxMessage } from "../types"
 import {
   anchorOf,
   conversationRows,
+  delegationForConversationSelect,
   delegationPreview,
   draftReplyMode,
   emptyListTitle,
@@ -106,6 +107,50 @@ describe("topFollowUp", () => {
     expect(topFollowUp([delegation("done", { settledAt: "2026-11-26T00:00:00Z" })])).toBe(
       undefined,
     );
+  });
+});
+
+describe("delegationForConversationSelect", () => {
+  const delegation = (id: string, conversationId: string, extra: Partial<InboxDelegation> = {}) =>
+    ({
+      id,
+      conversationId,
+      agentUnseen: false,
+      hasDraft: false,
+      settledAt: null,
+      thread: null,
+      ...extra,
+    }) as InboxDelegation;
+
+  it("restores the remembered delegation for the conversation even when it does not need you", () => {
+    const delegations = [delegation("d1", "conv-a"), delegation("d2", "conv-a")];
+    expect(delegationForConversationSelect(delegations, "conv-a", "d2")?.id).toBe("d2");
+    expect(delegationForConversationSelect(delegations, "conv-b", undefined)).toBeNull();
+    expect(delegationForConversationSelect(delegations, "conv-a", "d2")?.id).toBe("d2");
+  });
+
+  it("falls back to an open follow-up that needs you when nothing is remembered or it is gone", () => {
+    const delegations = [
+      delegation("d1", "conv-a"),
+      delegation("d2", "conv-a", { hasDraft: true }),
+      delegation("d3", "conv-a", { settledAt: "2026-11-26T00:00:00Z", agentUnseen: true }),
+    ];
+    expect(delegationForConversationSelect(delegations, "conv-a", undefined)?.id).toBe("d2");
+    expect(delegationForConversationSelect(delegations, "conv-a", "missing")?.id).toBe("d2");
+    expect(delegationForConversationSelect(delegations, "conv-a", "other-conv-id")?.id).toBe("d2");
+  });
+
+  it("ignores a remembered delegation belonging to another conversation", () => {
+    const delegations = [delegation("d1", "conv-a")];
+    expect(delegationForConversationSelect(delegations, "conv-b", "d1")).toBeNull();
+  });
+
+  it("returns null when nothing is remembered and no open follow-up needs you", () => {
+    const delegations = [
+      delegation("d1", "conv-a"),
+      delegation("d2", "conv-a", { settledAt: "2026-11-26T00:00:00Z", hasDraft: true }),
+    ];
+    expect(delegationForConversationSelect(delegations, "conv-a", undefined)).toBeNull();
   });
 });
 
