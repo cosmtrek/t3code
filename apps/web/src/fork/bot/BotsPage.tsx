@@ -494,6 +494,8 @@ export function BotChat({
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [editingSettings, setEditingSettings] = useState(false);
+  // Lives here so Done stays open across panel tabs, which unmount the notebook.
+  const [doneShown, setDoneShown] = useState(false);
   // Wide screens remember the choice; narrow ones float it over the chat, closed until asked.
   const wide = useMediaQuery("xl");
   const [notebookHidden, setNotebookHidden] = useState(
@@ -789,7 +791,11 @@ export function BotChat({
             ) : null}
           </div>
         </div>
-        <div className="mx-auto w-full max-w-3xl px-4 pb-4" onClickCapture={revealOnCitationClick}>
+        <div
+          // Same bottom gap as the thread composer, so both composers line up side by side.
+          className="mx-auto w-full max-w-3xl px-4 pb-4 sm:pb-5"
+          onClickCapture={revealOnCitationClick}
+        >
           {data?.bot.paused ? (
             <Alert variant="warning" className="mb-2">
               <PauseIcon />
@@ -839,6 +845,8 @@ export function BotChat({
               detail={profileData}
               onOpenThread={openThread}
               onOpenSettings={() => setEditingSettings(true)}
+              doneShown={doneShown}
+              onDoneShownChange={setDoneShown}
             />
           ) : (
             <BotProfileStatus profile={profile} />
@@ -1201,7 +1209,7 @@ function NotebookSection({
   readonly children?: ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-2 border-b px-3 py-3">
+    <section className="flex flex-col gap-1.5 px-3">
       <div className="flex h-6 items-center gap-2">
         <h3 className="flex flex-1 items-baseline gap-1.5 text-xs font-semibold">
           {title}
@@ -1387,6 +1395,8 @@ function NotebookPanel({
   detail,
   onOpenThread,
   onOpenSettings,
+  doneShown,
+  onDoneShownChange,
 }: {
   readonly view: BotPanelPage;
   readonly environmentId: EnvironmentId;
@@ -1394,6 +1404,8 @@ function NotebookPanel({
   readonly detail: BotProfile;
   readonly onOpenThread: OpenBotThread;
   readonly onOpenSettings: () => void;
+  readonly doneShown: boolean;
+  readonly onDoneShownChange: (shown: boolean) => void;
 }) {
   const { notebook, role } = detail;
   const [error, setError] = useState<string | null>(null);
@@ -1434,8 +1446,8 @@ function NotebookPanel({
 
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        {error ? <p className="px-3 pt-2 text-xs text-destructive-foreground">{error}</p> : null}
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto py-3">
+        {error ? <p className="px-3 text-xs text-destructive-foreground">{error}</p> : null}
         {view === "items" ? (
           <>
             <NotebookSection title="In progress" count={open.length + unlinked.length}>
@@ -1498,6 +1510,8 @@ function NotebookPanel({
                 onHandBack={handBack}
                 onReopen={reopen}
                 busy={pending !== null}
+                shown={doneShown}
+                onShownChange={onDoneShownChange}
               />
             ) : null}
           </>
@@ -1614,7 +1628,7 @@ function NotebookPanel({
               </NotebookSection>
             ) : null}
             {empty.length > 0 ? (
-              <p className="px-3 py-3 text-xs text-muted-foreground">{empty.join(" · ")}</p>
+              <p className="px-3 text-xs text-muted-foreground">{empty.join(" · ")}</p>
             ) : null}
           </>
         )}
@@ -2262,28 +2276,30 @@ const FOLLOW_LABELS = {
   routine: "only at its routines",
 } as const;
 
-/** Finished notebook threads, newest first, folded behind one line. */
 /** Finished and set-aside work, folded away under In progress until asked for. */
 function DoneSection({
   items,
   threads,
   onReopen,
+  shown,
+  onShownChange,
   ...rest
 }: {
-  readonly items: BotNotebook["items"];
+  readonly items: ReturnType<typeof partitionBotNotebook>["done"];
   readonly threads: BotNotebook["threads"];
   readonly onReopen: (itemId: number) => void;
   readonly environmentId: EnvironmentId;
   readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
   readonly busy: boolean;
+  readonly shown: boolean;
+  readonly onShownChange: (shown: boolean) => void;
 }) {
-  const [shown, setShown] = useState(false);
   return (
-    <section className="flex flex-col gap-2 border-b px-3 py-3">
+    <section className="flex flex-col gap-1.5 px-3">
       <button
         type="button"
-        onClick={() => setShown(!shown)}
+        onClick={() => onShownChange(!shown)}
         aria-expanded={shown}
         className="-mx-1 flex h-6 cursor-pointer items-center gap-1 rounded-md px-1 text-xs font-semibold hover:bg-accent"
       >
@@ -2301,21 +2317,30 @@ function DoneSection({
       </button>
       {shown ? (
         <>
-          {items.map((item) => (
-            <div key={item.id} className="flex min-w-0 items-center gap-2 text-sm">
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">{item.title}</span>
-              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                {item.status === "done" ? shortSince(item.updatedAt) : "Set aside"}
-              </span>
-              {canReopenBotItem(item) ? (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={rest.busy}
-                  onClick={() => onReopen(item.id)}
-                >
-                  Reopen
-                </Button>
+          {items.map(({ item, threads: itemThreads }) => (
+            <div key={item.id} className="flex flex-col gap-1">
+              <div className="flex min-w-0 items-center gap-2 text-xs">
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">{item.title}</span>
+                <span className="shrink-0 text-muted-foreground tabular-nums">
+                  {item.status === "done" ? shortSince(item.updatedAt) : "Set aside"}
+                </span>
+                {canReopenBotItem(item) ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={rest.busy}
+                    onClick={() => onReopen(item.id)}
+                  >
+                    Reopen
+                  </Button>
+                ) : null}
+              </div>
+              {itemThreads.length > 0 ? (
+                <div className="ms-1 flex flex-col gap-1 border-s ps-2.5">
+                  {itemThreads.map((thread) => (
+                    <ThreadLink key={thread.threadId} thread={thread} {...rest} />
+                  ))}
+                </div>
               ) : null}
             </div>
           ))}

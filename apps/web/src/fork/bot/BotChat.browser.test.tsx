@@ -439,3 +439,60 @@ it("collapses a user quote until its disclosure is clicked", async () => {
   await quote.click();
   await expect.element(screen.getByText("A second paragraph", { exact: true })).toBeVisible();
 });
+
+it("keeps Done open with its item's threads and one panel width across panel tabs", async () => {
+  const botId = "done-bot";
+  const base = botDetail(botId, []);
+  setup(botId, {
+    notebook: {
+      ...base.notebook,
+      items: [
+        {
+          id: 1,
+          status: "done",
+          setAside: false,
+          title: "Ship it",
+          note: "",
+          updatedAt: createdAt,
+        },
+      ],
+      threads: [
+        {
+          threadId: "done-thread",
+          itemId: 1,
+          status: "completed",
+          takenOver: false,
+          title: "Shipping work",
+          createdAt,
+          follow: "now",
+        },
+      ],
+    },
+  });
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await expect.element(screen.getByRole("button", { name: botId, exact: true })).toBeVisible();
+  if (!document.querySelector("aside")) {
+    await screen.getByRole("button", { name: botId, exact: true }).click();
+  }
+  const panel = () => document.querySelector("aside")!.getBoundingClientRect().width;
+  await screen.getByRole("tab", { name: "Items" }).click();
+  const width = panel();
+  await screen.getByRole("button", { name: /Done/ }).click();
+  await expect.element(screen.getByText("Shipping work")).toBeVisible();
+
+  await screen.getByRole("tab", { name: "Profile" }).click();
+  expect(panel()).toBe(width);
+  await screen.getByRole("tab", { name: "Items" }).click();
+  await expect.element(screen.getByText("Shipping work")).toBeVisible();
+
+  await screen.getByText("Shipping work").click();
+  await expect.element(screen.getByText("This thread is unavailable.")).toBeVisible();
+  expect(panel()).toBe(width);
+  await screen.getByRole("tab", { name: "Items" }).click();
+  await expect.element(screen.getByText("Shipping work")).toBeVisible();
+});

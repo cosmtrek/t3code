@@ -316,6 +316,7 @@ function NotebookSections({
 }) {
   const view = botNotebookView(profile);
   const [tab, setTab] = useState<BotNotebookTab>("items");
+  const [doneExpanded, setDoneExpanded] = useState(false);
   const errorInSection = error !== null && botNotebookErrorInSection(view, tab, error.type);
   const sectionError = (type: BotNotebookAction["type"]) =>
     errorInSection && error.type === type ? error.message : null;
@@ -325,7 +326,7 @@ function NotebookSections({
       <SegmentedControl options={NOTEBOOK_TABS} selected={tab} onSelect={setTab} role="tab" />
       {error && !errorInSection ? <NotebookError message={error.message} /> : null}
       {tab === "items" ? (
-        <ItemsTab {...props} />
+        <ItemsTab {...props} doneExpanded={doneExpanded} onDoneExpandedChange={setDoneExpanded} />
       ) : (
         <ProfileTab {...props} profile={profile} onOpenFile={onOpenFile} />
       )}
@@ -341,8 +342,18 @@ type TabProps = {
   readonly sectionError: (type: BotNotebookAction["type"]) => string | null;
 };
 
-function ItemsTab({ view, disabled, onAction, onOpenThread, sectionError }: TabProps) {
-  const [doneExpanded, setDoneExpanded] = useState(false);
+function ItemsTab({
+  view,
+  disabled,
+  onAction,
+  onOpenThread,
+  sectionError,
+  doneExpanded,
+  onDoneExpandedChange,
+}: TabProps & {
+  readonly doneExpanded: boolean;
+  readonly onDoneExpandedChange: (expanded: boolean) => void;
+}) {
   const handbackError = sectionError("handback");
   const reopenError = sectionError("reopen");
   const renderThread = (thread: NotebookThread) => (
@@ -399,7 +410,7 @@ function ItemsTab({ view, disabled, onAction, onOpenThread, sectionError }: TabP
             <FoldRow
               expanded={doneExpanded}
               label={`Done · ${view.doneCount}`}
-              onPress={() => setDoneExpanded(!doneExpanded)}
+              onPress={() => onDoneExpandedChange(!doneExpanded)}
             />
           </NotebookRow>
           {reopenError ? (
@@ -409,12 +420,12 @@ function ItemsTab({ view, disabled, onAction, onOpenThread, sectionError }: TabP
           ) : null}
           {doneExpanded ? (
             <>
-              {view.done.map((item) => (
+              {view.done.map(({ item, threads }) => (
                 <NotebookRow key={item.id} divided>
                   <View className="flex-row items-center gap-3">
                     <Text
                       numberOfLines={1}
-                      className="min-w-0 flex-1 text-base text-foreground-muted"
+                      className="min-w-0 flex-1 text-sm text-foreground-muted"
                     >
                       {item.title}
                     </Text>
@@ -433,6 +444,11 @@ function ItemsTab({ view, disabled, onAction, onOpenThread, sectionError }: TabP
                       />
                     ) : null}
                   </View>
+                  {threads.length > 0 ? (
+                    <View className="ms-1 border-s border-border-subtle ps-3">
+                      {threads.map(renderThread)}
+                    </View>
+                  ) : null}
                 </NotebookRow>
               ))}
               {view.finished.length > 0 ? (

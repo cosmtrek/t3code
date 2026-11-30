@@ -398,6 +398,8 @@ describe("Notebook", () => {
           thread("f", 2, "running"),
           thread("g", 3, "completed"),
           thread("h", 99, "queued"),
+          thread("i", 5, "completed"),
+          thread("j", 5, "failed"),
         ],
         routines: [],
         memory: [],
@@ -405,7 +407,12 @@ describe("Notebook", () => {
     ).toEqual({
       open: [{ item: waiting, threads: [linked, owned] }],
       unlinked: [unlinked],
-      done: [doneLater, aside, doneEarlier, doneAside],
+      done: [
+        { item: doneLater, threads: [thread("j", 5, "failed"), thread("i", 5, "completed")] },
+        { item: aside, threads: [thread("f", 2, "running")] },
+        { item: doneEarlier, threads: [thread("g", 3, "completed")] },
+        { item: doneAside, threads: [] },
+      ],
       finished: [finished, stopped],
     });
     expect(

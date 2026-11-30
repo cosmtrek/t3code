@@ -150,14 +150,10 @@ export function BotFilePanel(props: {
   const thread = useThreadShell(linked ? null : threadTab);
   const navigate = useNavigate();
   const width = useResizableWidth({
-    storageKey: activeThread
-      ? "t3code:bots-thread-width"
-      : selected
-        ? "t3code:bots-file-width"
-        : "t3code:bots-profile-width",
-    defaultWidth: activeThread ? 640 : selected ? 480 : 320,
+    storageKey: "t3code:bots-panel-width",
+    defaultWidth: 480,
     minWidth: 280,
-    maxWidth: activeThread || selected ? 960 : 560,
+    maxWidth: 960,
     edge: "left",
   });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
