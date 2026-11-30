@@ -1452,7 +1452,7 @@ function NotebookPanel({
                   />
                 ) : null}
                 {threads.length > 0 ? (
-                  <div className="mt-0.5 flex flex-col gap-1 border-l border-border/60 pl-2.5">
+                  <div className="mt-0.5 flex flex-col gap-1">
                     {threads.map((thread) => (
                       <ThreadLink
                         key={thread.threadId}
