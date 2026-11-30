@@ -5,7 +5,7 @@ import { useResolveClassNames } from "uniwind";
 import { themeColorWithContrast } from "../../lib/mobileTheme";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
 import type {
   BotActivity,
   BotChatMessage,
@@ -26,14 +26,17 @@ import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type * as React from "react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { AppState, Platform, Pressable, View } from "react-native";
+import { AppState, Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { useMessages } from "gt-react-native";
+import { toServerClock } from "@t3tools/client-runtime/clock";
+import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/models";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 
 import { useComposerBottomInset } from "../../components/ComposerSurface";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import * as Dialog from "../../components/ui/Dialog";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -43,16 +46,16 @@ import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPrevi
 import { useAdaptiveWorkspaceLayout } from "../../features/layout/AdaptiveWorkspaceLayout";
 import { useAndroidWorkspaceBack } from "../../features/layout/workspace/useAndroidWorkspaceNavigation";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
+import { useVisibleSecondClock } from "../../features/threads/use-visible-second-clock";
 import { ANDROID_READING_MAX_WIDTH, CHAT_CONTENT_MAX_WIDTH } from "../../lib/layout";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
-import { relativeTime } from "../../lib/time";
 import { deriveBottomControlInsets, type NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useDeviceType, useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
-import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useEnvironmentServerConfig } from "../../state/entities";
+import { getComposerDraftSnapshot, setComposerDraftText } from "../../state/use-composer-drafts";
 import { useEnvironments } from "../../state/environments";
 import { asForkError, forkRequest, subscribeToForkEvents } from "../forkApi";
 import { useStableCallback } from "../../lib/useStableCallback";
@@ -60,6 +63,9 @@ import { useForkResource } from "../useForkResource";
 import { BotNotebookInspector } from "./BotNotebookRouteScreen";
 import { useOpenBotNotebook } from "./botNotebookNavigation";
 import { BotUserMarkdown } from "./BotUserMarkdown";
+import { BotAssistantMarkdown } from "./BotAssistantMarkdown";
+import { appendBotCitation } from "./botCitation";
+import { botDraftKey } from "./botDraftKey";
 import { BotComposer } from "./BotComposer";
 import { botFileLink } from "./botFileLink";
 import { BotMessageAttachments } from "./BotMessageAttachments";
@@ -167,6 +173,19 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
     void tryOpenWebLink(href, "markdown-link");
   });
 
+  const cite = useStableCallback((citation: AssistantCitation) => {
+    const key = botDraftKey(environmentId, botId);
+    const next = appendBotCitation(getComposerDraftSnapshot(key).text, citation);
+    if (next === null) {
+      Dialog.alert(
+        "Could not add quote",
+        "This quote would make the message too long to send. Shorten the draft or select less text.",
+      );
+      return;
+    }
+    setComposerDraftText(key, next);
+  });
+
   const rows = groupBotChat(withPendingMessages(persistedChat, pending), "last");
   // The server starts the bot's turn before it answers, so the message shows before that.
   const showPending = (entry: PendingBotMessage) => {
@@ -199,7 +218,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const status = !data
     ? null
     : data.workingSince !== null
-      ? `Working · ${relativeTime(data.workingSince)}`
+      ? "Working"
       : data.bot.paused
         ? "Paused"
         : null;
@@ -222,8 +241,10 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
         ? CHAT_CONTENT_MAX_WIDTH
         : undefined;
   // LegendList does not invalidate visible rows when only the renderItem closure changes.
-  const listAppearance = { workThreadId, contentMaxWidth };
-  const question = data?.questions[0] ?? null;
+  const workspacePath = data?.workspacePath ?? "";
+  const listAppearance = { workThreadId, workspacePath, contentMaxWidth };
+  const questions = data?.questions ?? [];
+  const { height: windowHeight } = useWindowDimensions();
 
   return (
     <View className="flex-1 bg-screen">
@@ -349,8 +370,11 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                 <ChatRow
                   row={item}
                   environmentId={environmentId}
+                  botId={botId}
                   workThreadId={workThreadId}
+                  workspacePath={workspacePath}
                   openThread={openThread}
+                  onCite={cite}
                   onLinkPress={onLinkPress}
                   onPressPreview={setPreview}
                 />
@@ -392,14 +416,23 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                   {error}
                 </Text>
               ) : null}
-              {question ? (
-                <QuestionCard
-                  key={question.id}
-                  environmentId={environmentId}
-                  botId={botId}
-                  question={question}
-                  more={(data?.questions.length ?? 1) - 1}
-                />
+              {questions.length > 0 ? (
+                // Every pending ask stays reachable; the stack scrolls instead of covering the chat.
+                <ScrollView
+                  style={{ maxHeight: windowHeight * 0.45, flexGrow: 0 }}
+                  contentContainerStyle={{ gap: 8 }}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  {questions.map((question, index) => (
+                    <QuestionCard
+                      key={question.id}
+                      environmentId={environmentId}
+                      botId={botId}
+                      question={question}
+                      initiallyOpen={index === 0}
+                    />
+                  ))}
+                </ScrollView>
               ) : null}
               {data?.bot.paused ? (
                 <View className="flex-row items-center gap-3 rounded-2xl border border-border bg-card px-3.5 py-2.5">
@@ -496,20 +529,23 @@ function useMarkSeen(
 type ChatLineProps = {
   readonly message: ShownBotMessage;
   readonly environmentId: EnvironmentId;
+  readonly botId: string;
+  readonly workThreadId: string | null;
+  readonly workspacePath: string;
+  readonly onCite: (citation: AssistantCitation) => void;
   readonly onLinkPress: (href: string) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
 };
 
 function ChatRow({
   row,
-  workThreadId,
   openThread,
   ...lineProps
 }: Omit<ChatLineProps, "message"> & {
   readonly row: BotChatRow;
-  readonly workThreadId: string | null;
   readonly openThread: (threadId: string) => void;
 }) {
+  const { workThreadId } = lineProps;
   if (row.kind === "event") {
     return (
       <ChatDivider>
@@ -635,11 +671,16 @@ function ChatLine(props: ChatLineProps) {
   }
   if (message.text === "") return null;
   return (
-    <SelectableMarkdownText
+    <BotAssistantMarkdown
       markdown={message.text}
-      textStyle={nativeTextStyle}
+      messageId={message.id}
+      environmentId={props.environmentId}
+      botId={props.botId}
+      workThreadId={props.workThreadId}
+      workspacePath={props.workspacePath}
       onLinkPress={props.onLinkPress}
-      linkCustomization={linkCustomization}
+      onPressPreview={props.onPressPreview}
+      onCite={props.onCite}
     />
   );
 }
@@ -684,6 +725,11 @@ function WorkingRow(props: {
   const activity = usePushedActivity(props.environmentId, props.botId, props.data);
   const messages = useMessages();
   const text = activity === null ? null : (botStepLabel(activity.step, messages) ?? activity.text);
+  const nowMs = toServerClock(props.environmentId, useVisibleSecondClock(true));
+  const elapsed =
+    props.data.workingSince === null
+      ? null
+      : formatWorkingDurationLabel(nowMs - Date.parse(props.data.workingSince), messages);
   const line = (
     <View className="flex-row items-center gap-2 px-1">
       <SymbolView
@@ -696,6 +742,9 @@ function WorkingRow(props: {
       <Text className="flex-1 text-sm text-foreground-muted" numberOfLines={1}>
         {text ?? "Working"}
       </Text>
+      {elapsed !== null ? (
+        <Text className="text-xs text-foreground-muted tabular-nums">{elapsed}</Text>
+      ) : null}
       {activity ? (
         <SymbolView name="chevron.right" size={11} tintColorClassName="accent-icon-muted" />
       ) : null}
@@ -719,11 +768,11 @@ function QuestionCard(props: {
   readonly environmentId: EnvironmentId;
   readonly botId: string;
   readonly question: BotQuestion;
-  readonly more: number;
+  readonly initiallyOpen: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(props.initiallyOpen);
   const [what, ...rest] = props.question.text.split("\n\n");
   const details = rest.join("\n\n");
   const answer = async (approve: boolean) => {
@@ -755,9 +804,6 @@ function QuestionCard(props: {
         />
         <Text className="flex-1 text-sm text-foreground">
           Wants to <Text className="font-t3-medium">{what}</Text>
-          {props.more > 0 ? (
-            <Text className="text-foreground-muted">{` · ${props.more} more`}</Text>
-          ) : null}
         </Text>
         {details !== "" ? (
           <SymbolView
@@ -769,13 +815,17 @@ function QuestionCard(props: {
         ) : null}
       </Pressable>
       {open && details !== "" ? (
-        <Text
-          selectable
-          numberOfLines={8}
-          className="rounded-lg bg-subtle px-2.5 py-2 text-xs text-foreground-secondary"
+        // A drafted reply is approved as written, so all of it stays readable.
+        <ScrollView
+          nestedScrollEnabled
+          style={{ maxHeight: 240, flexGrow: 0 }}
+          className="rounded-lg bg-subtle"
+          contentContainerClassName="px-2.5 py-2"
         >
-          {details}
-        </Text>
+          <Text selectable className="text-xs text-foreground-secondary">
+            {details}
+          </Text>
+        </ScrollView>
       ) : null}
       {error ? <Text className="text-xs text-danger-foreground">{error}</Text> : null}
       <View className="flex-row justify-end gap-2">
