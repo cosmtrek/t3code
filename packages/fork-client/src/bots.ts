@@ -251,9 +251,16 @@ export function botNotebookThreadState(status: string) {
   return ACTIVE_RUN.has(status) ? "active" : STOPPED_RUN.has(status) ? "stopped" : "finished";
 }
 
+/**
+ * Splits the notebook into In progress (open items with their live threads, plus unlinked live
+ * threads) and Done: settled items (done or set aside, newest first) and finished threads
+ * (newest first).
+ */
 export function partitionBotNotebook(notebook: BotNotebook) {
   const open = notebook.items.filter((item) => item.status !== "done" && !item.setAside);
-  const setAside = notebook.items.filter((item) => item.status !== "done" && item.setAside);
+  const done = notebook.items
+    .filter((item) => item.status === "done" || item.setAside)
+    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const threadsByItem = new Map(open.map((item) => [item.id, [] as NotebookThread[]]));
   const unlinked: NotebookThread[] = [];
   const finished: NotebookThread[] = [];
@@ -266,10 +273,15 @@ export function partitionBotNotebook(notebook: BotNotebook) {
   }
   return {
     open: open.map((item) => ({ item, threads: threadsByItem.get(item.id) ?? [] })),
-    setAside,
     unlinked,
-    finished,
+    done,
+    finished: finished.toReversed(),
   };
+}
+
+/** A settled inbox follow-up cannot reopen; anything else in Done can. */
+export function canReopenBotItem(item: BotNotebook["items"][number]) {
+  return !(item.status === "done" && item.followUp);
 }
 
 export function enabledBotConnectors(profile: BotProfile) {

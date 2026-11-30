@@ -234,7 +234,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
         actions={[
           {
             accessibilityLabel: "Notebook",
-            icon: "book.closed",
+            icon: "checklist",
             onPress: () => openNotebook({ environmentId, botId }, () => setNotebookInspector(true)),
           },
         ]}

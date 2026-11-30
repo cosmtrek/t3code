@@ -7,6 +7,7 @@ import {
   botNotePath,
   botScheduleLabel,
   partitionBotNotebook,
+  canReopenBotItem,
   botRoutineNote,
   groupBotChat,
   botInitial,
@@ -346,18 +347,19 @@ it("includes a second date only when failures cross local midnight", () => {
 });
 
 describe("Notebook", () => {
-  it("keeps taken-over threads visible, and folds finished threads only for open items or no item", () => {
+  it("keeps taken-over threads visible, folds finished threads newest first, and merges settled items into Done", () => {
     const item = (
       id: number,
       status: BotNotebook["items"][number]["status"],
       setAside = false,
+      updatedAt = said.createdAt,
     ) => ({
       id,
       status,
       setAside,
       title: String(id),
       note: "",
-      updatedAt: said.createdAt,
+      updatedAt,
     });
     const thread = (
       threadId: string,
@@ -374,7 +376,11 @@ describe("Notebook", () => {
       follow: "now" as const,
     });
     const waiting = item(1, "waiting");
-    const aside = item(2, "open", true);
+    const aside = item(2, "open", true, "2026-11-29T12:00:00Z");
+    const doneEarlier = item(3, "done", false, "2026-11-29T11:00:00Z");
+    const doneAside = item(4, "done", true, "2026-11-29T10:00:00Z");
+    const doneLater = item(5, "done", false, "2026-11-29T13:00:00Z");
+    const followUp = { ...doneEarlier, followUp: { delegationId: "d" } };
     const linked = thread("a", 1, "starting");
     const owned = thread("b", 1, "completed", true);
     const unlinked = thread("c", null, "waiting");
@@ -382,7 +388,7 @@ describe("Notebook", () => {
     const finished = thread("e", null, "completed");
     expect(
       partitionBotNotebook({
-        items: [waiting, aside, item(3, "done"), item(4, "done", true)],
+        items: [waiting, doneEarlier, aside, doneAside, doneLater],
         threads: [
           linked,
           owned,
@@ -398,10 +404,13 @@ describe("Notebook", () => {
       }),
     ).toEqual({
       open: [{ item: waiting, threads: [linked, owned] }],
-      setAside: [aside],
       unlinked: [unlinked],
-      finished: [stopped, finished],
+      done: [doneLater, aside, doneEarlier, doneAside],
+      finished: [finished, stopped],
     });
+    expect(
+      [doneLater, aside, followUp, { ...followUp, status: "open" as const }].map(canReopenBotItem),
+    ).toEqual([true, true, false, true]);
     expect([linked, owned, stopped].map(({ status }) => botNotebookThreadState(status))).toEqual([
       "active",
       "finished",

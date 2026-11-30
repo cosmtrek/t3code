@@ -146,6 +146,7 @@ import {
   botScheduleLabel,
   enabledBotConnectors,
   partitionBotNotebook,
+  canReopenBotItem,
   botRoutineNote,
   groupBotChat,
   pendingBotMessage,
@@ -1416,11 +1417,7 @@ function NotebookPanel({
       (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
     if (confirmed) await post(`memory:${memoryId}`, "/bots/memory/forget", { memoryId });
   };
-  const { open, setAside, unlinked, finished } = partitionBotNotebook(notebook);
-  const settled = [
-    ...notebook.items.filter((item) => item.status === "done"),
-    ...setAside,
-  ].toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const { open, unlinked, done, finished } = partitionBotNotebook(notebook);
   const reopen = (itemId: number) => void post(`item:${itemId}`, "/bots/item/reopen", { itemId });
   const connectors = enabledBotConnectors(detail);
   const empty = [
@@ -1488,9 +1485,9 @@ function NotebookPanel({
                 <p className="text-xs text-muted-foreground">Nothing in progress.</p>
               ) : null}
             </NotebookSection>
-            {settled.length > 0 || finished.length > 0 ? (
+            {done.length > 0 || finished.length > 0 ? (
               <DoneSection
-                items={settled}
+                items={done}
                 threads={finished}
                 environmentId={environmentId}
                 onOpen={onOpenThread}
@@ -2306,7 +2303,7 @@ function DoneSection({
               <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                 {item.status === "done" ? shortSince(item.updatedAt) : "Set aside"}
               </span>
-              {item.status === "done" && item.followUp ? null : (
+              {canReopenBotItem(item) ? (
                 <Button
                   size="xs"
                   variant="outline"
@@ -2315,10 +2312,10 @@ function DoneSection({
                 >
                   Reopen
                 </Button>
-              )}
+              ) : null}
             </div>
           ))}
-          {threads.toReversed().map((thread) => (
+          {threads.map((thread) => (
             <ThreadLink key={thread.threadId} thread={thread} {...rest} />
           ))}
         </>
