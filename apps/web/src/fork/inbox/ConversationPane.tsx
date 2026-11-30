@@ -78,8 +78,8 @@ export interface FocusRequest {
 /** What the reply box should hold; a new `nonce` replaces what it holds. */
 interface ReplyRequest {
   readonly nonce: number;
-  /** The conversation it is for; another conversation's reply box ignores it. */
-  readonly conversationId: string;
+  /** The conversation it is for; opening another drops it. */
+  readonly conversationKey: string;
   readonly replyTo: ReplyTarget | null;
 }
 
@@ -211,13 +211,16 @@ export function ConversationPane({
 }) {
   const sectionRef = useRef<HTMLElement>(null);
   const shown = useShown(sectionRef);
+  const conversationKey = `${conversation.channelId}\u0000${conversation.id}`;
   const [request, setRequest] = useState<ReplyRequest | null>(null);
+  // A reply box opened later for this conversation would apply it again over a sent or saved reply.
+  if (request !== null && request.conversationKey !== conversationKey) setRequest(null);
   const modesOf = (message: InboxMessage) =>
     replyModes(conversation.kind, message, capabilities.includes("quotes"));
   const replyTo = (message: InboxMessage, mode: ReplyMode | null) =>
     setRequest({
       nonce: nextReplyNonce(),
-      conversationId: conversation.id,
+      conversationKey,
       replyTo: replyTargetOf(conversation.kind, message, modesOf(message), mode),
     });
   return (
@@ -261,7 +264,7 @@ export function ConversationPane({
       </PaneHeader>
       {shown ? (
         <ConversationMessages
-          key={`${conversation.channelId}\u0000${conversation.id}`}
+          key={conversationKey}
           environmentId={environmentId}
           conversation={conversation}
           delegations={delegations}
@@ -277,7 +280,7 @@ export function ConversationPane({
         <div className="flex-1" />
       )}
       <Composer
-        key={`composer\u0000${conversation.channelId}\u0000${conversation.id}`}
+        key={`composer\u0000${conversationKey}`}
         environmentId={environmentId}
         conversation={conversation}
         request={request}
@@ -1013,7 +1016,7 @@ function Composer({
     setText(nextText);
     setCaret(nextText.length);
   };
-  if (request !== null && request.conversationId === conversation.id && request.nonce !== applied) {
+  if (request !== null && request.nonce !== applied) {
     setApplied(request.nonce);
     retarget(request.replyTo);
   }
