@@ -11,11 +11,9 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
   BotMessageSquareIcon,
   ArrowUpToLineIcon,
-  CheckIcon,
   ChevronDownIcon,
   ClockIcon,
   QuoteIcon,
-  CopyIcon,
   EllipsisIcon,
   ExternalLinkIcon,
   FileTextIcon,
@@ -100,7 +98,6 @@ import { Switch } from "../../components/ui/switch";
 import { Textarea } from "../../components/ui/textarea";
 import { WorkEntryIcon } from "../../components/chat/TimelineToolActivityIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
@@ -1360,18 +1357,6 @@ function MemoryRow({
   );
 }
 
-function CopyPathButton({ path }: { readonly path: string }) {
-  const { copyToClipboard, isCopied } = useCopyToClipboard<null>();
-  return (
-    <IconAction
-      label={isCopied ? "Copied" : `Copy notes folder: ${path}`}
-      onClick={() => copyToClipboard(path, null)}
-    >
-      {isCopied ? <CheckIcon /> : <CopyIcon />}
-    </IconAction>
-  );
-}
-
 function BotProfileStatus({ profile }: { readonly profile: ForkResource<BotProfile> }) {
   return profile.error ? (
     <Alert variant="error">
@@ -1565,11 +1550,7 @@ function NotebookPanel({
           </NotebookSection>
         ) : null}
         {detail.notes.length > 0 ? (
-          <NotebookSection
-            title="Notes"
-            count={detail.notes.length}
-            action={<CopyPathButton path={detail.notesPath} />}
-          >
+          <NotebookSection title="Notes" count={detail.notes.length}>
             {detail.notes.map((note) => (
               <button
                 key={note.name}
@@ -2299,10 +2280,7 @@ function FinishedThreads({
   const [shown, setShown] = useState(false);
   return (
     <div
-      className={cn(
-        "flex flex-col gap-1.5",
-        separated && "mt-1 border-t border-border/60 pt-2.5",
-      )}
+      className={cn("flex flex-col gap-1.5", separated && "mt-1 border-t border-border/60 pt-2.5")}
     >
       <button
         type="button"

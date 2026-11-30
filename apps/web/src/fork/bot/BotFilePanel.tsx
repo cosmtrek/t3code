@@ -3,7 +3,14 @@ import { DraftId } from "../../composerDraftStore";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { ExternalLinkIcon, XIcon } from "lucide-react";
+import {
+  ExternalLinkIcon,
+  FileTextIcon,
+  MessageSquareIcon,
+  NotebookTextIcon,
+  PanelRightCloseIcon,
+  XIcon,
+} from "lucide-react";
 import { isHostPath } from "@t3tools/shared/path";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import FilePreviewPanel from "../../components/files/FilePreviewPanel";
@@ -149,9 +156,12 @@ export function BotFilePanel(props: {
       style={{ [RESIZABLE_WIDTH_PROPERTY]: `${width.width}px` } as CSSProperties}
     >
       <RightPanelResizeHandle handlers={width.handlers} label={"Resize panel"} />
-      <PaneHeader edge="detail">
+      <PaneHeader edge="detail" className="pr-2.5">
         {files.length === 0 && threadTab === null ? (
-          <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-medium">{"Profile"}</h2>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1">
+            <NotebookTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <h2 className="min-w-0 truncate text-xs font-medium text-foreground">{"Profile"}</h2>
+          </div>
         ) : (
           <div
             role="tablist"
@@ -181,7 +191,7 @@ export function BotFilePanel(props: {
               tabs[next]?.focus();
               tabs[next]?.click();
             }}
-            className="flex min-w-0 flex-1 overflow-x-auto"
+            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
           >
             <button
               type="button"
@@ -190,18 +200,23 @@ export function BotFilePanel(props: {
               tabIndex={profileSelected ? 0 : -1}
               onClick={props.files.showProfile}
               className={cn(
-                "shrink-0 border-b-2 px-3 py-2 text-xs",
-                profileSelected ? "border-primary" : "border-transparent",
+                "flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+                profileSelected
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
               )}
             >
-              {"Profile"}
+              <NotebookTextIcon aria-hidden className="size-3.5 shrink-0" />
+              <span>{"Profile"}</span>
             </button>
             {files.map((file) => (
               <div
                 key={file.id}
                 className={cn(
-                  "flex shrink-0 items-center border-b-2",
-                  selected?.id === file.id ? "border-primary" : "border-transparent",
+                  "flex shrink-0 items-center gap-0.5 rounded-md pl-2 pr-0.5 transition-colors",
+                  selected?.id === file.id
+                    ? "bg-accent text-foreground"
+                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                 )}
               >
                 <Tooltip>
@@ -213,11 +228,12 @@ export function BotFilePanel(props: {
                         aria-selected={selected?.id === file.id}
                         tabIndex={selected?.id === file.id ? 0 : -1}
                         onClick={() => props.files.select(file.id)}
-                        className="max-w-48 truncate px-2 py-2 text-xs"
+                        className="flex max-w-44 cursor-pointer items-center gap-1.5 truncate py-1 text-xs font-medium"
                       />
                     }
                   >
-                    {file.relativePath.split(/[\\/]/).at(-1)}
+                    <FileTextIcon aria-hidden className="size-3.5 shrink-0" />
+                    <span className="truncate">{file.relativePath.split(/[\\/]/).at(-1)}</span>
                   </TooltipTrigger>
                   <TooltipPopup>{file.relativePath}</TooltipPopup>
                 </Tooltip>
@@ -232,8 +248,10 @@ export function BotFilePanel(props: {
             {threadTab ? (
               <div
                 className={cn(
-                  "flex shrink-0 items-center border-b-2",
-                  activeThread ? "border-primary" : "border-transparent",
+                  "flex shrink-0 items-center gap-0.5 rounded-md pl-2 pr-0.5 transition-colors",
+                  activeThread
+                    ? "bg-accent text-foreground"
+                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                 )}
               >
                 <button
@@ -242,9 +260,12 @@ export function BotFilePanel(props: {
                   aria-selected={activeThread !== null}
                   tabIndex={activeThread ? 0 : -1}
                   onClick={props.files.selectThread}
-                  className="max-w-48 truncate px-2 py-2 text-xs"
+                  className="flex max-w-44 cursor-pointer items-center gap-1.5 truncate py-1 text-xs font-medium"
                 >
-                  {linked ? linkedThreadTitle(linked, linked.label) : thread?.title || "Thread"}
+                  <MessageSquareIcon aria-hidden className="size-3.5 shrink-0" />
+                  <span className="truncate">
+                    {linked ? linkedThreadTitle(linked, linked.label) : thread?.title || "Thread"}
+                  </span>
                 </button>
                 <IconAction label="Close thread tab" onClick={props.files.closeThread}>
                   <XIcon />
@@ -262,7 +283,7 @@ export function BotFilePanel(props: {
           </IconAction>
         ) : null}
         <IconAction label={"Hide panel"} onClick={props.onHide}>
-          <XIcon />
+          <PanelRightCloseIcon />
         </IconAction>
       </PaneHeader>
       {activeThread ? (
