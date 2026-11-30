@@ -48,7 +48,7 @@ import { BotThreadLink, type OpenBotThread } from "./BotThreadLink";
 import { MessageCopyButton } from "../../components/chat/MessageCopyButton";
 import { MESSAGE_HEADING_LEVEL } from "../../components/chat/TimelineRowParts";
 import { HtmlRenderFrame } from "../../components/chat/HtmlRenderFrame";
-import { BotFilePanel, useBotFiles } from "./BotFilePanel";
+import { BotFilePanel, useBotFiles, type BotPanelPage } from "./BotFilePanel";
 import { Alert, AlertAction, AlertDescription } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -541,7 +541,7 @@ export function BotChat({
   const embeddedProfile = embeddedBotProfile(data);
   const profile = useForkResource<BotProfile>(
     environmentId,
-    data && !embeddedProfile && (editingSettings || (notebookOpen && files.profileSelected))
+    data && !embeddedProfile && (editingSettings || (notebookOpen && files.pageSelected))
       ? `/bots/profile?botId=${encodeURIComponent(botId)}`
       : null,
     (event) => invalidatesBot(event, botId, "profile"),
@@ -635,10 +635,10 @@ export function BotChat({
                 <h2 className="min-w-0 max-w-full">
                   <button
                     type="button"
-                    aria-expanded={notebookOpen && files.profileSelected}
+                    aria-expanded={notebookOpen && files.pageSelected}
                     onClick={() => {
-                      const open = shouldOpenBotProfile(notebookOpen, files.profileSelected);
-                      files.showProfile();
+                      const open = shouldOpenBotProfile(notebookOpen, files.pageSelected);
+                      files.showPage();
                       setFileOpenedOverlay(false);
                       setNotebookOpen(open);
                     }}
@@ -832,6 +832,7 @@ export function BotChat({
         >
           {profileData ? (
             <NotebookPanel
+              view={files.page}
               environmentId={environmentId}
               botId={botId}
               detail={profileData}
@@ -1375,12 +1376,14 @@ function BotProfileStatus({ profile }: { readonly profile: ForkResource<BotProfi
 }
 
 function NotebookPanel({
+  view,
   environmentId,
   botId,
   detail,
   onOpenThread,
   onOpenSettings,
 }: {
+  readonly view: BotPanelPage;
   readonly environmentId: EnvironmentId;
   readonly botId: string;
   readonly detail: BotProfile;
@@ -1414,9 +1417,13 @@ function NotebookPanel({
     if (confirmed) await post(`memory:${memoryId}`, "/bots/memory/forget", { memoryId });
   };
   const { open, setAside, unlinked, finished } = partitionBotNotebook(notebook);
+  const settled = [
+    ...notebook.items.filter((item) => item.status === "done"),
+    ...setAside,
+  ].toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const reopen = (itemId: number) => void post(`item:${itemId}`, "/bots/item/reopen", { itemId });
   const connectors = enabledBotConnectors(detail);
   const empty = [
-    open.length === 0 && unlinked.length === 0 && finished.length === 0 && "No work",
     notebook.routines.length === 0 && "No routines",
     notebook.memory.length === 0 && "No memory",
     detail.notes.length === 0 && "No notes",
@@ -1428,198 +1435,188 @@ function NotebookPanel({
     <>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {error ? <p className="px-3 pt-2 text-xs text-destructive-foreground">{error}</p> : null}
-        <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
-        {open.length > 0 || unlinked.length > 0 || finished.length > 0 ? (
-          <NotebookSection title="In progress" count={open.length + unlinked.length}>
-            {open.map(({ item, threads }) => (
-              <div key={item.id} className="flex flex-col gap-1.5 pb-1.5">
-                <div className="flex min-w-0 items-center gap-2 text-sm">
-                  <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>
-                  {item.status === "waiting" ? (
-                    <Badge size="sm" variant="warning">
-                      Waiting
-                    </Badge>
-                  ) : null}
-                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                    {shortSince(item.updatedAt)}
-                  </span>
-                </div>
-                {item.note ? (
-                  <ClampedLines
-                    text={item.note}
-                    collapseNewlines
-                    className="text-xs leading-relaxed text-muted-foreground"
-                  />
-                ) : null}
-                {threads.length > 0 ? (
-                  <div className="mt-0.5 flex flex-col gap-1">
-                    {threads.map((thread) => (
-                      <ThreadLink
-                        key={thread.threadId}
-                        thread={thread}
-                        environmentId={environmentId}
-                        onOpen={onOpenThread}
-                        onHandBack={handBack}
-                        busy={pending !== null}
-                      />
-                    ))}
+        {view === "items" ? (
+          <>
+            <NotebookSection title="In progress" count={open.length + unlinked.length}>
+              {open.map(({ item, threads }) => (
+                <div key={item.id} className="flex flex-col gap-1.5 pb-1.5">
+                  <div className="flex min-w-0 items-center gap-2 text-sm">
+                    <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>
+                    {item.status === "waiting" ? (
+                      <Badge size="sm" variant="warning">
+                        Waiting
+                      </Badge>
+                    ) : null}
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                      {shortSince(item.updatedAt)}
+                    </span>
                   </div>
-                ) : null}
-              </div>
-            ))}
-            {unlinked.map((thread) => (
-              <ThreadLink
-                key={thread.threadId}
-                thread={thread}
-                environmentId={environmentId}
-                onOpen={onOpenThread}
-                onHandBack={handBack}
-                busy={pending !== null}
-              />
-            ))}
-            {finished.length > 0 ? (
-              <FinishedThreads
+                  {item.note ? (
+                    <ClampedLines
+                      text={item.note}
+                      collapseNewlines
+                      className="text-xs leading-relaxed text-muted-foreground"
+                    />
+                  ) : null}
+                  {threads.length > 0 ? (
+                    <div className="mt-0.5 flex flex-col gap-1">
+                      {threads.map((thread) => (
+                        <ThreadLink
+                          key={thread.threadId}
+                          thread={thread}
+                          environmentId={environmentId}
+                          onOpen={onOpenThread}
+                          onHandBack={handBack}
+                          busy={pending !== null}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+              {unlinked.map((thread) => (
+                <ThreadLink
+                  key={thread.threadId}
+                  thread={thread}
+                  environmentId={environmentId}
+                  onOpen={onOpenThread}
+                  onHandBack={handBack}
+                  busy={pending !== null}
+                />
+              ))}
+              {open.length === 0 && unlinked.length === 0 ? (
+                <p className="text-xs text-muted-foreground">Nothing in progress.</p>
+              ) : null}
+            </NotebookSection>
+            {settled.length > 0 || finished.length > 0 ? (
+              <DoneSection
+                items={settled}
                 threads={finished}
-                separated={open.length > 0 || unlinked.length > 0}
                 environmentId={environmentId}
                 onOpen={onOpenThread}
                 onHandBack={handBack}
+                onReopen={reopen}
                 busy={pending !== null}
               />
             ) : null}
-          </NotebookSection>
-        ) : null}
-        {setAside.length > 0 ? (
-          <NotebookSection title="Set aside" count={setAside.length}>
-            {setAside.map((item) => (
-              <div
-                key={item.id}
-
-                className="flex min-w-0 items-center gap-1.5 text-sm"
-              >
-                <span className="min-w-0 flex-1 truncate text-muted-foreground">{item.title}</span>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={pending !== null}
-                  onClick={() =>
-                    void post(`item:${item.id}`, "/bots/item/reopen", { itemId: item.id })
-                  }
-                >
-                  Reopen
-                </Button>
-              </div>
-            ))}
-          </NotebookSection>
-        ) : null}
-        {notebook.routines.length > 0 ? (
-          <NotebookSection title="Routines" count={notebook.routines.length}>
-            {notebook.routines.map((routine) => {
-              const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
-              return (
-                <div key={routine.id} className="flex min-w-0 items-center gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm">{routine.title}</div>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {botScheduleLabel(routine.schedule)}
-                      {next ? ` · next ${next}` : ""}
+          </>
+        ) : (
+          <>
+            <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
+            {notebook.routines.length > 0 ? (
+              <NotebookSection title="Routines" count={notebook.routines.length}>
+                {notebook.routines.map((routine) => {
+                  const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
+                  return (
+                    <div key={routine.id} className="flex min-w-0 items-center gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm">{routine.title}</div>
+                        <div className="truncate text-xs text-muted-foreground">
+                          {botScheduleLabel(routine.schedule)}
+                          {next ? ` · next ${next}` : ""}
+                        </div>
+                      </div>
+                      <IconAction
+                        label="Run now"
+                        disabled={pending !== null}
+                        onClick={() => runNow(routine.id)}
+                      >
+                        <PlayIcon />
+                      </IconAction>
                     </div>
-                  </div>
-                  <IconAction
-                    label="Run now"
-                    disabled={pending !== null}
-                    onClick={() => runNow(routine.id)}
+                  );
+                })}
+              </NotebookSection>
+            ) : null}
+            {notebook.memory.length > 0 ? (
+              <NotebookSection
+                title="Memory"
+                count={notebook.memory.length}
+                hint="· facts it found"
+              >
+                <MemoryList
+                  memory={notebook.memory}
+                  busy={pending !== null}
+                  onForget={forget}
+                  onMoveToRole={(memoryId) =>
+                    void post(`memory:${memoryId}`, "/bots/memory/to-role", { memoryId })
+                  }
+                />
+              </NotebookSection>
+            ) : null}
+            {detail.notes.length > 0 ? (
+              <NotebookSection title="Notes" count={detail.notes.length}>
+                {detail.notes.map((note) => (
+                  <button
+                    key={note.name}
+                    type="button"
+                    onClick={() => setOpenFile({ kind: "note", name: note.name, title: note.name })}
+                    className={cn(PROFILE_ROW, "flex items-center gap-1.5 text-sm")}
                   >
-                    <PlayIcon />
+                    <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">{note.name}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {formatSince(note.updatedAt)}
+                    </span>
+                  </button>
+                ))}
+              </NotebookSection>
+            ) : null}
+            {detail.skills.length > 0 ? (
+              <NotebookSection title="Skills" count={detail.skills.length}>
+                {detail.skills.map((skill) => (
+                  <button
+                    key={skill.path}
+                    type="button"
+                    onClick={() =>
+                      setOpenFile({
+                        kind: skill.shared ? "shared-skill" : "skill",
+                        name: skill.folder,
+                        title: skill.name,
+                      })
+                    }
+                    className={cn(PROFILE_ROW, "flex flex-col")}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 text-sm">
+                      <span className="min-w-0 flex-1 truncate">{skill.name}</span>
+                      {skill.shared ? (
+                        <span className="shrink-0 text-xs text-muted-foreground">shared</span>
+                      ) : null}
+                    </span>
+                    {skill.description ? (
+                      <span className="line-clamp-2 text-xs text-muted-foreground">
+                        {skill.description}
+                      </span>
+                    ) : null}
+                  </button>
+                ))}
+              </NotebookSection>
+            ) : null}
+            {connectors.length > 0 ? (
+              <NotebookSection
+                title="Connectors"
+                count={connectors.length}
+                action={
+                  <IconAction label="Connector settings" onClick={onOpenSettings}>
+                    <SettingsIcon />
                   </IconAction>
-                </div>
-              );
-            })}
-          </NotebookSection>
-        ) : null}
-        {notebook.memory.length > 0 ? (
-          <NotebookSection title="Memory" count={notebook.memory.length} hint="· facts it found">
-            <MemoryList
-              memory={notebook.memory}
-              busy={pending !== null}
-              onForget={forget}
-              onMoveToRole={(memoryId) =>
-                void post(`memory:${memoryId}`, "/bots/memory/to-role", { memoryId })
-              }
-            />
-          </NotebookSection>
-        ) : null}
-        {detail.notes.length > 0 ? (
-          <NotebookSection title="Notes" count={detail.notes.length}>
-            {detail.notes.map((note) => (
-              <button
-                key={note.name}
-                type="button"
-                onClick={() => setOpenFile({ kind: "note", name: note.name, title: note.name })}
-                className={cn(PROFILE_ROW, "flex items-center gap-1.5 text-sm")}
-              >
-                <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate">{note.name}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {formatSince(note.updatedAt)}
-                </span>
-              </button>
-            ))}
-          </NotebookSection>
-        ) : null}
-        {detail.skills.length > 0 ? (
-          <NotebookSection title="Skills" count={detail.skills.length}>
-            {detail.skills.map((skill) => (
-              <button
-                key={skill.path}
-                type="button"
-                onClick={() =>
-                  setOpenFile({
-                    kind: skill.shared ? "shared-skill" : "skill",
-                    name: skill.folder,
-                    title: skill.name,
-                  })
                 }
-                className={cn(PROFILE_ROW, "flex flex-col")}
               >
-                <span className="flex min-w-0 items-center gap-1.5 text-sm">
-                  <span className="min-w-0 flex-1 truncate">{skill.name}</span>
-                  {skill.shared ? (
-                    <span className="shrink-0 text-xs text-muted-foreground">shared</span>
-                  ) : null}
-                </span>
-                {skill.description ? (
-                  <span className="line-clamp-2 text-xs text-muted-foreground">
-                    {skill.description}
-                  </span>
-                ) : null}
-              </button>
-            ))}
-          </NotebookSection>
-        ) : null}
-        {connectors.length > 0 ? (
-          <NotebookSection
-            title="Connectors"
-            count={connectors.length}
-            action={
-              <IconAction label="Connector settings" onClick={onOpenSettings}>
-                <SettingsIcon />
-              </IconAction>
-            }
-          >
-            {connectors.map((instance) => (
-              <ConnectorSummary
-                key={instance.id}
-                instance={instance}
-                value={detail.bot.settings.connectors[instance.id]!}
-                onOpen={onOpenSettings}
-              />
-            ))}
-          </NotebookSection>
-        ) : null}
-        {empty.length > 0 ? (
-          <p className="px-3 py-3 text-xs text-muted-foreground">{empty.join(" · ")}</p>
-        ) : null}
+                {connectors.map((instance) => (
+                  <ConnectorSummary
+                    key={instance.id}
+                    instance={instance}
+                    value={detail.bot.settings.connectors[instance.id]!}
+                    onOpen={onOpenSettings}
+                  />
+                ))}
+              </NotebookSection>
+            ) : null}
+            {empty.length > 0 ? (
+              <p className="px-3 py-3 text-xs text-muted-foreground">{empty.join(" · ")}</p>
+            ) : null}
+          </>
+        )}
       </div>
       {openFile !== null ? (
         <NoteDialog
@@ -2265,13 +2262,16 @@ const FOLLOW_LABELS = {
 } as const;
 
 /** Finished notebook threads, newest first, folded behind one line. */
-function FinishedThreads({
+/** Finished and set-aside work, folded away under In progress until asked for. */
+function DoneSection({
+  items,
   threads,
-  separated,
+  onReopen,
   ...rest
 }: {
+  readonly items: BotNotebook["items"];
   readonly threads: BotNotebook["threads"];
-  readonly separated: boolean;
+  readonly onReopen: (itemId: number) => void;
   readonly environmentId: EnvironmentId;
   readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
@@ -2279,33 +2279,51 @@ function FinishedThreads({
 }) {
   const [shown, setShown] = useState(false);
   return (
-    <div
-      className={cn("flex flex-col gap-1.5", separated && "mt-1 border-t border-border/60 pt-2.5")}
-    >
+    <section className="flex flex-col gap-2 border-b px-3 py-3">
       <button
         type="button"
         onClick={() => setShown(!shown)}
         aria-expanded={shown}
-        className="flex cursor-pointer items-center gap-1 self-start text-xs text-muted-foreground hover:text-foreground"
+        className="-mx-1 flex h-6 cursor-pointer items-center gap-1 rounded-md px-1 text-xs font-semibold hover:bg-accent"
       >
         <ChevronDownIcon
           aria-hidden
-          className={cn("size-3.5 shrink-0 transition-transform", !shown && "-rotate-90")}
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground transition-transform",
+            !shown && "-rotate-90",
+          )}
         />
-        <span>
-          {shown
-            ? "Hide finished threads"
-            : `${threads.length} finished ${threads.length === 1 ? "thread" : "threads"}`}
+        Done
+        <span className="font-normal text-muted-foreground tabular-nums">
+          {items.length + threads.length}
         </span>
       </button>
       {shown ? (
-        <div className="flex flex-col gap-1 pl-0.5">
+        <>
+          {items.map((item) => (
+            <div key={item.id} className="flex min-w-0 items-center gap-2 text-sm">
+              <span className="min-w-0 flex-1 truncate text-muted-foreground">{item.title}</span>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                {item.status === "done" ? shortSince(item.updatedAt) : "Set aside"}
+              </span>
+              {item.status === "done" && item.followUp ? null : (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={rest.busy}
+                  onClick={() => onReopen(item.id)}
+                >
+                  Reopen
+                </Button>
+              )}
+            </div>
+          ))}
           {threads.toReversed().map((thread) => (
             <ThreadLink key={thread.threadId} thread={thread} {...rest} />
           ))}
-        </div>
+        </>
       ) : null}
-    </div>
+    </section>
   );
 }
 

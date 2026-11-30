@@ -7,6 +7,7 @@ import {
   ExternalLinkIcon,
   FileTextIcon,
   MessageSquareIcon,
+  ListTodoIcon,
   NotebookTextIcon,
   PanelRightIcon,
   XIcon,
@@ -38,6 +39,13 @@ const tabStateClass = (active: boolean) =>
     ? "bg-accent text-foreground"
     : "text-muted-foreground hover:bg-accent/60 hover:text-foreground";
 
+export type BotPanelPage = "items" | "profile";
+
+const PAGES = [
+  { id: "items", label: "Items", Icon: ListTodoIcon },
+  { id: "profile", label: "Profile", Icon: NotebookTextIcon },
+] as const;
+
 export function useBotFiles(
   environmentId: EnvironmentId,
   botId: string,
@@ -48,7 +56,8 @@ export function useBotFiles(
   const threadId = ThreadId.make(workThreadId ?? `bot-files:${botId}`);
   const ref = { environmentId, threadId };
   const panel = useRightPanelStore((state) => selectThreadRightPanelState(state.byThreadKey, ref));
-  const [surface, setSurface] = useState<"profile" | "file" | "thread">("profile");
+  const [surface, setSurface] = useState<"page" | "file" | "thread">("page");
+  const [page, setPage] = useState<BotPanelPage>("items");
   const [threadTab, setThreadTab] = useState<BotThreadTarget | null>(null);
   const previousRef = useRef(ref);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- transfer local tabs to the real thread store when the bot starts its first turn
@@ -83,8 +92,13 @@ export function useBotFiles(
     ref,
     files,
     selected,
-    profileSelected: selected === null && activeThread === null,
-    showProfile: () => setSurface("profile"),
+    page,
+    pageSelected: selected === null && activeThread === null,
+    /** Shows the Items or Profile page; without one, the page last shown. */
+    showPage: (next?: BotPanelPage) => {
+      if (next) setPage(next);
+      setSurface("page");
+    },
     threadTab,
     activeThread,
     openThread: (target: BotThreadTarget) => {
@@ -94,7 +108,7 @@ export function useBotFiles(
     selectThread: () => setSurface("thread"),
     closeThread: () => {
       setThreadTab(null);
-      if (surface === "thread") setSurface("profile");
+      if (surface === "thread") setSurface("page");
     },
     open: (path: string, line?: number) => {
       useRightPanelStore
@@ -113,7 +127,7 @@ export function useBotFiles(
       const next = remaining[Math.min(index, remaining.length - 1)];
       if (selected?.id === id) {
         if (next) useRightPanelStore.getState().activateSurface(ref, next.id);
-        setSurface(next ? "file" : "profile");
+        setSurface(next ? "file" : "page");
       }
       return remaining.length;
     },
@@ -130,7 +144,7 @@ export function BotFilePanel(props: {
   readonly onCloseFile: (id: string) => void;
   readonly children: ReactNode;
 }) {
-  const { files, selected, ref, threadTab, activeThread, profileSelected } = props.files;
+  const { files, selected, ref, threadTab, activeThread, page, pageSelected } = props.files;
   const linked =
     threadTab && "viaEnvironmentId" in threadTab ? linkedThreadSurface(threadTab) : null;
   const thread = useThreadShell(linked ? null : threadTab);
@@ -166,110 +180,105 @@ export function BotFilePanel(props: {
     >
       <RightPanelResizeHandle handlers={width.handlers} label={"Resize panel"} />
       <PaneHeader edge="detail" className="pr-3">
-        {files.length === 0 && threadTab === null ? (
-          <div className="flex min-w-0 flex-1 items-center">
-            <h2 className={cn(TAB_CLASS, "pr-2", tabStateClass(true))}>
-              <NotebookTextIcon aria-hidden className="size-3.5 shrink-0" />
-              {"Profile"}
-            </h2>
-          </div>
-        ) : (
-          <div
-            role="tablist"
-            aria-label="Bot panel"
-            onKeyDown={(event) => {
-              if (
-                !(event.target instanceof HTMLElement) ||
-                event.target.getAttribute("role") !== "tab"
-              )
-                return;
-              const tabs = Array.from(
-                event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-              );
-              const index = tabs.indexOf(event.target as HTMLButtonElement);
-              const next =
-                event.key === "ArrowRight"
-                  ? (index + 1) % tabs.length
-                  : event.key === "ArrowLeft"
-                    ? (index + tabs.length - 1) % tabs.length
-                    : event.key === "Home"
-                      ? 0
-                      : event.key === "End"
-                        ? tabs.length - 1
-                        : null;
-              if (next === null) return;
-              event.preventDefault();
-              tabs[next]?.focus();
-              tabs[next]?.click();
-            }}
-            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={profileSelected}
-              tabIndex={profileSelected ? 0 : -1}
-              onClick={props.files.showProfile}
-              className={cn(TAB_CLASS, "cursor-pointer pr-2", tabStateClass(profileSelected))}
+        <div
+          role="tablist"
+          aria-label="Bot panel"
+          onKeyDown={(event) => {
+            if (
+              !(event.target instanceof HTMLElement) ||
+              event.target.getAttribute("role") !== "tab"
+            )
+              return;
+            const tabs = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+            );
+            const index = tabs.indexOf(event.target as HTMLButtonElement);
+            const next =
+              event.key === "ArrowRight"
+                ? (index + 1) % tabs.length
+                : event.key === "ArrowLeft"
+                  ? (index + tabs.length - 1) % tabs.length
+                  : event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? tabs.length - 1
+                      : null;
+            if (next === null) return;
+            event.preventDefault();
+            tabs[next]?.focus();
+            tabs[next]?.click();
+          }}
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+        >
+          {PAGES.map(({ id, label, Icon }) => {
+            const active = pageSelected && page === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                onClick={() => props.files.showPage(id)}
+                className={cn(TAB_CLASS, "cursor-pointer pr-2", tabStateClass(active))}
+              >
+                <Icon aria-hidden className="size-3.5 shrink-0" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+          {files.map((file) => (
+            <div
+              key={file.id}
+              className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(selected?.id === file.id))}
             >
-              <NotebookTextIcon aria-hidden className="size-3.5 shrink-0" />
-              <span>{"Profile"}</span>
-            </button>
-            {files.map((file) => (
-              <div
-                key={file.id}
-                className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(selected?.id === file.id))}
-              >
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={selected?.id === file.id}
-                        tabIndex={selected?.id === file.id ? 0 : -1}
-                        onClick={() => props.files.select(file.id)}
-                        className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
-                      />
-                    }
-                  >
-                    <FileTextIcon aria-hidden className="size-3.5 shrink-0" />
-                    <span className="truncate">{file.relativePath.split(/[\\/]/).at(-1)}</span>
-                  </TooltipTrigger>
-                  <TooltipPopup>{file.relativePath}</TooltipPopup>
-                </Tooltip>
-                <IconAction
-                  label={`Close ${file.relativePath}`}
-                  onClick={() => props.onCloseFile(file.id)}
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={selected?.id === file.id}
+                      tabIndex={selected?.id === file.id ? 0 : -1}
+                      onClick={() => props.files.select(file.id)}
+                      className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
+                    />
+                  }
                 >
-                  <XIcon />
-                </IconAction>
-              </div>
-            ))}
-            {threadTab ? (
-              <div
-                className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(activeThread !== null))}
+                  <FileTextIcon aria-hidden className="size-3.5 shrink-0" />
+                  <span className="truncate">{file.relativePath.split(/[\\/]/).at(-1)}</span>
+                </TooltipTrigger>
+                <TooltipPopup>{file.relativePath}</TooltipPopup>
+              </Tooltip>
+              <IconAction
+                label={`Close ${file.relativePath}`}
+                onClick={() => props.onCloseFile(file.id)}
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeThread !== null}
-                  tabIndex={activeThread ? 0 : -1}
-                  onClick={props.files.selectThread}
-                  className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
-                >
-                  <MessageSquareIcon aria-hidden className="size-3.5 shrink-0" />
-                  <span className="truncate">
-                    {linked ? linkedThreadTitle(linked, linked.label) : thread?.title || "Thread"}
-                  </span>
-                </button>
-                <IconAction label="Close thread tab" onClick={props.files.closeThread}>
-                  <XIcon />
-                </IconAction>
-              </div>
-            ) : null}
-          </div>
-        )}
+                <XIcon />
+              </IconAction>
+            </div>
+          ))}
+          {threadTab ? (
+            <div className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(activeThread !== null))}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeThread !== null}
+                tabIndex={activeThread ? 0 : -1}
+                onClick={props.files.selectThread}
+                className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
+              >
+                <MessageSquareIcon aria-hidden className="size-3.5 shrink-0" />
+                <span className="truncate">
+                  {linked ? linkedThreadTitle(linked, linked.label) : thread?.title || "Thread"}
+                </span>
+              </button>
+              <IconAction label="Close thread tab" onClick={props.files.closeThread}>
+                <XIcon />
+              </IconAction>
+            </div>
+          ) : null}
+        </div>
         {activeThread ? (
           <IconAction
             label="Open full thread"

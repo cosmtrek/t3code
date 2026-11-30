@@ -2591,6 +2591,48 @@ describe("bot turns", () => {
     ),
   );
 
+  it.effect("reopens a done item from the notebook, but not a settled inbox followUp", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const oldAt = "2026-01-01T00:00:00.000Z";
+        const itemId = yield* store.addItem(botId, { title: "Done item", note: "" }, oldAt);
+        yield* store.updateItem(botId, itemId, { status: "done" }, oldAt);
+
+        yield* h.bot.reopenItem({ botId, itemId });
+        expect((yield* store.listItems(botId)).find((item) => item.id === itemId)).toMatchObject({
+          status: "open",
+          setAside: false,
+        });
+
+        const { itemId: followUpItemId } = yield* store.assignFollowUp(
+          botId,
+          {
+            channelId: "example",
+            delegationId: "del-1",
+            conversationId: "conv-1",
+            anchorMessageId: "msg-1",
+            scope: "conversation",
+            untilMessageId: null,
+            untilAt: null,
+            linkedThreadIds: [],
+          },
+          "Inbox follow-up",
+          "",
+          oldAt,
+          () => "assigned",
+        );
+        yield* store.updateItem(botId, followUpItemId, { status: "done" }, oldAt);
+        const rejection = yield* Effect.flip(h.bot.reopenItem({ botId, itemId: followUpItemId }));
+        expect(rejection).toMatchObject({ code: "bad_request" });
+        expect(
+          (yield* store.listItems(botId)).find((item) => item.id === followUpItemId)?.status,
+        ).toBe("done");
+      }),
+    ),
+  );
+
   it.effect(
     "takes a thread as the user's from a run seen only as ended, and never from T3's own messages",
     () =>

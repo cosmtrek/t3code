@@ -1294,7 +1294,18 @@ const reopenItem = Effect.fn("ForkBot.reopenItem")(function* (input: unknown) {
   const runtime = yield* BotRuntime;
   const decoded = yield* decode(ItemInput, input);
   const bot = yield* requireBot(decoded.botId);
-  if (!(yield* (yield* runtime.store).updateItem(bot.id, decoded.itemId, {}, yield* nowIso))) {
+  const store = yield* runtime.store;
+  const item = (yield* store.listItems(bot.id)).find(
+    (candidate) => candidate.id === decoded.itemId,
+  );
+  if (item?.followUp && item.status === "done") {
+    return yield* new BotRejection({
+      code: "bad_request",
+      message: "A settled follow-up cannot be reopened.",
+    });
+  }
+  const patch = item?.status === "done" ? { status: "open" as const } : {};
+  if (!item || !(yield* store.updateItem(bot.id, item.id, patch, yield* nowIso))) {
     return yield* new BotRejection({
       code: "not_found",
       message: "That item does not exist.",
