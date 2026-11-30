@@ -2529,11 +2529,7 @@ describe("bot turns", () => {
         expect(h.packets[0]).toContain(`item #${doneItemId}, reopened`);
         expect(h.packets[0]).toContain("decide whether to continue or mark the item done again");
 
-        const asideItemId = yield* store.addItem(
-          botId,
-          { title: "Aside item", note: "" },
-          oldAt,
-        );
+        const asideItemId = yield* store.addItem(botId, { title: "Aside item", note: "" }, oldAt);
         yield* store.setAsideStale("2026-02-01T00:00:00.000Z");
         expect(
           (yield* store.listItems(botId)).find((item) => item.id === asideItemId)?.setAside,

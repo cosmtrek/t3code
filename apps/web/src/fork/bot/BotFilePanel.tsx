@@ -8,7 +8,7 @@ import {
   FileTextIcon,
   MessageSquareIcon,
   NotebookTextIcon,
-  PanelRightCloseIcon,
+  PanelRightIcon,
   XIcon,
 } from "lucide-react";
 import { isHostPath } from "@t3tools/shared/path";
@@ -28,6 +28,15 @@ import { useThreadShell } from "../../state/entities";
 import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
 import { useNavigate } from "@tanstack/react-router";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../../components/ui/tooltip";
+import { Toggle } from "../../components/ui/toggle";
+
+// Matches the chat right panel's tabs so both panels share one header look.
+const TAB_CLASS =
+  "flex h-6 shrink-0 items-center gap-1.5 rounded-md pl-1.5 text-xs transition-colors";
+const tabStateClass = (active: boolean) =>
+  active
+    ? "bg-accent text-foreground"
+    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground";
 
 export function useBotFiles(
   environmentId: EnvironmentId,
@@ -156,11 +165,13 @@ export function BotFilePanel(props: {
       style={{ [RESIZABLE_WIDTH_PROPERTY]: `${width.width}px` } as CSSProperties}
     >
       <RightPanelResizeHandle handlers={width.handlers} label={"Resize panel"} />
-      <PaneHeader edge="detail" className="pr-2.5">
+      <PaneHeader edge="detail" className="pr-3">
         {files.length === 0 && threadTab === null ? (
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1">
-            <NotebookTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            <h2 className="min-w-0 truncate text-xs font-medium text-foreground">{"Profile"}</h2>
+          <div className="flex min-w-0 flex-1 items-center">
+            <h2 className={cn(TAB_CLASS, "pr-2", tabStateClass(true))}>
+              <NotebookTextIcon aria-hidden className="size-3.5 shrink-0" />
+              {"Profile"}
+            </h2>
           </div>
         ) : (
           <div
@@ -199,12 +210,7 @@ export function BotFilePanel(props: {
               aria-selected={profileSelected}
               tabIndex={profileSelected ? 0 : -1}
               onClick={props.files.showProfile}
-              className={cn(
-                "flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
-                profileSelected
-                  ? "bg-accent text-foreground"
-                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-              )}
+              className={cn(TAB_CLASS, "cursor-pointer pr-2", tabStateClass(profileSelected))}
             >
               <NotebookTextIcon aria-hidden className="size-3.5 shrink-0" />
               <span>{"Profile"}</span>
@@ -212,12 +218,7 @@ export function BotFilePanel(props: {
             {files.map((file) => (
               <div
                 key={file.id}
-                className={cn(
-                  "flex shrink-0 items-center gap-0.5 rounded-md pl-2 pr-0.5 transition-colors",
-                  selected?.id === file.id
-                    ? "bg-accent text-foreground"
-                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                )}
+                className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(selected?.id === file.id))}
               >
                 <Tooltip>
                   <TooltipTrigger
@@ -228,7 +229,7 @@ export function BotFilePanel(props: {
                         aria-selected={selected?.id === file.id}
                         tabIndex={selected?.id === file.id ? 0 : -1}
                         onClick={() => props.files.select(file.id)}
-                        className="flex max-w-44 cursor-pointer items-center gap-1.5 truncate py-1 text-xs font-medium"
+                        className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
                       />
                     }
                   >
@@ -247,12 +248,7 @@ export function BotFilePanel(props: {
             ))}
             {threadTab ? (
               <div
-                className={cn(
-                  "flex shrink-0 items-center gap-0.5 rounded-md pl-2 pr-0.5 transition-colors",
-                  activeThread
-                    ? "bg-accent text-foreground"
-                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                )}
+                className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(activeThread !== null))}
               >
                 <button
                   type="button"
@@ -260,7 +256,7 @@ export function BotFilePanel(props: {
                   aria-selected={activeThread !== null}
                   tabIndex={activeThread ? 0 : -1}
                   onClick={props.files.selectThread}
-                  className="flex max-w-44 cursor-pointer items-center gap-1.5 truncate py-1 text-xs font-medium"
+                  className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
                 >
                   <MessageSquareIcon aria-hidden className="size-3.5 shrink-0" />
                   <span className="truncate">
@@ -282,9 +278,23 @@ export function BotFilePanel(props: {
             <ExternalLinkIcon />
           </IconAction>
         ) : null}
-        <IconAction label={"Hide panel"} onClick={props.onHide}>
-          <PanelRightCloseIcon />
-        </IconAction>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Toggle
+                className="shrink-0 [-webkit-app-region:no-drag]"
+                pressed
+                onPressedChange={props.onHide}
+                aria-label={"Hide panel"}
+                variant="ghost"
+                size="sm"
+              />
+            }
+          >
+            <PanelRightIcon className="size-4" />
+          </TooltipTrigger>
+          <TooltipPopup side="bottom">{"Hide panel"}</TooltipPopup>
+        </Tooltip>
       </PaneHeader>
       {activeThread ? (
         linked ? (

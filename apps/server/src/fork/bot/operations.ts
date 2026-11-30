@@ -1554,7 +1554,9 @@ const handBack = Effect.fn("ForkBot.handBack")(function* (input: unknown) {
   yield* store.updateThread(owned.threadId, { takenOver: false, handedBackAt }, handedBackAt);
   let reopenedItem = false;
   if (owned.itemId !== null) {
-    const item = (yield* store.listItems(bot.id)).find((candidate) => candidate.id === owned.itemId);
+    const item = (yield* store.listItems(bot.id)).find(
+      (candidate) => candidate.id === owned.itemId,
+    );
     if (
       item &&
       (item.status === "done" || item.setAside) &&
