@@ -1131,6 +1131,7 @@ function ChatLine({
                   : scopeThreadRef(environmentId, ThreadId.make(workThreadId))
               }
               headingLevelOffset={MESSAGE_HEADING_LEVEL}
+              className={BOT_MARKDOWN_RULE}
             />
           </div>
           <MessageMeta text={message.text} createdAt={message.createdAt} />
@@ -1215,6 +1216,9 @@ function NotebookSection({
     </section>
   );
 }
+
+/** Rules match the timestamp divider; `!` beats the unlayered dark-mode chat-markdown rule meant for bubbles. */
+const BOT_MARKDOWN_RULE = "[&_hr]:border-border/70!";
 
 /** A narrow panel: headings stay below the section titles and paragraphs close; `!` beats the unlayered chat-markdown rules. */
 const PROFILE_MARKDOWN =
