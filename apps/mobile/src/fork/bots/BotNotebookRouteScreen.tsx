@@ -4,6 +4,7 @@ import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools
 import {
   botNotebookThreadState,
   botNotePath,
+  canReopenBotItem,
   botScheduleLabel,
   type BotNotebook,
   type BotNoteKind,
@@ -22,6 +23,7 @@ import { Button } from "../../components/ui/Button";
 import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView, ScreenScrollViewSurface } from "../../components/ui/ScreenScrollView";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
 import { Inspector } from "../../features/layout/AdaptiveWorkspaceLayout";
 import { SettingsSection } from "../../features/settings/components/SettingsSection";
@@ -35,11 +37,13 @@ import { forkRequest } from "../forkApi";
 import { useForkResource } from "../useForkResource";
 import { useListedBotName } from "./botListings";
 import {
+  botNotebookErrorInSection,
   botNotebookNextTime,
   botNotebookView,
   invalidatesBotNotebook,
   runBotNotebookAction,
   type BotNotebookAction,
+  type BotNotebookTab,
 } from "./botNotebook";
 import type { BotNotebookParams } from "./botNotebookNavigation";
 
@@ -100,10 +104,7 @@ function BotNotebookScreen({
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const lock = useRef({ pending: false });
   const [pending, setPending] = useState(false);
-  const [actionError, setActionError] = useState<{
-    readonly type: BotNotebookAction["type"];
-    readonly message: string;
-  } | null>(null);
+  const [actionError, setActionError] = useState<NotebookActionError | null>(null);
   const profile = useForkResource<BotProfile>(
     environmentId,
     `/bots/profile?botId=${encodeURIComponent(botId)}`,
@@ -288,6 +289,16 @@ const CONNECTOR_STATUS = {
   down: { label: "Down", color: "text-danger-foreground" },
 } as const;
 
+const NOTEBOOK_TABS = [
+  { value: "items", label: "Items" },
+  { value: "profile", label: "Profile" },
+] as const satisfies ReadonlyArray<{ value: BotNotebookTab; label: string }>;
+
+type NotebookActionError = {
+  readonly type: BotNotebookAction["type"];
+  readonly message: string;
+};
+
 function NotebookSections({
   profile,
   disabled,
@@ -298,116 +309,170 @@ function NotebookSections({
 }: {
   readonly profile: BotProfile;
   readonly disabled: boolean;
-  readonly error: { readonly type: BotNotebookAction["type"]; readonly message: string } | null;
+  readonly error: NotebookActionError | null;
   readonly onAction: (action: BotNotebookAction) => void;
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenFile: (file: NotebookFile) => void;
 }) {
-  const { notebook, notes, skills } = profile;
   const view = botNotebookView(profile);
-  const [finishedExpanded, setFinishedExpanded] = useState(false);
-  const errorSectionMissing =
-    (error?.type === "handback" && !view.hasWork) ||
-    (error?.type === "reopen" && view.setAside.length === 0) ||
-    (error?.type === "run" && notebook.routines.length === 0);
-  const onHandBack = (threadId: string) => onAction({ type: "handback", threadId });
+  const [tab, setTab] = useState<BotNotebookTab>("items");
+  const errorInSection = error !== null && botNotebookErrorInSection(view, tab, error.type);
+  const sectionError = (type: BotNotebookAction["type"]) =>
+    errorInSection && error.type === type ? error.message : null;
+  const props = { view, disabled, onAction, onOpenThread, sectionError };
+  return (
+    <>
+      <SegmentedControl options={NOTEBOOK_TABS} selected={tab} onSelect={setTab} role="tab" />
+      {error && !errorInSection ? <NotebookError message={error.message} /> : null}
+      {tab === "items" ? (
+        <ItemsTab {...props} />
+      ) : (
+        <ProfileTab {...props} profile={profile} onOpenFile={onOpenFile} />
+      )}
+    </>
+  );
+}
+
+type TabProps = {
+  readonly view: ReturnType<typeof botNotebookView>;
+  readonly disabled: boolean;
+  readonly onAction: (action: BotNotebookAction) => void;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly sectionError: (type: BotNotebookAction["type"]) => string | null;
+};
+
+function ItemsTab({ view, disabled, onAction, onOpenThread, sectionError }: TabProps) {
+  const [doneExpanded, setDoneExpanded] = useState(false);
+  const handbackError = sectionError("handback");
+  const reopenError = sectionError("reopen");
   const renderThread = (thread: NotebookThread) => (
     <ThreadRow
       key={thread.threadId}
       thread={thread}
       disabled={disabled}
       onOpen={onOpenThread}
-      onHandBack={onHandBack}
+      onHandBack={(threadId) => onAction({ type: "handback", threadId })}
     />
   );
   return (
     <>
-      {error && errorSectionMissing ? <NotebookError message={error.message} /> : null}
+      <SettingsSection title={`In progress · ${view.inProgressCount}`}>
+        {handbackError ? (
+          <NotebookRow>
+            <NotebookError message={handbackError} />
+          </NotebookRow>
+        ) : null}
+        {view.open.map(({ item, threads }, index) => (
+          <NotebookRow key={item.id} divided={index > 0 || handbackError !== null}>
+            <View className="flex-row items-center gap-2">
+              <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
+                {item.title}
+              </Text>
+              {item.status === "waiting" ? (
+                <Text className="rounded-md bg-warning px-1.5 py-0.5 font-t3-medium text-xs text-warning-foreground">
+                  Waiting
+                </Text>
+              ) : null}
+              <Age at={item.updatedAt} />
+            </View>
+            {item.note ? <ClampedNote key={item.note} text={item.note} /> : null}
+            {threads.map(renderThread)}
+          </NotebookRow>
+        ))}
+        {view.unlinked.map((thread, index) => (
+          <NotebookRow
+            key={thread.threadId}
+            divided={view.open.length > 0 || index > 0 || handbackError !== null}
+          >
+            {renderThread(thread)}
+          </NotebookRow>
+        ))}
+        {view.inProgressCount === 0 ? (
+          <NotebookRow divided={handbackError !== null}>
+            <Text className="text-sm text-foreground-muted">Nothing in progress.</Text>
+          </NotebookRow>
+        ) : null}
+      </SettingsSection>
+      {view.doneCount > 0 ? (
+        <SettingsSection>
+          <NotebookRow>
+            <FoldRow
+              expanded={doneExpanded}
+              label={`Done · ${view.doneCount}`}
+              onPress={() => setDoneExpanded(!doneExpanded)}
+            />
+          </NotebookRow>
+          {reopenError ? (
+            <NotebookRow divided>
+              <NotebookError message={reopenError} />
+            </NotebookRow>
+          ) : null}
+          {doneExpanded ? (
+            <>
+              {view.done.map((item) => (
+                <NotebookRow key={item.id} divided>
+                  <View className="flex-row items-center gap-3">
+                    <Text
+                      numberOfLines={1}
+                      className="min-w-0 flex-1 text-base text-foreground-muted"
+                    >
+                      {item.title}
+                    </Text>
+                    {item.status === "done" ? (
+                      <Age at={item.updatedAt} />
+                    ) : (
+                      <Text className="text-xs text-foreground-muted">Set aside</Text>
+                    )}
+                    {canReopenBotItem(item) ? (
+                      <Button
+                        label="Reopen"
+                        accessibilityLabel={`Reopen ${item.title}`}
+                        size="compact"
+                        disabled={disabled}
+                        onPress={() => onAction({ type: "reopen", itemId: item.id })}
+                      />
+                    ) : null}
+                  </View>
+                </NotebookRow>
+              ))}
+              {view.finished.length > 0 ? (
+                <NotebookRow divided>{view.finished.map(renderThread)}</NotebookRow>
+              ) : null}
+            </>
+          ) : null}
+        </SettingsSection>
+      ) : null}
+    </>
+  );
+}
+
+function ProfileTab({
+  view,
+  disabled,
+  onAction,
+  sectionError,
+  profile,
+  onOpenFile,
+}: TabProps & {
+  readonly profile: BotProfile;
+  readonly onOpenFile: (file: NotebookFile) => void;
+}) {
+  const { notebook, notes, skills } = profile;
+  const runError = sectionError("run");
+  return (
+    <>
       {profile.role.trim() ? <RoleSection key={profile.role} role={profile.role} /> : null}
-      {view.hasWork ? (
-        <SettingsSection title={view.workCount ? `In progress · ${view.workCount}` : "In progress"}>
-          {error?.type === "handback" ? (
-            <NotebookRow>
-              <NotebookError message={error.message} />
-            </NotebookRow>
-          ) : null}
-          {view.open.map(({ item, threads }, index) => (
-            <NotebookRow key={item.id} divided={index > 0 || error?.type === "handback"}>
-              <View className="flex-row items-center gap-2">
-                <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
-                  {item.title}
-                </Text>
-                {item.status === "waiting" ? (
-                  <Text className="rounded-md bg-warning px-1.5 py-0.5 font-t3-medium text-xs text-warning-foreground">
-                    Waiting
-                  </Text>
-                ) : null}
-                <Age at={item.updatedAt} />
-              </View>
-              {item.note ? <ClampedNote key={item.note} text={item.note} /> : null}
-              {threads.map(renderThread)}
-            </NotebookRow>
-          ))}
-          {view.unlinked.map((thread, index) => (
-            <NotebookRow
-              key={thread.threadId}
-              divided={view.open.length > 0 || index > 0 || error?.type === "handback"}
-            >
-              {renderThread(thread)}
-            </NotebookRow>
-          ))}
-          {view.finished.length > 0 ? (
-            <NotebookRow divided={view.workCount > 0 || error?.type === "handback"}>
-              <FoldRow
-                expanded={finishedExpanded}
-                label={
-                  finishedExpanded
-                    ? "Hide finished threads"
-                    : `${view.finished.length} finished threads`
-                }
-                onPress={() => setFinishedExpanded(!finishedExpanded)}
-              />
-              {finishedExpanded ? [...view.finished].reverse().map(renderThread) : null}
-            </NotebookRow>
-          ) : null}
-        </SettingsSection>
-      ) : null}
-      {view.setAside.length > 0 ? (
-        <SettingsSection title={`Set aside · ${view.setAside.length}`}>
-          {error?.type === "reopen" ? (
-            <NotebookRow>
-              <NotebookError message={error.message} />
-            </NotebookRow>
-          ) : null}
-          {view.setAside.map((item, index) => (
-            <NotebookRow key={item.id} divided={index > 0 || error?.type === "reopen"}>
-              <View className="flex-row items-center gap-3">
-                <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
-                  {item.title}
-                </Text>
-                <Button
-                  label="Reopen"
-                  accessibilityLabel={`Reopen ${item.title}`}
-                  size="compact"
-                  disabled={disabled}
-                  onPress={() => onAction({ type: "reopen", itemId: item.id })}
-                />
-              </View>
-            </NotebookRow>
-          ))}
-        </SettingsSection>
-      ) : null}
       {notebook.routines.length > 0 ? (
         <SettingsSection title={`Routines · ${notebook.routines.length}`}>
-          {error?.type === "run" ? (
+          {runError ? (
             <NotebookRow>
-              <NotebookError message={error.message} />
+              <NotebookError message={runError} />
             </NotebookRow>
           ) : null}
           {notebook.routines.map((routine, index) => {
             const next = routine.nextDueAt ? botNotebookNextTime(routine.nextDueAt) : "";
             return (
-              <NotebookRow key={routine.id} divided={index > 0 || error?.type === "run"}>
+              <NotebookRow key={routine.id} divided={index > 0 || runError !== null}>
                 <View className="flex-row items-center gap-1">
                   <View className="min-w-0 flex-1 gap-1">
                     <Text numberOfLines={1} className="text-base text-foreground">
@@ -495,7 +560,7 @@ function NotebookSections({
         </SettingsSection>
       ) : null}
       <Text textRole="footnote" className="px-2 text-foreground-muted">
-        {view.empty.length > 0 ? `${view.empty.join(" · ")}\n` : ""}
+        {view.profileEmpty.length > 0 ? `${view.profileEmpty.join(" · ")}\n` : ""}
         Edit the role, memory and settings on desktop.
       </Text>
     </>
@@ -526,16 +591,6 @@ function ThreadRow({
         onPress={() => onOpen(thread.threadId)}
         className="min-h-9 min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
       >
-        <View
-          className={cn(
-            "size-1.5 rounded-full",
-            state === "active"
-              ? "bg-adaptive-blue-600-400"
-              : state === "stopped"
-                ? "bg-danger-foreground"
-                : "bg-foreground-muted",
-          )}
-        />
         <Text
           numberOfLines={1}
           className={cn(

@@ -2,6 +2,7 @@ import type { BotConnectorInstance, BotProfile } from "@t3tools/fork-client/bots
 import { expect, it, vi } from "vite-plus/test";
 
 import {
+  botNotebookErrorInSection,
   botNotebookNextTime,
   botNotebookView,
   invalidatesBotNotebook,
@@ -56,19 +57,13 @@ const profile: BotProfile = {
   connectors: [connector("off"), connector("unknown"), connector("on")],
 };
 
-it("keeps In progress for finished-only work and lists just the empty sections", () => {
+it("counts finished-only work as Done and lists just the empty Profile sections", () => {
   const view = botNotebookView(profile);
-  expect(view.hasWork).toBe(true);
-  expect(view.workCount).toBe(0);
+  expect(view.inProgressCount).toBe(0);
+  expect(view.doneCount).toBe(1);
   expect(view.finished.map((thread) => thread.threadId)).toEqual(["finished"]);
   expect(view.connectors.map((instance) => instance.id)).toEqual(["on"]);
-  expect(view.empty).toEqual([
-    "Set aside: none",
-    "No routines",
-    "No memory",
-    "No notes",
-    "No skills",
-  ]);
+  expect(view.profileEmpty).toEqual(["No routines", "No memory", "No notes", "No skills"]);
 
   const empty = botNotebookView({
     ...profile,
@@ -76,10 +71,45 @@ it("keeps In progress for finished-only work and lists just the empty sections",
     notebook: { ...profile.notebook, threads: [] },
     connectors: profile.connectors.filter(({ id }) => id !== "on"),
   });
-  expect(empty.hasWork).toBe(false);
-  expect(empty.empty).toContain("No work");
-  expect(empty.empty).toContain("No role");
-  expect(empty.empty).toContain("No connectors");
+  expect(empty.doneCount).toBe(0);
+  expect(empty.profileEmpty).toContain("No role");
+  expect(empty.profileEmpty).toContain("No connectors");
+});
+
+it("shows an action's error in its section only while the open tab renders that section", () => {
+  const settled = botNotebookView({
+    ...profile,
+    notebook: {
+      ...profile.notebook,
+      items: [
+        {
+          id: 1,
+          title: "Ship",
+          status: "open",
+          note: "",
+          updatedAt: "2026-11-29T10:00:00Z",
+          setAside: true,
+        },
+      ],
+      routines: [
+        {
+          id: 2,
+          title: "Daily",
+          prompt: "",
+          schedule: { type: "every", minutes: 60 },
+          nextDueAt: null,
+        },
+      ],
+    },
+  });
+  const bare = botNotebookView({ ...profile, notebook: { ...profile.notebook, threads: [] } });
+  expect(botNotebookErrorInSection(settled, "items", "handback")).toBe(true);
+  expect(botNotebookErrorInSection(settled, "profile", "handback")).toBe(false);
+  expect(botNotebookErrorInSection(settled, "items", "reopen")).toBe(true);
+  expect(botNotebookErrorInSection(bare, "items", "reopen")).toBe(false);
+  expect(botNotebookErrorInSection(settled, "profile", "run")).toBe(true);
+  expect(botNotebookErrorInSection(settled, "items", "run")).toBe(false);
+  expect(botNotebookErrorInSection(bare, "profile", "run")).toBe(false);
 });
 
 it("follows both chat and profile events for this bot on the shared stream", () => {

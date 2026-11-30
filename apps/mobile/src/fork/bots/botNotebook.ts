@@ -5,22 +5,46 @@ import {
 } from "@t3tools/fork-client/bots";
 import { invalidatesBot, type ForkEvent } from "@t3tools/fork-client/sse";
 
+export type BotNotebookTab = "items" | "profile";
+
 export function botNotebookView(profile: BotProfile) {
   const work = partitionBotNotebook(profile.notebook);
-  const workCount = work.open.length + work.unlinked.length;
-  const hasWork = workCount > 0 || work.finished.length > 0;
   const connectors = enabledBotConnectors(profile);
-  const empty = [
+  const profileEmpty = [
     !profile.role.trim() && "No role",
-    !hasWork && "No work",
-    work.setAside.length === 0 && "Set aside: none",
     profile.notebook.routines.length === 0 && "No routines",
     profile.notebook.memory.length === 0 && "No memory",
     profile.notes.length === 0 && "No notes",
     profile.skills.length === 0 && "No skills",
     connectors.length === 0 && "No connectors",
   ].filter((label) => label !== false);
-  return { ...work, workCount, hasWork, connectors, empty };
+  return {
+    ...work,
+    inProgressCount: work.open.length + work.unlinked.length,
+    doneCount: work.done.length + work.finished.length,
+    routineCount: profile.notebook.routines.length,
+    connectors,
+    profileEmpty,
+  };
+}
+
+/**
+ * Where a failed action's error shows: in the section holding its button when the open tab
+ * shows that section, otherwise above the tab so it never disappears.
+ */
+export function botNotebookErrorInSection(
+  view: ReturnType<typeof botNotebookView>,
+  tab: BotNotebookTab,
+  type: BotNotebookAction["type"],
+) {
+  switch (type) {
+    case "handback":
+      return tab === "items";
+    case "reopen":
+      return tab === "items" && view.doneCount > 0;
+    case "run":
+      return tab === "profile" && view.routineCount > 0;
+  }
 }
 
 export function invalidatesBotNotebook(event: ForkEvent, botId: string) {
