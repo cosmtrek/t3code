@@ -1,6 +1,7 @@
 import type { AssistantCitation, EnvironmentId } from "@t3tools/contracts";
 import {
   useEffect,
+  useId,
   useImperativeHandle,
   useRef,
   useState,
@@ -9,6 +10,11 @@ import {
   type Ref,
 } from "react";
 
+import {
+  ComposerCommandMenu,
+  type ComposerCommandItem,
+} from "../../components/chat/ComposerCommandMenu";
+import { ComposerCommandMenuLayer } from "../../components/chat/ComposerCommandMenuLayer";
 import { ComposerSurface } from "../../components/chat/ComposerSurface";
 import {
   ComposerAttachButton,
@@ -45,9 +51,19 @@ import {
 } from "../../composer-logic";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
+import { configuredHostedAppUrl } from "../../hostedPairing";
 import type { AssistantCitationSourceAnchor } from "../../lib/assistantTextSelection";
 import { cn, isMacPlatform } from "../../lib/utils";
+import { useThreadShells } from "../../state/entities";
 import { SendButton } from "../inbox/ReplyBox";
+import {
+  botThreadMentionTriggerKey,
+  detectBotThreadMentionTrigger,
+  insertBotThreadMention,
+  matchBotThreadMentions,
+  stepBotThreadMentionHighlight,
+  type BotThreadMentionTrigger,
+} from "./botThreadMentions";
 import {
   botComposerDraftId,
   type SendBotMessage,
@@ -99,14 +115,84 @@ export function BotComposer({
   const previewFile = files.find((file) => file.id === previewFileId);
   const [dragActive, setDragActive] = useState(false);
   const [cursor, setCursor] = useState(() => collapseExpandedComposerCursor(prompt, prompt.length));
+  const [composerMenuAnchor, setComposerMenuAnchor] = useState<HTMLDivElement | null>(null);
+  const [mentionTrigger, setMentionTrigger] = useState<BotThreadMentionTrigger | null>(null);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
+  const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
+  const mentionListId = useId();
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const richTextEnabled = useClientSettings((settings) => settings.composerRichTextEnabled);
   const needsModifier = composerRequiresModifier(sendShortcut, prompt);
   const write = (next: string) => useComposerDraftStore.getState().setPrompt(draftKey, next);
 
+  const activeMentionTrigger =
+    mentionTrigger !== null && dismissedTriggerKey !== botThreadMentionTriggerKey(mentionTrigger)
+      ? mentionTrigger
+      : null;
+  const mentionMenuOpen = !sending && activeMentionTrigger !== null;
+  const threadShells = useThreadShells(mentionMenuOpen);
+  const mentionItems: ComposerCommandItem[] = mentionMenuOpen
+    ? matchBotThreadMentions(
+        threadShells.map((shell) => ({
+          environmentId: shell.environmentId,
+          threadId: shell.id,
+          title: shell.title,
+          updatedAt: shell.updatedAt,
+          archived: shell.archivedAt !== null,
+          isSubagent: shell.lineage !== null,
+        })),
+        activeMentionTrigger.query,
+        { environmentId },
+      ).map((thread) => ({
+        id: `thread:${thread.environmentId}:${thread.threadId}`,
+        type: "thread",
+        thread: {
+          environmentId: thread.environmentId,
+          threadId: thread.threadId,
+        },
+        label: thread.title.trim() || thread.threadId,
+        description: thread.threadId,
+      }))
+    : [];
+  const activeMentionItemId = mentionItems.some((item) => item.id === highlightedItemId)
+    ? highlightedItemId
+    : (mentionItems[0]?.id ?? null);
+
+  const selectMentionItem = (item: ComposerCommandItem) => {
+    if (item.type !== "thread" || sending) return;
+    const editor = editorRef.current;
+    const snapshot = editor?.readSnapshot();
+    const currentText = snapshot?.value ?? prompt;
+    const currentTrigger =
+      (snapshot ? detectBotThreadMentionTrigger(snapshot.value, snapshot.expandedCursor) : null) ??
+      activeMentionTrigger;
+    if (!currentTrigger) return;
+    const inserted = insertBotThreadMention(
+      currentText,
+      currentTrigger,
+      {
+        environmentId: item.thread.environmentId,
+        threadId: item.thread.threadId,
+        title: item.label,
+      },
+      configuredHostedAppUrl(),
+    );
+    write(inserted.text);
+    setCursor(inserted.collapsedCursor);
+    setMentionTrigger(null);
+    setDismissedTriggerKey(null);
+    setHighlightedItemId(null);
+    editor?.focus();
+  };
+
   const send = () => {
     const sent = attachments.send();
     if (sent && images.length === 0 && files.length === 0) setCursor(0);
+    if (sent) {
+      setMentionTrigger(null);
+      setDismissedTriggerKey(null);
+      setHighlightedItemId(null);
+    }
     return sent;
   };
 
@@ -195,8 +281,13 @@ export function BotComposer({
         addComposerAttachments={attachments.addAttachments}
         focusComposer={() => editorRef.current?.focus()}
       />
-      <ComposerSurface.Shell className="max-w-none">
+      <ComposerSurface.Shell
+        ref={setComposerMenuAnchor}
+        data-chat-composer-form="true"
+        className="max-w-none"
+      >
         <ComposerSurface.Host
+          data-chat-composer-main-surface="true"
           className={cn(dragActive && "bg-accent/45 ring-1 ring-inset ring-primary/70")}
         >
           <div className="relative z-10 flex flex-col">
@@ -258,11 +349,41 @@ export function BotComposer({
                 skills={[]}
                 disabled={sending}
                 placeholder={placeholder}
-                onChange={(nextValue, nextCursor, _expanded, _adjacent, _ids, textChanged) => {
+                onChange={(nextValue, nextCursor, expandedCursor, _adjacent, _ids, textChanged) => {
                   if (textChanged && !sending) write(nextValue);
                   setCursor(nextCursor);
+                  setMentionTrigger(detectBotThreadMentionTrigger(nextValue, expandedCursor));
                 }}
                 onCommandKeyDown={(key, event) => {
+                  if (mentionMenuOpen) {
+                    if (key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+                      setDismissedTriggerKey(botThreadMentionTriggerKey(activeMentionTrigger));
+                      return true;
+                    }
+                    if (
+                      !event.shiftKey &&
+                      !event.altKey &&
+                      !event.metaKey &&
+                      !event.ctrlKey &&
+                      !event.isComposing
+                    ) {
+                      if ((key === "ArrowDown" || key === "ArrowUp") && mentionItems.length > 0) {
+                        setHighlightedItemId(
+                          stepBotThreadMentionHighlight(mentionItems, activeMentionItemId, key),
+                        );
+                        return true;
+                      }
+                      if (key === "Enter" || key === "Tab") {
+                        const selected =
+                          mentionItems.find((item) => item.id === activeMentionItemId) ??
+                          mentionItems[0];
+                        if (selected) {
+                          selectMentionItem(selected);
+                          return true;
+                        }
+                      }
+                    }
+                  }
                   if (key !== "Enter" || event.shiftKey || event.altKey || event.isComposing) {
                     return false;
                   }
@@ -299,6 +420,21 @@ export function BotComposer({
           </div>
         </ComposerSurface.Host>
       </ComposerSurface.Shell>
+      {mentionMenuOpen ? (
+        <ComposerCommandMenuLayer anchor={composerMenuAnchor}>
+          <ComposerCommandMenu
+            listId={mentionListId}
+            items={mentionItems}
+            resolvedTheme={resolvedTheme}
+            isLoading={false}
+            triggerKind="path"
+            emptyStateText="No matching threads."
+            activeItemId={activeMentionItemId}
+            onHighlightedItemChange={setHighlightedItemId}
+            onSelect={selectMentionItem}
+          />
+        </ComposerCommandMenuLayer>
+      ) : null}
       {expandedImage ? (
         <ExpandedImageDialog preview={expandedImage} onClose={() => setExpandedImage(null)} />
       ) : null}
