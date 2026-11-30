@@ -20,6 +20,7 @@ import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn } from "../../lib/utils";
+import { BotAvatar } from "../bot/BotAvatar";
 import { UnreadCount } from "../presentation";
 import type { ConversationKind, InboxConversation, InboxDelegation } from "../types";
 import { agoLabel, lastMessageLine, minuteToMs, nameOrUnknown } from "./inboxView";
@@ -103,6 +104,20 @@ export function FollowUpStatus({
   readonly idle?: string | null;
   readonly onlyNeedsYou?: boolean;
 }) {
+  if (delegation.handler) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+        <BotAvatar name={delegation.handler.name} size="sm" />
+        {delegation.settledAt !== null ? (
+          "Settled"
+        ) : delegation.hasDraft ? (
+          <span className="text-success">Draft</span>
+        ) : (
+          `${delegation.handler.name} handling`
+        )}
+      </span>
+    );
+  }
   const live =
     delegation.thread !== null && delegation.thread.detachedAt === null ? delegation.thread : null;
   const outcome = (

@@ -11,7 +11,15 @@ import {
   ReplyIcon,
   XIcon,
 } from "lucide-react";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { flushSync } from "react-dom";
 
 import { Badge } from "../../components/ui/badge";
@@ -65,6 +73,7 @@ export interface ConversationPaneHandlers {
   readonly onDiscardDrafts: (conversation: InboxConversation) => void;
   readonly onSelectDelegation: (delegation: InboxDelegation) => void;
   /** Delegate starting at `message`; `later` is what the chat shows after it. */
+  readonly handToBot?: (message: InboxMessage) => ReactNode;
   readonly onDelegate: (message: InboxMessage, later: ReadonlyArray<InboxMessage>) => void;
   /** The user acts in the conversation, such as starting a reply: what arrived since is read. */
   readonly onEngage: () => void;
@@ -571,10 +580,23 @@ function ConversationMessages({
     atBottom.current = isAtBottom(container);
   }, [focus, focusMessageId, loaded, focusShown]);
 
+  const botHandlersByAnchor = new Map(
+    delegations.flatMap((delegation) =>
+      delegation.handler ? [[delegation.anchorMessageId, delegation] as const] : [],
+    ),
+  );
+  const handlerFor = (message: InboxMessage) => {
+    const direct = botHandlersByAnchor.get(message.id);
+    if (direct) return direct.handler?.name ?? null;
+    const root = message.rootId ? botHandlersByAnchor.get(message.rootId) : undefined;
+    return root?.scope === "chain" ? (root.handler?.name ?? null) : null;
+  };
   const toolbarFor = (row: ConversationRow, later: ReadonlyArray<ConversationRow>) => (
     <MessageToolbar
       message={row.message}
       readOnly={readOnly}
+      handledBy={handlerFor(row.message)}
+      handToBot={handlers.handToBot?.(row.message)}
       replyModes={replyModesOf(row.message)}
       onReply={(mode) => onReply(row.message, mode)}
       onDelegate={() =>
@@ -933,16 +955,20 @@ function MessageToolbar({
   replyModes,
   onReply,
   onDelegate,
+  handledBy,
+  handToBot,
 }: {
   readonly message: InboxMessage;
   readonly readOnly: boolean;
   readonly replyModes: ReadonlyArray<ReplyMode> | null;
   readonly onReply: (mode: ReplyMode | null) => void;
   readonly onDelegate: () => void;
+  readonly handledBy: string | null;
+  readonly handToBot: ReactNode;
 }) {
   const both = replyModes !== null && replyModes.length > 1;
   return (
-    <div className="hidden gap-0.5 rounded-md border bg-popover p-0.5 shadow-sm group-focus-within/message:flex group-hover/message:flex">
+    <div className="hidden gap-0.5 rounded-md border bg-popover p-0.5 shadow-sm group-focus-within/message:flex group-hover/message:flex has-data-popup-open:flex">
       <IconAction
         label="Reply"
         disabled={readOnly}
@@ -956,9 +982,14 @@ function MessageToolbar({
           <MessageSquareReplyIcon />
         </IconAction>
       ) : null}
-      <IconAction label="Delegate" disabled={readOnly} onClick={onDelegate}>
+      <IconAction
+        label={handledBy ? `Handled by ${handledBy}` : "Delegate"}
+        disabled={readOnly || handledBy !== null}
+        onClick={onDelegate}
+      >
         <BotIcon />
       </IconAction>
+      {handledBy === null ? handToBot : null}
       {message.openUrl ? (
         <IconAction
           label="Open in app"

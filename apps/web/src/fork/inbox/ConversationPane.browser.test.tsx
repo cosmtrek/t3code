@@ -1,10 +1,16 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { cdp, userEvent } from "vite-plus/test/browser";
+import { cdp, page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
-import type { ConversationResponse, InboxConversation, InboxMessage } from "../types";
-import { ConversationPane } from "./ConversationPane";
+import type {
+  ConversationResponse,
+  InboxConversation,
+  InboxDelegation,
+  InboxMessage,
+} from "../types";
+import { ConversationPane, type ConversationPaneHandlers } from "./ConversationPane";
+import { HandToBot } from "./HandToBot";
 
 const sent = vi.hoisted(() => [] as Array<unknown>);
 
@@ -17,7 +23,12 @@ const message: InboxMessage = {
   attachments: [],
   links: [],
 };
-const page: ConversationResponse = { messages: [message], nextCursor: null, stale: false, skipped: 0 };
+const page: ConversationResponse = {
+  messages: [message],
+  nextCursor: null,
+  stale: false,
+  skipped: 0,
+};
 
 vi.mock(import("../useForkResource"), async (original) => ({
   ...(await original()),
@@ -56,11 +67,15 @@ const conversation: InboxConversation = {
   muted: false,
 };
 
-const pane = (shown: InboxConversation) => (
+const pane = (
+  shown: InboxConversation,
+  delegations: ReadonlyArray<InboxDelegation> = [],
+  handToBot?: ConversationPaneHandlers["handToBot"],
+) => (
   <ConversationPane
     environmentId={EnvironmentId.make("env")}
     conversation={shown}
-    delegations={[]}
+    delegations={delegations}
     selectedDelegationId={null}
     onCloseDelegation={() => {}}
     focus={null}
@@ -72,6 +87,7 @@ const pane = (shown: InboxConversation) => (
       onDiscardDrafts: () => {},
       onSelectDelegation: () => {},
       onDelegate: () => {},
+      ...(handToBot ? { handToBot } : {}),
       onEngage: () => {},
     }}
     refreshOn={() => false}
@@ -102,5 +118,55 @@ describe("ConversationPane reply box", () => {
     await screen.rerender(pane(conversation));
     await expect.element(screen.getByRole("textbox", { name: "Reply" })).toHaveValue("");
     await expect.element(screen.getByText(/Replying to/)).not.toBeInTheDocument();
+  });
+});
+
+describe("ConversationPane bot handoff", () => {
+  const primary = { id: "primary", name: "Ops", paused: false };
+  const secondary = { id: "secondary", name: "Support", paused: true };
+  const handoff = {
+    id: "follow-up",
+    channelId: conversation.channelId,
+    conversationId: conversation.id,
+    conversationName: conversation.name,
+    anchorMessageId: message.id,
+    scope: "chain",
+    preview: message.text,
+    createdAt: message.createdAt,
+    thread: null,
+    handler: { id: primary.id, kind: "bot", name: primary.name },
+    agentUnseen: false,
+    hasDraft: false,
+    lastSentAt: null,
+    settledAt: null,
+  } satisfies InboxDelegation;
+
+  it("offers direct handoff and other handlers near Delegate", async () => {
+    const onHandOff = vi.fn();
+    const onAddNote = vi.fn();
+    await using screen = await render(
+      pane(conversation, [], () => (
+        <HandToBot
+          handlers={{ default: primary, bots: [primary, secondary] }}
+          pending={false}
+          onHandOff={onHandOff}
+          onAddNote={onAddNote}
+        />
+      )),
+    );
+    await screen.getByRole("button", { name: "Hand to Ops" }).click();
+    expect(onHandOff).toHaveBeenCalledWith(primary);
+    await screen.getByRole("button", { name: "Choose a bot" }).click();
+    await browserPage.getByRole("menuitem", { name: "Support (paused)" }).click();
+    expect(onHandOff).toHaveBeenCalledWith(secondary);
+    await screen.getByRole("button", { name: "Choose a bot" }).click();
+    await browserPage.getByRole("menuitem", { name: "Hand off with note…" }).click();
+    expect(onAddNote).toHaveBeenCalledWith(primary);
+  });
+
+  it("shows a bot-handled marker and disables handing it back to an Agent", async () => {
+    await using screen = await render(pane(conversation, [handoff]));
+    await expect.element(screen.getByRole("button", { name: "Ops handling" })).toBeVisible();
+    await expect.element(screen.getByLabelText("Handled by Ops")).toBeDisabled();
   });
 });

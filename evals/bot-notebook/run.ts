@@ -5,10 +5,13 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
-import { buildPacket } from "../../apps/server/src/fork/bot/packet.ts";
+import { buildPacket, followUpAssigned } from "../../apps/server/src/fork/bot/packet.ts";
 import { HELP } from "../../apps/server/src/fork/bot/tools.ts";
 import { botNotebookCases } from "./cases.ts";
 import { passes, placesWritten } from "./grade.ts";
+
+const { chatConnector } =
+  await import("../../apps/server/src/fork/bot/connectors/chat/connector.ts");
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -38,14 +41,46 @@ const INSTRUCTION = [
   "with only ---, then your final message to the user.)",
 ].join("\n");
 
-function prompt(message: string): string {
+function prompt(fixture: (typeof botNotebookCases)[number]): string {
+  const followUp = fixture.expect === "draft";
+  const channel = {
+    id: "lark",
+    name: "Example chat",
+    kind: "chat",
+    status: "ok",
+    reason: null,
+    operations: [{ id: "send", label: "Send messages" }],
+  } as const;
+  const connectorHelp = followUp ? chatConnector.help(channel) : "";
   const now = new Date("2026-11-27T09:00:00Z");
+  const assignment = {
+    channelId: channel.id,
+    delegationId: "follow-up",
+    conversationId: "ops",
+    anchorMessageId: "retry-review",
+    scope: "chain",
+    untilMessageId: null,
+    untilAt: null,
+    linkedThreadIds: [],
+  } as const;
   const packet = buildPacket({
     name: "Ops",
     role: ROLE,
     tool: "t3bot",
     notebook: {
-      items: [],
+      items: followUp
+        ? [
+            {
+              id: 42,
+              title: "Retry fix status",
+              status: "open",
+              note: "",
+              setAside: false,
+              updatedAt: now.toISOString(),
+              followUp: assignment,
+            },
+          ]
+        : [],
       threads: [],
       routines: [],
       memory: [{ id: 1, text: "The user's timezone is UTC+8." }],
@@ -62,18 +97,27 @@ function prompt(message: string): string {
         id: "m1",
         botId: "b",
         role: "user",
-        text: message,
+        text: fixture.message,
         createdAt: now.toISOString(),
         turnRunId: null,
       },
     ],
-    events: [],
+    events: followUp ? [followUpAssigned(42, assignment, "", "t3bot")] : [],
     now,
     firstTurnToday: false,
-    connectors: [],
+    connectors: followUp
+      ? chatConnector.brief(channel, {
+          enabled: true,
+          permissions: { send: "allow" },
+          config: {},
+        })
+      : [],
     threadModel: "--provider codex --model gpt-5",
   });
-  const help = HELP.replace("{connectors}", "").replace("{threadModel}", "its default model");
+  const help = HELP.replace("{connectors}", connectorHelp).replace(
+    "{threadModel}",
+    "its default model",
+  );
   return `${packet.text}\n\nOutput of \`t3bot help\`:\n${help}\n${INSTRUCTION}`;
 }
 
@@ -93,7 +137,7 @@ for (const fixture of cases) {
         "--setting-sources",
         "",
       ],
-      { input: prompt(fixture.message), encoding: "utf8", cwd: NodePath.sep, timeout: 180_000 },
+      { input: prompt(fixture), encoding: "utf8", cwd: NodePath.sep, timeout: 180_000 },
     );
     const commands = output.split(/^---$/m)[0] ?? "";
     const ok = passes(fixture.expect, commands);

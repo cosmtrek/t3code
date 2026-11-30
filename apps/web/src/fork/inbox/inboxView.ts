@@ -43,7 +43,7 @@ const FILTER_KINDS: Readonly<Record<Exclude<InboxFilter, "all">, ConversationKin
 export const matchesFilter = (filter: InboxFilter, kind: ConversationKind | undefined) =>
   filter === "all" || kind === FILTER_KINDS[filter];
 
-type DelegationAttention = Pick<InboxDelegation, "agentUnseen" | "hasDraft" | "thread">;
+type DelegationAttention = Pick<InboxDelegation, "agentUnseen" | "hasDraft" | "thread" | "handler">;
 const NO_THREADS: ReadonlySet<string> = new Set();
 
 /**
@@ -54,11 +54,12 @@ export const followUpNeedsYou = (
   delegation: DelegationAttention,
   blockedThreadIds: ReadonlySet<string> = NO_THREADS,
 ) =>
-  delegation.agentUnseen ||
   delegation.hasDraft ||
-  (delegation.thread !== null &&
-    delegation.thread.detachedAt === null &&
-    blockedThreadIds.has(delegation.thread.threadId));
+  (!delegation.handler &&
+    (delegation.agentUnseen ||
+      (delegation.thread !== null &&
+        delegation.thread.detachedAt === null &&
+        blockedThreadIds.has(delegation.thread.threadId))));
 
 /** The follow-up a conversation shows: one that needs you, else the newest open one. */
 export function topFollowUp(

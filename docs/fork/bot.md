@@ -125,20 +125,17 @@ Bots and the inbox connect so each signal still has one place:
   that conversation in the inbox. What it sends to the chat app shows up in the inbox as the
   user's own message with its signature, if it has one.
 
-Planned, not built (see [Planned: bots](./inbox-design.md#planned-bots)); the integration is
-still being weighed:
-
-- **Inbox to bot.** A [follow-up](./inbox-design.md#follow-ups) can be handled by a bot instead
-  of a new thread, from the start or handed over later with its thread. The bot gets it as an
-  item linked to the follow-up, and the threads it starts for it hang off the same follow-up.
-  A mention the bot takes on its own opens a follow-up too.
-- **Work on a follow-up happens in the inbox.** The bot's draft reply lands in the follow-up's
-  reply box, and the user sends it there; its questions about the follow-up show and are answered
-  in the follow-up's panel, and count on the inbox, not on the bot's row. The bot's chat keeps a
-  one-line reference to each (asked, answered, sent) that opens the conversation, so the chat still
-  reads as a full log, and the answer reaches the bot's next wake as it would from its chat.
-- **Settling is the user's.** The bot may propose settling a follow-up; the user confirms it. A
-  per-bot permission to settle follow-ups without asking can come later.
+- **Inbox to bot.** The user can hand an [Inbox follow-up](./inbox-design.md#bot-follow-ups) to
+  a bot. It gets a work item and a wake with the messages to read. When the user transfers an
+  Agent follow-up, the bot can read the linked Agent threads. It attaches new workers with
+  `thread start --item`.
+- **Drafts and approval.** Use the channel's `draft <item>` command to offer a reply in Inbox and
+  in Bot chat. Sending into a conversation where this bot has an open follow-up always requires
+  approval. Other sends follow the channel's settings. A newer draft supersedes the earlier card,
+  and a successful send clears the draft. Approval still checks whether the user spoke since
+  the card was created.
+- **Settle.** Inbox Settle closes the work item and Un-settle reopens it. Neither wakes the bot.
+  The bot can mark its work item done independently. Only the user settles the Inbox follow-up.
 
 ## The loop
 
@@ -150,7 +147,7 @@ still being weighed:
   its threads opened changes;
 - someone @-mentions the user in the chat app, only for the bot that handles that channel's mentions (see
   [Chat channels](#chat-channels));
-- the user hands a thread back.
+- the user hands a thread back or assigns an Inbox follow-up.
 
 Nothing else in a project wakes it: not the user's threads, not another bot's.
 
@@ -292,7 +289,7 @@ database changes, a few seams.
 - Replacing T3's execution, queueing, or event sourcing.
 - Calling model APIs directly.
 - Passing a mention to the bot it fits best; one bot handles them all.
-- Triaging the whole inbox: bots are woken only by mentions.
+- Triaging the whole inbox: a chat wake follows a mention or an explicit handoff.
 - Bots talking to each other. When it comes, it is bot to bot through the bot service, never one
   bot messaging another bot's threads.
 - Bots spanning several environments.

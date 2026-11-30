@@ -9,6 +9,13 @@ describe("bot-notebook grading", () => {
     expect([...placesWritten("cat > skills/release/SKILL.md <<EOF")]).toEqual(["skill"]);
   });
 
+  it("requires the assigned item to be drafted without a direct send", () => {
+    expect(passes("draft", "t3bot lark draft 42 'Ready for review'")).toBe(true);
+    expect(passes("draft", "t3bot lark draft 41 'Ready for review'")).toBe(false);
+    expect(passes("draft", "t3bot lark send ops 'Ready for review'")).toBe(false);
+    expect(passes("draft", "t3bot lark draft 42 -\nt3bot lark send ops -")).toBe(false);
+  });
+
   it("fails a rule also filed as memory, and a fact pushed into the role", () => {
     expect(passes("role", "t3bot role add Ask first.")).toBe(true);
     expect(passes("role", "t3bot role add Ask first.\nt3bot memory add Ask first.")).toBe(false);

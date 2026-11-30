@@ -38,12 +38,10 @@ list of follow-ups beside the conversation list, or tabs over the one list.
 
 ### Follow-ups
 
-A follow-up (code: delegation; in the UI, **Delegate**) is a set of messages someone handles for
-the user. The UI says Delegate everywhere: the message action, the dialog, "Delegate again…", and
-"Delegated" as the marker's idle state. "Following" reads as subscribing to a chat, so the UI does
-not use it. Today the
-handler is an agent: a new thread, which sees the messages and the project. Bots as handlers are
-planned (see [Planned: bots](#planned-bots)).
+A follow-up (code: delegation) is a set of messages someone handles for the user. **Delegate**
+starts an Agent thread with the messages and the project as context. **Hand to Bot** gives the
+messages to a [Bot](#bot-follow-ups). Each action creates a marker on the first message and opens
+the same follow-up panel.
 
 ```text
 following up ──► needs you (result, draft, question) ──► settled
@@ -54,22 +52,24 @@ following up ──► needs you (result, draft, question) ──► settled
 - Done is T3 Code's **Settle**, the same word and icons as a thread's. Only the user settles a
   follow-up; sending a reply does not, since "looking into it" ends nothing. The draft offers
   **Send and settle** beside Send.
-- Settling also settles the follow-up's thread. Un-settling, or following up the same message
+- Settling an Agent follow-up also settles its thread. Un-settling, or following up the same message
   again, reopens the follow-up and leaves the thread alone.
 - A settled follow-up leaves every signal and the listing's thread reads, and stays as history in
   its conversation.
 
-### Planned: bots
+### Bot follow-ups
 
-Not built yet; the integration is still being weighed. The intent:
+Use **Hand to Bot** on a message to create a follow-up. The channel's mention bot is the default,
+or its only enabled bot when nobody handles mentions. The menu lets you pick another enabled bot
+or add a note. You can hand an existing Agent follow-up to a bot from its panel. The Agent threads
+stay linked and the bot can read them. A bot follow-up can have its own worker threads.
 
-- A follow-up can be handled by a bot instead of a new thread, from the start or handed over later
-  with its thread. A bot has its notebook (items, memory, earlier threads) as context.
-- A bot's draft lands in the follow-up's reply box and its questions in the follow-up's panel, so
-  replies still leave from one place.
-- A bot may propose settling; the panel shows the proposal and the user confirms it.
-- A bot that takes an @-mention on its own opens a follow-up on that message, so its work is
-  visible and closable like any other.
+The bot's draft appears both in the Inbox reply box and as a send approval in the Bot chat. A new
+draft replaces the previous approval. You can edit and send from Inbox or approve the draft as
+written from Bot chat. Sending clears the draft and invalidates the pending approval.
+
+Settle and Un-settle also close and reopen the Bot work item. Marking the item done in the Bot
+notebook leaves the Inbox follow-up open for you to settle.
 
 ### One list, one order
 

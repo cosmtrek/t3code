@@ -1,4 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { botNotebookThreadState, type BotProfile } from "@t3tools/fork-client/bots";
+import { invalidatesBot } from "@t3tools/fork-client/sse";
+import { Link } from "@tanstack/react-router";
 import { ThreadId, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import {
   ArchiveIcon,
@@ -19,6 +22,7 @@ import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
 import { useQuietThreadShells, useThreadShell } from "../../state/entities";
 import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
+import { useForkResource } from "../useForkResource";
 import type { DelegationDetail, LinkedThread } from "../types";
 import { skippedNotice } from "./inboxView";
 import { ReplyBox, useSendKey } from "./ReplyBox";
@@ -88,6 +92,7 @@ export function DelegationPane({
   detail,
   draftReply,
   sendingOff,
+  botPaused,
   onSendDraft,
   onDiscardDraft,
 }: {
@@ -96,6 +101,7 @@ export function DelegationPane({
   /** The draft as it would go out, and where; null without one. */
   readonly draftReply: { readonly text: string; readonly target: string | null } | null;
   readonly sendingOff: boolean;
+  readonly botPaused?: boolean | undefined;
   /** Sends the reply, then settles the follow-up when asked; resolves with the error to show. */
   readonly onSendDraft: (text: string, settle: boolean) => Promise<string | null>;
   readonly onDiscardDraft: () => void;
@@ -124,7 +130,7 @@ export function DelegationPane({
       {draftReply !== null ? (
         // A draft the thread rewrites replaces what the user had changed.
         <DraftReply
-          key={draftReply.text}
+          key={detail.draftVersion ?? draftReply.text}
           draft={draftReply.text}
           target={draftReply.target}
           canSend={!sendingOff && detail.canSend}
@@ -133,13 +139,116 @@ export function DelegationPane({
         />
       ) : null}
 
-      {threadRef !== null && shell !== null ? (
+      {detail.delegation.handler ? (
+        <BotFollowUp environmentId={environmentId} detail={detail} paused={botPaused} />
+      ) : threadRef !== null && shell !== null ? (
         <EmbeddedThreadChat threadRef={threadRef} />
       ) : (
         <p className={cn(LANE, "py-3 text-sm text-muted-foreground")}>
           {thread === null ? "No thread yet." : "The thread was deleted."}
         </p>
       )}
+    </div>
+  );
+}
+
+type ProfileItem = BotProfile["notebook"]["items"][number] & {
+  readonly followUp?: { readonly delegationId: string };
+};
+
+function BotFollowUp({
+  environmentId,
+  detail,
+  paused,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly detail: DelegationDetail;
+  readonly paused?: boolean | undefined;
+}) {
+  const { delegation } = detail;
+  const botId = delegation.handler!.id;
+  const profile = useForkResource<BotProfile>(
+    environmentId,
+    `/bots/profile?botId=${encodeURIComponent(botId)}`,
+    (event) => invalidatesBot(event, botId, "profile"),
+  );
+  const item = profile.data?.notebook.items.findLast(
+    (entry: ProfileItem) => entry.followUp?.delegationId === delegation.id,
+  );
+  const linked = delegation.thread
+    ? [delegation.thread, ...detail.previousThreads]
+    : detail.previousThreads;
+  const workers =
+    profile.data?.notebook.threads.filter((thread) => thread.itemId === item?.id) ?? [];
+  const progress =
+    delegation.settledAt !== null
+      ? "Settled"
+      : paused
+        ? "Paused"
+        : item?.status === "done"
+          ? "Done"
+          : item?.status === "waiting"
+            ? "Waiting"
+            : "In progress";
+
+  return (
+    <div className={cn(LANE, "min-h-0 overflow-auto py-3")}>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm font-medium">{progress}</p>
+        <Button
+          size="xs"
+          variant="outline"
+          render={<Link to="/bots" search={{ environmentId, botId }} />}
+        >
+          Open Bot
+        </Button>
+      </div>
+      {item?.note ? <p className="mt-1 text-sm text-muted-foreground">{item.note}</p> : null}
+      {profile.error ? (
+        <p className="mt-1 text-xs text-muted-foreground">{profile.error.message}</p>
+      ) : null}
+      {linked.length || workers.length ? (
+        <ul aria-label="Follow-up threads" className="mt-2 space-y-1">
+          {linked.map((thread) => (
+            <li key={thread.threadId} className="flex items-center justify-between gap-2">
+              {thread.status === "deleted" ? (
+                <span className="truncate text-sm text-muted-foreground">
+                  {thread.title ?? "Agent thread"}
+                </span>
+              ) : (
+                <Link
+                  className="truncate text-sm underline-offset-4 hover:underline"
+                  to="/$environmentId/$threadId"
+                  params={{ environmentId, threadId: ThreadId.make(thread.threadId) }}
+                >
+                  {thread.title ?? "Agent thread"}
+                </Link>
+              )}
+              <ThreadStatus environmentId={environmentId} thread={thread} />
+            </li>
+          ))}
+          {workers.map((thread) => (
+            <li key={thread.threadId} className="flex items-center justify-between gap-2">
+              <Link
+                className="truncate text-sm underline-offset-4 hover:underline"
+                to="/$environmentId/$threadId"
+                params={{ environmentId, threadId: ThreadId.make(thread.threadId) }}
+              >
+                {thread.title ?? "Worker thread"}
+              </Link>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {thread.takenOver
+                  ? "Taken over"
+                  : botNotebookThreadState(thread.status) === "active"
+                    ? "Working"
+                    : botNotebookThreadState(thread.status) === "stopped"
+                      ? "Stopped"
+                      : "Finished"}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 }

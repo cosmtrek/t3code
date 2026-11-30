@@ -59,6 +59,17 @@ describe("needsYou", () => {
     expect(needsYou(conversation({}), [delegation(false, true)])).toBe(true);
   });
 
+  it("shows a bot handoff in Needs you only when it has a draft", () => {
+    const handoff = {
+      handler: { kind: "bot" as const, id: "bot", name: "Bot" },
+      agentUnseen: true,
+      hasDraft: false,
+      thread: { threadId: "agent", detachedAt: null } as InboxDelegation["thread"],
+    };
+    expect(needsYou(conversation({}), [handoff], new Set(["agent"]))).toBe(false);
+    expect(needsYou(conversation({}), [{ ...handoff, hasDraft: true }])).toBe(true);
+  });
+
   it("is a delegation whose live thread is blocked on you", () => {
     const thread = (detachedAt: string | null) =>
       ({ threadId: "t", detachedAt }) as InboxDelegation["thread"];

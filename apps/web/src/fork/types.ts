@@ -159,6 +159,7 @@ export interface InboxDelegation {
   readonly preview: string | null;
   readonly createdAt: string;
   readonly thread: LinkedThread | null;
+  readonly handler?: { readonly kind: "bot"; readonly id: string; readonly name: string } | null;
   /** The thread finished a run after the user last looked. */
   readonly agentUnseen: boolean;
   readonly hasDraft: boolean;
@@ -274,6 +275,8 @@ export interface DelegationDetail {
   readonly skipped: number;
   readonly canSend: boolean;
   readonly draft: string | null;
+  readonly draftReplyToId?: string | null;
+  readonly draftVersion?: string | null;
   readonly previousThreads: ReadonlyArray<LinkedThread>;
 }
 

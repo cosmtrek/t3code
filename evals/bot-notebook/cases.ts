@@ -6,7 +6,7 @@ export interface BotNotebookCase {
   /** Where the case came from. */
   readonly source: string;
   readonly message: string;
-  readonly expect: Place;
+  readonly expect: Place | "draft";
 }
 
 const misfiled =
@@ -32,6 +32,14 @@ export const botNotebookCases: ReadonlyArray<BotNotebookCase> = [
     source: misfiled,
     message: "以后往群里发消息之前，都先把草稿给我确认，不要直接发。",
     expect: "role",
+  },
+  {
+    id: "follow-up-drafts-before-send",
+    source:
+      "Inbox → Bot handoff phase 1. Follow-ups require a draft even with sending set to Allow.",
+    message:
+      "Please reply to the chat conversation with this short update: the retry fix is ready for review.",
+    expect: "draft",
   },
   {
     id: "control-fact-default-project",

@@ -27,6 +27,16 @@ import {
 } from "react";
 
 import { RightPanelResizeHandle } from "../../components/preview/RightPanelResizeHandle";
+import { toastManager } from "../../components/ui/toast";
+import {
+  Dialog,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../../components/ui/dialog";
+import { Input } from "../../components/ui/input";
 import { Button } from "../../components/ui/button";
 import {
   Empty,
@@ -55,8 +65,17 @@ import { SidebarInset } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { RESIZABLE_WIDTH_PROPERTY, useResizableWidth } from "../../hooks/useResizableWidth";
 import { cn } from "../../lib/utils";
+import { BotAvatar } from "../bot/BotAvatar";
+import { forkRequest } from "../forkApiAccess";
 import { ChannelStatusDot, formatSince } from "../presentation";
-import type { DelegationDetail, InboxConversation, InboxDelegation, InboxResponse } from "../types";
+import type {
+  DelegationDetail,
+  InboxConversation,
+  InboxDelegation,
+  InboxMessage,
+  InboxResponse,
+  DelegationScope,
+} from "../types";
 import { useForkResource } from "../useForkResource";
 import {
   ConversationPane,
@@ -68,12 +87,15 @@ import {
 } from "./ConversationPane";
 import { DelegateDialog, type DelegateTarget } from "./DelegateDialog";
 import { DelegationPane, ThreadStatus, useBlockedThreadIds } from "./DelegationPane";
+import { HandToBot, type BotHandlerChoice, type BotHandlers } from "./HandToBot";
 import { IconAction } from "./IconAction";
 import { PaneHeader } from "./PaneHeader";
 import { ConversationList, type ConversationListItem } from "./InboxList";
 import { readMentionable, sendReply } from "./sendReply";
 import {
   INBOX_FILTERS,
+  anchorOf,
+  quoteOfMessage,
   channelBanner,
   draftReplyMode,
   emptyListTitle,
@@ -112,6 +134,15 @@ function storeEnvironment(environmentId: string) {
   } catch {
     // Private windows may refuse storage; the choice then lasts for this visit.
   }
+}
+
+interface HandoffTarget {
+  readonly channelId: string;
+  readonly conversationId: string;
+  readonly anchorMessageId: string;
+  readonly pickedMessageId?: string;
+  readonly scope: DelegationScope;
+  readonly untilMessageId?: string;
 }
 
 interface RememberedView {
@@ -284,6 +315,17 @@ function EnvironmentInboxView({
   // Reads sent but not yet read back, shown at once so the list answers the click.
   const [pendingReads, setPendingReads] = useState<ReadonlySet<string>>(new Set());
 
+  const [handoffPending, setHandoffPending] = useState(false);
+  const [handoffNote, setHandoffNote] = useState<{
+    readonly target: HandoffTarget;
+    readonly botId: string;
+    readonly text: string;
+  } | null>(null);
+  const handlers = useForkResource<BotHandlers>(
+    channel.access.read ? environmentId : null,
+    `/bots/handlers?channelId=${encodeURIComponent(channel.id)}`,
+    (event) => (event.type === "bots" && event.scope !== "chat") || event.type === "channels",
+  );
   const listing = useForkResource<InboxResponse>(
     channel.access.read ? environmentId : null,
     `/inbox/conversations?channelId=${encodeURIComponent(channel.id)}`,
@@ -295,6 +337,12 @@ function EnvironmentInboxView({
       : conversation,
   );
   const delegations = listing.data?.delegations ?? [];
+  const conversationDelegations = delegations.filter(
+    (candidate) => candidate.conversationId === conversationId,
+  );
+  const delegationsByAnchor = new Map(
+    conversationDelegations.map((candidate) => [candidate.anchorMessageId, candidate] as const),
+  );
   const openFollowUps = new Map<string, InboxDelegation[]>();
   for (const candidate of delegations) {
     if (candidate.settledAt !== null) continue;
@@ -380,6 +428,53 @@ function EnvironmentInboxView({
   };
   const onSettle = async (target: InboxDelegation, settled: boolean) => {
     if (await settleDelegation(environmentId, target, settled)) await listing.refresh();
+  };
+  const handOff = async (target: HandoffTarget, botId: string, note?: string) => {
+    if (handoffPending) return;
+    setHandoffPending(true);
+    try {
+      const { delegationId: assigned } = await forkRequest<{ delegationId: string }>(
+        environmentId,
+        "/bots/follow-up",
+        { method: "POST", body: { ...target, botId, ...(note ? { note } : {}) } },
+      );
+      setHandoffNote(null);
+      setDelegationId(assigned);
+      await listing.refresh();
+    } catch (cause) {
+      toastManager.add({
+        type: "error",
+        title: "Could not hand off the follow-up",
+        description: cause instanceof Error ? cause.message : String(cause),
+      });
+    } finally {
+      setHandoffPending(false);
+    }
+  };
+
+  const handoffControl = (target: HandoffTarget, pickerOnly = false) => (
+    <HandToBot
+      handlers={readOnly ? null : handlers.data}
+      pending={handoffPending}
+      pickerOnly={pickerOnly}
+      onHandOff={(bot) => void handOff(target, bot.id)}
+      onAddNote={(bot: BotHandlerChoice | null) =>
+        setHandoffNote({ target, botId: bot?.id ?? "", text: "" })
+      }
+    />
+  );
+  const handoffMessage = (message: InboxMessage) => {
+    if (!conversation) return null;
+    const anchorMessageId = anchorOf(message, "chain");
+    const existing = delegationsByAnchor.get(anchorMessageId);
+    if (existing?.handler) return null;
+    return handoffControl({
+      channelId: channel.id,
+      conversationId: conversation.id,
+      anchorMessageId,
+      pickedMessageId: message.id,
+      scope: existing?.scope ?? "chain",
+    });
   };
   const onDiscardDrafts = async (target: InboxConversation) => {
     const drafted = delegations.filter(
@@ -544,6 +639,7 @@ function EnvironmentInboxView({
               },
               onDiscardDrafts: (target) => void onDiscardDrafts(target),
               onSelectDelegation: selectDelegation,
+              handToBot: handoffMessage,
               onDelegate: (message, later) =>
                 setDelegating({
                   channelId: channel.id,
@@ -598,11 +694,33 @@ function EnvironmentInboxView({
                     {delegation.conversationName} ·{" "}
                   </span>
                 ) : null}
-                {delegation.thread?.title ?? delegation.preview ?? "Delegation"}
+                {delegation.handler?.name ??
+                  delegation.thread?.title ??
+                  delegation.preview ??
+                  "Delegation"}
               </span>
-              {delegation.thread && delegation.thread.status !== "deleted" ? (
+              {delegation.handler ? <BotAvatar name={delegation.handler.name} /> : null}
+              {!delegation.handler &&
+              delegation.thread &&
+              delegation.thread.status !== "deleted" ? (
                 <ThreadStatus environmentId={environmentId} thread={delegation.thread} />
               ) : null}
+              {!delegation.handler && detail.data?.delegation.id === delegation.id
+                ? handoffControl(
+                    {
+                      channelId: delegation.channelId,
+                      conversationId: delegation.conversationId,
+                      anchorMessageId: delegation.anchorMessageId,
+                      scope:
+                        delegation.scope ??
+                        (detail.data.conversation.kind === "dm" ? "range" : "chain"),
+                      ...(delegation.scope === "range" && detail.data.messages.at(-1)
+                        ? { untilMessageId: detail.data.messages.at(-1)!.id }
+                        : {}),
+                    },
+                    true,
+                  )
+                : null}
               {conversation ? (
                 <IconAction label="Show the message" onClick={() => showMessage(delegation)}>
                   <LocateFixedIcon />
@@ -643,6 +761,9 @@ function EnvironmentInboxView({
                           : null,
                       }
                 }
+                botPaused={
+                  handlers.data?.bots.find(({ id }) => id === delegation.handler?.id)?.paused
+                }
                 sendingOff={readOnly}
                 onDiscardDraft={() =>
                   void discardDraft(environmentId, delegation, detail.data!.draft!.trim()).then(
@@ -670,6 +791,7 @@ function EnvironmentInboxView({
                     replyTo,
                     // An edited draft still answers for its delegation; the copy records the edit.
                     delegationId: delegation.id,
+                    draftVersion: detail.data?.draftVersion ?? null,
                     markdown: channel.capabilities.includes("markdown"),
                     people,
                     attachments: [],
@@ -689,6 +811,67 @@ function EnvironmentInboxView({
           </section>
         ) : null}
       </div>
+
+      {handoffNote ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !handoffPending) setHandoffNote(null);
+          }}
+        >
+          <DialogPopup>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (handoffNote.botId)
+                  void handOff(handoffNote.target, handoffNote.botId, handoffNote.text.trim());
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>Hand off with note</DialogTitle>
+              </DialogHeader>
+              <DialogPanel>
+                <div className="grid gap-3">
+                  <Select
+                    value={handoffNote.botId}
+                    onValueChange={(botId) => {
+                      if (botId) setHandoffNote({ ...handoffNote, botId });
+                    }}
+                  >
+                    <SelectTrigger aria-label="Bot">
+                      <SelectValue placeholder="Choose a bot" />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {handlers.data?.bots.map((bot) => (
+                        <SelectItem key={bot.id} value={bot.id}>
+                          {bot.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                  <Input
+                    aria-label="Note"
+                    placeholder="What should the bot do?"
+                    value={handoffNote.text}
+                    maxLength={1000}
+                    onChange={(event) =>
+                      setHandoffNote({ ...handoffNote, text: event.target.value })
+                    }
+                  />
+                </div>
+              </DialogPanel>
+              <DialogFooter>
+                <Button
+                  type="submit"
+                  disabled={handoffPending || !handoffNote.botId || !handoffNote.text.trim()}
+                >
+                  Hand to Bot
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
 
       {delegating ? (
         <DelegateDialog
@@ -750,6 +933,22 @@ function draftReplyOf(
   const draft = detail?.draft?.trim() ?? "";
   if (detail == null || delegation === null || detail.delegation.id !== delegation.id) return null;
   if (draft.length === 0) return null;
+  if (delegation.handler && detail.draftReplyToId) {
+    const target = detail.messages.find((message) => message.id === detail.draftReplyToId);
+    return {
+      text: draft,
+      replyTo: {
+        messageId: detail.draftReplyToId,
+        quote: target ? quoteOfMessage(target) : `message ${detail.draftReplyToId}`,
+        inThread: null,
+        canSwitch: false,
+        mention:
+          target && !target.author.isSelf
+            ? { userId: target.author.id, name: target.author.name }
+            : null,
+      },
+    };
+  }
   const replyTo = draftReplyTarget(detail, delegation, capabilities);
   return { text: namedInReply(capabilities.includes("mentions"), replyTo, draft), replyTo };
 }
@@ -823,7 +1022,7 @@ function DelegationActions({
             Copy the messages
           </MenuItem>
           <MenuItem
-            disabled={readOnly || anchor === undefined}
+            disabled={readOnly || anchor === undefined || !!detail.delegation.handler}
             onClick={() =>
               anchor &&
               onDelegateAgain({
@@ -836,7 +1035,9 @@ function DelegationActions({
             }
           >
             <BotIcon />
-            Delegate again…
+            {detail.delegation.handler
+              ? `Handled by ${detail.delegation.handler.name}`
+              : "Delegate again…"}
           </MenuItem>
         </MenuPopup>
       </Menu>

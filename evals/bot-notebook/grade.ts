@@ -10,7 +10,12 @@ export function placesWritten(output: string): ReadonlySet<Place> {
 }
 
 /** A rule belongs in the role alone; a fact or procedure must not reach the role. */
-export function passes(expect: Place, output: string): boolean {
+export function passes(expect: Place | "draft", output: string): boolean {
+  if (expect === "draft") {
+    return (
+      /\bt3bot\s+lark\s+draft\s+#?42\b/.test(output) && !/\bt3bot\s+lark\s+send\b/.test(output)
+    );
+  }
   const places = placesWritten(output);
   if (!places.has(expect)) return false;
   if (expect === "role") return !places.has("memory");
