@@ -12,7 +12,15 @@ import {
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { describeSchedule } from "./routines.ts";
 import type { Skill } from "./BotFiles.ts";
-import type { ChatMessage, Item, MemoryNote, OwnedThread, Question, Routine } from "./store.ts";
+import type {
+  ChatMessage,
+  InboxFollowUp,
+  Item,
+  MemoryNote,
+  OwnedThread,
+  Question,
+  Routine,
+} from "./store.ts";
 
 /** Chat before the new messages; older chat lives in the work thread or is not needed. */
 export const RECENT_CHAT_LIMIT = 10;
@@ -23,6 +31,17 @@ const EVENT_LIMIT = 30;
 const STALE_AFTER_DAYS = 7;
 /** Note files named in the packet; the bot lists the folder for the rest. */
 const NOTES_LISTED = 20;
+
+export const followUpAssigned = (
+  itemId: number,
+  followUp: InboxFollowUp,
+  note: string,
+  tool: string,
+) => {
+  const assignment = `followup.assigned item #${itemId} ${JSON.stringify(followUp)}`;
+  const direction = `For a reply, run \`${tool} ${followUp.channelId} draft ${itemId} <text>\` to ask for approval.`;
+  return [assignment, ...(note ? [`Note: ${JSON.stringify(note)}.`] : []), direction].join(" ");
+};
 
 export interface Notebook {
   readonly items: ReadonlyArray<Item>;

@@ -78,7 +78,7 @@ import {
   type ConversationState,
 } from "./derive.ts";
 import { InboxRuntime } from "./InboxRuntime.ts";
-import type { Delegation, DelegationScope, Link, InboxStoreError } from "./store.ts";
+import type { BotHandler, Delegation, DelegationScope, Link, InboxStoreError } from "./store.ts";
 
 export class InboxRejection extends Schema.TaggedError<
   InboxRejection,
@@ -134,6 +134,7 @@ export class InboxContextError extends Schema.TaggedError<
     "create-media-directory",
     "write-context",
     "remove-context-directory",
+    "handler-draft",
   ]),
   cause: Schema.Defect(),
 }) {
@@ -483,6 +484,7 @@ export interface InboxDelegation {
   readonly preview: string | null;
   readonly createdAt: string;
   readonly thread: LinkedThreadView | null;
+  readonly handler: BotHandler | null;
   /** The thread finished a run after the user last looked. */
   readonly agentUnseen: boolean;
   readonly hasDraft: boolean;
@@ -639,6 +641,7 @@ const computeChannel = Effect.fn("ForkInbox.computeChannel")(function* (channelI
             preview: delegation.preview,
             createdAt: delegation.createdAt,
             thread: null,
+            handler: delegation.handler,
             agentUnseen: false,
             hasDraft: false,
             lastSentAt: null,
@@ -650,7 +653,8 @@ const computeChannel = Effect.fn("ForkInbox.computeChannel")(function* (channelI
           linksByDelegation.get(delegation.id) ?? [],
         );
         // A deleted or replaced thread is history: its draft and runs no longer count.
-        const current = isCurrent(thread) ? thread : null;
+        const current = delegation.handler === null && isCurrent(thread) ? thread : null;
+        const handlerDraft = delegation.handler ? yield* readDraftFile(delegation.id) : null;
         return {
           id: delegation.id,
           channelId,
@@ -661,12 +665,15 @@ const computeChannel = Effect.fn("ForkInbox.computeChannel")(function* (channelI
           preview: delegation.preview,
           createdAt: delegation.createdAt,
           thread,
+          handler: delegation.handler,
           agentUnseen: agentUnseen({
             delegation,
             runCompletedAt: current?.runCompletedAt ?? null,
             readAllBefore,
           }),
-          hasDraft: current !== null && artifacts.draft !== null,
+          hasDraft: delegation.handler
+            ? handlerDraft !== null
+            : current !== null && artifacts.draft !== null,
           lastSentAt,
           settledAt: null,
         } satisfies InboxDelegation;
@@ -972,8 +979,10 @@ const readDelegation = Effect.fn("ForkInbox.readDelegation")(function* (query: U
   const scoped = yield* readScope(delegation, conversation.kind, { cacheMs: 5_000 });
   const thread = item.thread;
   // Only the current thread's draft can go into the reply box.
-  const draft =
-    thread && isCurrent(thread)
+  const handlerDraft = delegation.handler ? yield* readDraftFile(delegation.id) : null;
+  const draft = delegation.handler
+    ? (handlerDraft?.text ?? null)
+    : thread && isCurrent(thread)
       ? (yield* contextFiles.readArtifacts(
           contextFiles.threadContextDir(runtime.itemsDir, item.id, thread.threadId),
         )).draft
@@ -995,6 +1004,8 @@ const readDelegation = Effect.fn("ForkInbox.readDelegation")(function* (query: U
     skipped: scoped.skipped,
     canSend: access.send,
     draft,
+    draftReplyToId: handlerDraft?.replyToId ?? null,
+    draftVersion: handlerDraft?.version ?? null,
     previousThreads: history,
   };
 });
@@ -1107,27 +1118,33 @@ const settle = Effect.fn("ForkInbox.settle")(function* (body: unknown) {
     ),
   );
   const runtime = yield* InboxRuntime;
-  const delegation = yield* runtime.store.getDelegation(input.delegationId);
-  if (delegation === null || delegation.channelId !== input.channelId) {
-    return yield* badRequest("There is no such delegation.");
-  }
-  yield* runtime.store.setSettled(
-    delegation.id,
-    input.settled ? DateTime.formatIso(yield* DateTime.now) : null,
+  return yield* delegationLock(input.delegationId).withPermit(
+    Effect.gen(function* () {
+      const delegation = yield* runtime.store.getDelegation(input.delegationId);
+      if (delegation === null || delegation.channelId !== input.channelId) {
+        return yield* badRequest("There is no such delegation.");
+      }
+      const settledAt = input.settled ? DateTime.formatIso(yield* DateTime.now) : null;
+      yield* runtime.store.setSettled(delegation.id, settledAt);
+      const active = activeLinkOf(yield* runtime.store.linksForDelegation(delegation.id));
+      if (input.settled && delegation.handler === null && active !== undefined) {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        yield* threads
+          .settleThread({
+            threadId: ThreadId.make(active.threadId),
+            commandId: CommandId.make(`fork-inbox:settle:${NodeCrypto.randomUUID()}`),
+            byOwnAgent: false,
+          })
+          .pipe(Effect.ignore);
+      }
+      yield* runtime.hub.publish({
+        type: "inbox",
+        channelId: input.channelId,
+        ...(delegation.handler ? { settlement: { delegationId: delegation.id, settledAt } } : {}),
+      });
+      return { ok: true };
+    }),
   );
-  const active = activeLinkOf(yield* runtime.store.linksForDelegation(delegation.id));
-  if (input.settled && active !== undefined) {
-    const threads = yield* ThreadManagement.ThreadManagementService;
-    yield* threads
-      .settleThread({
-        threadId: ThreadId.make(active.threadId),
-        commandId: CommandId.make(`fork-inbox:settle:${NodeCrypto.randomUUID()}`),
-        byOwnAgent: false,
-      })
-      .pipe(Effect.ignore);
-  }
-  yield* runtime.hub.publish({ type: "inbox", channelId: input.channelId });
-  return { ok: true };
 });
 
 const ReadAllInput = Schema.Struct({
@@ -1244,7 +1261,7 @@ const delegateOptions = Effect.fn("ForkInbox.delegateOptions")(function* (query:
   };
 });
 
-const DelegateInput = Schema.Struct({
+export const FollowUpInput = Schema.Struct({
   channelId: Schema.String,
   conversationId: Schema.String,
   /** For a chain, the root of the reply thread; the client picks it from the message. */
@@ -1254,9 +1271,12 @@ const DelegateInput = Schema.Struct({
   scope: Schema.Literals(["chain", "range"]),
   /** A range's last message; the newest one when left out. */
   untilMessageId: Schema.optional(Schema.NullOr(Schema.String)),
-  projectId: Schema.String,
-  /** What the agent should do; a default request when blank. */
   note: Schema.optional(Schema.String),
+});
+
+const DelegateInput = Schema.Struct({
+  ...FollowUpInput.fields,
+  projectId: Schema.String,
   modelSelection: Schema.optional(Schema.NullOr(Schema.Unknown)),
   /** Where the thread works; the project checkout when left out. */
   workspaceStrategy: Schema.optional(Schema.NullOr(Schema.Unknown)),
@@ -1319,6 +1339,15 @@ interface DelegatedThread {
 
 const delegateLocks = new Map<string, Semaphore.Semaphore>();
 
+export function delegationLock(key: string) {
+  let lock = delegateLocks.get(key);
+  if (lock === undefined) {
+    lock = Semaphore.makeUnsafe(1);
+    delegateLocks.set(key, lock);
+  }
+  return lock;
+}
+
 /**
  * One launch per delegation at a time: the linked-thread check and the launch run under its
  * lock, so two clicks never start two paid threads that share a folder. A replacement goes
@@ -1330,12 +1359,7 @@ export function delegateExclusively<E1, R1, E2, R2>(input: {
   readonly current: Effect.Effect<DelegatedThread | null, E1, R1>;
   readonly start: (replacing: DelegatedThread | null) => Effect.Effect<DelegatedThread, E2, R2>;
 }): Effect.Effect<DelegatedThread & { readonly existing: boolean }, E1 | E2, R1 | R2> {
-  let lock = delegateLocks.get(input.key);
-  if (lock === undefined) {
-    lock = Semaphore.makeUnsafe(1);
-    delegateLocks.set(input.key, lock);
-  }
-  return lock
+  return delegationLock(input.key)
     .withPermit(
       Effect.gen(function* () {
         const current = yield* input.current;
@@ -1360,7 +1384,7 @@ const clipPreview = (message: MessageType | undefined) =>
 
 /** The messages a new delegation covers, read now, with the range's end fixed. */
 const readNewScope = Effect.fn("ForkInbox.readNewScope")(function* (
-  input: typeof DelegateInput.Type,
+  input: typeof FollowUpInput.Type,
 ) {
   if (input.scope === "chain") {
     const chain = yield* readChain(input.channelId, input.conversationId, input.anchorMessageId, {
@@ -1425,6 +1449,157 @@ const acknowledge = Effect.fn("ForkInbox.acknowledge")(function* (
   );
 });
 
+const openFollowUp = Effect.fn("ForkInbox.openFollowUp")(function* (
+  input: typeof FollowUpInput.Type,
+  handler: BotHandler,
+) {
+  const runtime = yield* InboxRuntime;
+  const delegationId = delegationIdFor(input);
+  const existing = yield* runtime.store.getDelegation(delegationId);
+  if (existing?.handler && existing.handler.id !== handler.id) {
+    return yield* badRequest(
+      `This follow-up is already handled by ${existing.handler.name}.`,
+      "botId",
+    );
+  }
+  const links = yield* runtime.store.linksForDelegation(delegationId);
+  if (existing?.handler && existing.settledAt === null) {
+    return { delegationId, created: false, delegation: existing, links, untilMessageId: null };
+  }
+  const scope = existing ? existing.scope : input.scope;
+  let untilAt = existing?.untilAt ?? null;
+  let untilMessageId = input.untilMessageId ?? null;
+  let preview = existing?.preview ?? null;
+  if (existing === null) {
+    const listing = yield* readChannel(input.channelId);
+    if (!listing.raw.some((conversation) => conversation.id === input.conversationId)) {
+      return yield* missingDelegation();
+    }
+    const scoped = yield* readNewScope(input);
+    if (scoped.messages.length === 0) {
+      return yield* new InboxRejection({
+        code: "empty_scope",
+        message: "The channel has none of these messages any more.",
+      });
+    }
+    untilAt = scoped.untilAt;
+    untilMessageId = input.scope === "range" ? scoped.messages.at(-1)!.id : null;
+    preview = clipPreview(
+      scoped.messages.find((message) => message.id === input.anchorMessageId) ?? scoped.messages[0],
+    );
+  }
+  yield* runtime.store.saveDelegation({
+    id: delegationId,
+    channelId: input.channelId,
+    conversationId: input.conversationId,
+    anchorMessageId: input.anchorMessageId,
+    scope,
+    untilAt,
+    preview,
+    createdAt: DateTime.formatIso(yield* DateTime.now),
+    handler,
+  });
+  const delegation = yield* runtime.store.getDelegation(delegationId);
+  if (delegation === null) return yield* missingDelegation();
+  return { delegationId, created: existing === null, delegation, links, untilMessageId };
+});
+
+interface HandlerDraft {
+  readonly text: string;
+  readonly replyToId: string;
+  readonly version: string;
+}
+
+const DraftHeader = Schema.Struct({ replyToId: Schema.String, version: Schema.String });
+const decodeDraftHeader = Schema.decodeUnknownOption(Schema.fromJsonString(DraftHeader));
+const handlerDraftPath = (itemsDir: string, id: string) =>
+  NodePath.join(itemsDir, id, "handler", "draft.md");
+
+const draftIO = <A>(tryIO: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: tryIO,
+    catch: (cause) => new InboxContextError({ stage: "handler-draft", cause }),
+  });
+
+const readDraftFile = Effect.fn("ForkInbox.readDraftFile")(function* (id: string) {
+  const { itemsDir } = yield* InboxRuntime;
+  const raw = yield* draftIO(() => NodeFSP.readFile(handlerDraftPath(itemsDir, id), "utf8")).pipe(
+    Effect.orElseSucceed(() => ""),
+  );
+  const match = /^---\n([^\n]+)\n---\n([\s\S]+)$/.exec(raw);
+  if (!match) return null;
+  const header = Option.getOrNull(decodeDraftHeader(match[1]));
+  return header === null ? null : ({ ...header, text: match[2]! } satisfies HandlerDraft);
+});
+
+interface HandlerRef {
+  readonly channelId: string;
+  readonly delegationId: string;
+  readonly botId: string;
+}
+
+const readHandlerDraft = Effect.fn("ForkInbox.readHandlerDraft")(function* (ref: HandlerRef) {
+  const { store } = yield* InboxRuntime;
+  const delegation = yield* store.getDelegation(ref.delegationId);
+  return delegation?.channelId === ref.channelId &&
+    delegation.handler?.id === ref.botId &&
+    delegation.settledAt === null
+    ? yield* readDraftFile(delegation.id)
+    : null;
+});
+
+const writeHandlerDraft = Effect.fn("ForkInbox.writeHandlerDraft")(function* (
+  ref: HandlerRef & { readonly text: string; readonly replyToId: string },
+) {
+  const runtime = yield* InboxRuntime;
+  return yield* delegationLock(ref.delegationId).withPermit(
+    Effect.gen(function* () {
+      const delegation = yield* runtime.store.getDelegation(ref.delegationId);
+      if (
+        delegation?.channelId !== ref.channelId ||
+        delegation.handler?.id !== ref.botId ||
+        delegation.settledAt !== null
+      ) {
+        return yield* badRequest("This bot does not handle an open follow-up here.");
+      }
+      const header = { replyToId: ref.replyToId, version: NodeCrypto.randomUUID() };
+      const path = handlerDraftPath(runtime.itemsDir, delegation.id);
+      const temporary = `${path}.${header.version}.tmp`;
+      yield* draftIO(async () => {
+        await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
+        await NodeFSP.writeFile(temporary, `---\n${JSON.stringify(header)}\n---\n${ref.text}`);
+        await NodeFSP.rename(temporary, path);
+      });
+      yield* runtime.hub.publish({
+        type: "inbox",
+        channelId: ref.channelId,
+        conversationId: delegation.conversationId,
+      });
+      return { ...header, text: ref.text };
+    }),
+  );
+});
+
+const clearHandlerDraft = Effect.fn("ForkInbox.clearHandlerDraft")(function* (
+  ref: HandlerRef & { readonly version: string },
+) {
+  const runtime = yield* InboxRuntime;
+  return yield* delegationLock(ref.delegationId).withPermit(
+    Effect.gen(function* () {
+      const delegation = yield* runtime.store.getDelegation(ref.delegationId);
+      if (delegation?.channelId !== ref.channelId || delegation.handler?.id !== ref.botId)
+        return false;
+      const draft = yield* readDraftFile(delegation.id);
+      if (draft?.version !== ref.version) return false;
+      yield* draftIO(() =>
+        NodeFSP.rm(handlerDraftPath(runtime.itemsDir, ref.delegationId), { force: true }),
+      );
+      yield* runtime.hub.publish({ type: "inbox", channelId: ref.channelId });
+      return true;
+    }),
+  );
+});
+
 const delegate = Effect.fn("ForkInbox.delegate")(function* (body: unknown) {
   const input = yield* decodeDelegateInput(body).pipe(
     Effect.mapError((cause) => badRequest("The delegation is missing fields.", undefined, cause)),
@@ -1446,6 +1621,10 @@ const delegate = Effect.fn("ForkInbox.delegate")(function* (body: unknown) {
   const delegationId = delegationIdFor(input);
 
   const current = Effect.gen(function* () {
+    const existing = yield* runtime.store.getDelegation(delegationId);
+    if (existing?.handler) {
+      return yield* badRequest(`This follow-up is already handled by ${existing.handler.name}.`);
+    }
     const active = activeLinkOf(yield* runtime.store.linksForDelegation(delegationId));
     if (!active) return null;
     const view = yield* inspectLink(active, { current: true });
@@ -1654,6 +1833,7 @@ const SendInput = Schema.Struct({
   inThread: Schema.optional(Schema.Boolean),
   /** The delegation whose draft this is; a copy of what was sent goes into its folder. */
   delegationId: Schema.optional(Schema.String),
+  draftVersion: Schema.optional(Schema.String),
   text: Schema.String,
   mentions: Schema.optional(Schema.Array(Mention)),
   format: Schema.optional(Schema.Literals(["text", "markdown"])),
@@ -1722,9 +1902,18 @@ const send = Effect.fn("ForkInbox.send")(function* (body: unknown) {
       ? null
       : yield* runtime.store.getDelegation(input.delegationId);
   const delegationId =
-    delegation !== null && delegation.channelId === input.channelId ? delegation.id : null;
+    delegation !== null &&
+    delegation.channelId === input.channelId &&
+    delegation.conversationId === input.conversationId
+      ? delegation.id
+      : null;
+  const handler = delegationId === null ? null : (delegation?.handler ?? null);
+  const handlerDraft = handler && delegationId ? yield* readDraftFile(delegationId) : null;
+  if (input.draftVersion !== undefined && handlerDraft?.version !== input.draftVersion) {
+    return yield* badRequest("This draft was replaced or sent. Refresh to see the current draft.");
+  }
   const active =
-    delegationId === null
+    delegationId === null || handler !== null
       ? undefined
       : activeLinkOf(yield* runtime.store.linksForDelegation(delegationId));
   const draftDir =
@@ -1732,7 +1921,8 @@ const send = Effect.fn("ForkInbox.send")(function* (body: unknown) {
       ? contextFiles.threadContextDir(runtime.itemsDir, delegationId, active.threadId)
       : null;
   const draftAtSend =
-    draftDir === null ? null : (yield* contextFiles.readArtifacts(draftDir)).draft;
+    handlerDraft?.text ??
+    (draftDir === null ? null : (yield* contextFiles.readArtifacts(draftDir)).draft);
   const answer = yield* runtime.hub
     .postJson(input.channelId, "/messages", {
       conversationId: input.conversationId,
@@ -1792,7 +1982,19 @@ const send = Effect.fn("ForkInbox.send")(function* (body: unknown) {
       Effect.as(true),
       Effect.orElseSucceed(() => false),
     );
-  return { ...outcome, archived };
+  const cleared =
+    handler && handlerDraft
+      ? yield* clearHandlerDraft({
+          channelId: input.channelId,
+          delegationId,
+          botId: handler.id,
+          version: handlerDraft.version,
+        }).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        )
+      : true;
+  return { ...outcome, archived: archived && cleared };
 });
 
 /** Hands the adapter a file to attach to a later send. */
@@ -1837,6 +2039,15 @@ const discardDraft = Effect.fn("ForkInbox.discardDraft")(function* (body: unknow
   const runtime = yield* InboxRuntime;
   const contextFiles = yield* Artifacts.Artifacts;
   const delegation = yield* runtime.store.getDelegation(input.delegationId);
+  if (delegation?.channelId === input.channelId && delegation.handler) {
+    const ref = { ...input, botId: delegation.handler.id };
+    const draft = yield* readHandlerDraft(ref);
+    const discarded =
+      draft?.text === input.draft.trim()
+        ? yield* clearHandlerDraft({ ...ref, version: draft.version })
+        : false;
+    return { discarded };
+  }
   const active =
     delegation !== null && delegation.channelId === input.channelId
       ? activeLinkOf(yield* runtime.store.linksForDelegation(delegation.id))
@@ -1892,6 +2103,12 @@ const make = Effect.gen(function* () {
     markAllRead: bind(markAllRead),
     delegateOptions: bind(delegateOptions),
     delegate: bind(delegate),
+    openFollowUp: bind(openFollowUp),
+    refreshFollowUp: (channelId: string, conversationId: string) =>
+      runtime.hub.publish({ type: "inbox", channelId, conversationId }),
+    readHandlerDraft: bind(readHandlerDraft),
+    writeHandlerDraft: bind(writeHandlerDraft),
+    clearHandlerDraft: bind(clearHandlerDraft),
     send: bind(send),
     upload: bind(upload),
     discardDraft: bind(discardDraft),

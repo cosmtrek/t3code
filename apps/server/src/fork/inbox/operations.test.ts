@@ -1091,6 +1091,52 @@ describe("sending", () => {
     }),
   );
 
+  it.effect("publishes and reads a bot-only draft, and keeps it when delivery is unknown", () =>
+    Effect.gen(function* () {
+      const h = yield* harness(oneConversation, () => json(200, { ok: true }));
+      const handler = { kind: "bot" as const, id: "bot", name: "Bot" };
+      const key = h.keyOf("c");
+      const { delegationId } = yield* h.inbox
+        .openFollowUp(
+          {
+            ...key,
+            anchorMessageId: "m1",
+            scope: "chain",
+          },
+          handler,
+        )
+        .pipe(Effect.provide(h.layer));
+      expect(yield* h.runtime.store.linksForDelegation(delegationId)).toEqual([]);
+      const ref = { channelId: h.channelId, delegationId, botId: handler.id };
+      const revision = h.runtime.hub.revision(h.channelId);
+      const draft = yield* h.inbox.writeHandlerDraft({ ...ref, replyToId: "m1", text: "Draft" });
+      expect(h.runtime.hub.revision(h.channelId)).toBeGreaterThan(revision);
+      const detail = yield* h.inbox
+        .readDelegation(delegationQuery(h, delegationId))
+        .pipe(Effect.provide(h.layer));
+      expect(detail).toMatchObject({
+        delegation: { handler, thread: null, hasDraft: true },
+        draft: "Draft",
+        draftReplyToId: "m1",
+        draftVersion: draft.version,
+      });
+      const rejected = yield* h.inbox
+        .send({
+          ...key,
+          delegationId,
+          draftVersion: draft.version,
+          replyToId: "m1",
+          text: "Edited draft",
+        })
+        .pipe(Effect.provide(h.layer), Effect.flip);
+      expect(rejected).toMatchObject({ code: "delivery_unknown" });
+      expect(yield* h.inbox.readHandlerDraft(ref)).toEqual(draft);
+      expect(yield* h.inbox.clearHandlerDraft({ ...ref, version: "older" })).toBe(false);
+      expect(yield* h.inbox.clearHandlerDraft({ ...ref, version: draft.version })).toBe(true);
+      expect(yield* h.inbox.readHandlerDraft(ref)).toBeNull();
+    }),
+  );
+
   it.effect("records what was actually sent from a delegation, edited draft or typed reply", () =>
     Effect.gen(function* () {
       const h = yield* harness(oneConversation);

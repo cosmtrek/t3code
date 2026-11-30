@@ -13,6 +13,8 @@ export class BotRejection extends Schema.TaggedError<
     "unauthorized",
     "tool_error",
     "question_closed",
+    "channel_off",
+    "no_bot",
   ]),
   message: Schema.String,
   field: Schema.optional(Schema.String),

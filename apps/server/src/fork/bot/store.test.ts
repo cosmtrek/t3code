@@ -62,6 +62,36 @@ const seedLegacy = (file: string) => {
 };
 
 describe("BotStore", () => {
+  it.effect("keeps one open item and one assigned wake per follow-up key", () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(":memory:");
+      const followUp = {
+        channelId: "chat",
+        delegationId: "delegation",
+        conversationId: "conversation",
+        anchorMessageId: "message",
+        scope: "chain" as const,
+        untilMessageId: null,
+        untilAt: null,
+        linkedThreadIds: ["agent"],
+      };
+      const assign = (botId: string) =>
+        store.assignFollowUp(botId, followUp, "Title", "", AT, (id) => `assigned ${id}`);
+      const first = yield* assign("bot");
+      expect(yield* assign("other")).toEqual({ ...first, created: false });
+      expect(yield* store.listFollowUps("chat")).toMatchObject([
+        { item: { followUp }, botId: "bot" },
+      ]);
+      expect(yield* store.queued("bot")).toHaveLength(1);
+      expect(yield* store.queued("other")).toHaveLength(0);
+      expect(yield* store.reconcileFollowUp(first.itemId, AT, AT)).toBe(true);
+      expect(yield* store.reconcileFollowUp(first.itemId, AT, AT)).toBe(false);
+      expect((yield* store.listItems("bot"))[0]?.status).toBe("done");
+      expect(yield* store.reconcileFollowUp(first.itemId, null, AT)).toBe(true);
+      expect((yield* store.listItems("bot"))[0]?.status).toBe("open");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("keeps a scan's newer mention watermark when a due read finishes later", () =>
     Effect.gen(function* () {
       const store = yield* BotStore.make(":memory:");
@@ -249,7 +279,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(12);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(13);
           expect(
             raw.prepare("SELECT attachments FROM chat WHERE id = 'reply'").get()?.attachments,
           ).toBeNull();

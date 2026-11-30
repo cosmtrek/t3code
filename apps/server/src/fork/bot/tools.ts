@@ -22,11 +22,11 @@ import * as Schema from "effect/Schema";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Project from "../../project/ProjectService.ts";
-import { describeInboxError } from "../inbox/operations.ts";
+import { delegationLock, describeInboxError } from "../inbox/operations.ts";
 import { BotOperationError, BotRejection, describeBotError } from "./errors.ts";
 import { BotRuntime } from "./BotRuntime.ts";
 import { enabledFor, helpFor, listInstances, RESERVED_COMMANDS } from "./connectors/registry.ts";
-import { textOf, toolError, type FlagSpec } from "./connectors/types.ts";
+import { textOf, toolError, type DraftApproval, type FlagSpec } from "./connectors/types.ts";
 import { decide, QUESTION_TTL_MS } from "./gate.ts";
 import {
   decode,
@@ -191,6 +191,7 @@ export interface ToolCall {
   readonly approved?: boolean;
   /** When the approved question was asked. */
   readonly askedAt?: string;
+  readonly draft?: DraftApproval;
 }
 
 /**
@@ -211,17 +212,13 @@ function roleChanges(before: string, after: string): string {
   ].join("\n");
 }
 
-const gate = Effect.fn("ForkBot.gate")(function* (
+const askForApproval = Effect.fn("ForkBot.askForApproval")(function* (
   call: ToolCall,
-  permission: Permission,
-  overBudget: boolean,
   what: string,
   detail: string,
 ) {
-  if (call.approved === true) return null;
   const runtime = yield* BotRuntime;
   const store = yield* runtime.store;
-  if (decide({ permission, overBudget }) === "allow") return null;
   const now = yield* Clock.currentTimeMillis;
   const id = yield* store.addQuestion({
     botId: call.bot,
@@ -230,9 +227,27 @@ const gate = Effect.fn("ForkBot.gate")(function* (
     stdin: call.stdin,
     createdAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
     expiresAt: DateTime.formatIso(DateTime.makeUnsafe(now + QUESTION_TTL_MS)),
+    ...(call.draft ? { followUpKey: call.draft.key, draftVersion: call.draft.version } : {}),
   });
   runtime.publish(call.bot, "chat");
   return `Not done yet: the user must approve this (question ${id}). Approving runs exactly this command; you hear the answer on a later turn, and the question lapses after 24 hours. Say why you need it in your reply, then end your turn.`;
+});
+
+const gate = Effect.fn("ForkBot.gate")(function* (
+  call: ToolCall,
+  permission: Permission,
+  overBudget: boolean,
+  what: string,
+  detail: string,
+  forceApproval = false,
+) {
+  if (
+    call.approved === true ||
+    (!forceApproval && decide({ permission, overBudget }) === "allow")
+  ) {
+    return null;
+  }
+  return yield* askForApproval(call, what, detail);
 });
 
 const routineCommand = Effect.fn("ForkBot.routineCommand")(function* (
@@ -418,15 +433,33 @@ const connectorCommand = Effect.fn("ForkBot.connectorCommand")(function* (call: 
     stdin: call.stdin,
   });
   if (action.effect === "read") return yield* action.run;
+  if (action.effect === "draft") {
+    const draft = yield* action.prepare;
+    return yield* delegationLock(action.delegationId).withPermit(
+      Effect.gen(function* () {
+        if (!(yield* action.isCurrent(draft)))
+          return yield* fail("The Inbox draft was replaced or cleared.");
+        return yield* askForApproval(
+          { bot: call.bot, argv: action.argv, stdin: action.stdin, draft },
+          `${instance.name}: ${action.what}`,
+          action.detail,
+        );
+      }),
+    );
+  }
   const asked = yield* gate(
     call,
     settings.permissions[action.operation] ?? "ask",
     false,
     `${instance.name}: ${action.what}`,
     action.detail,
+    action.forceApproval,
   );
   if (asked !== null) return asked;
-  return yield* action.run(call.askedAt === undefined ? {} : { askedAt: call.askedAt });
+  return yield* action.run({
+    ...(call.askedAt === undefined ? {} : { askedAt: call.askedAt }),
+    ...(call.draft ? { draft: call.draft } : {}),
+  });
 });
 
 const AnswerInput = Schema.Struct({
@@ -873,6 +906,9 @@ export const makeToolOperations = ({
       stdin: question.stdin,
       approved: true,
       askedAt: question.createdAt,
+      ...(question.followUpKey === null || question.draftVersion === null
+        ? {}
+        : { draft: { key: question.followUpKey, version: question.draftVersion } }),
     }).pipe(
       Effect.map((output) => ({ ok: true, output })),
       Effect.catchTags({
@@ -882,6 +918,8 @@ export const makeToolOperations = ({
         InboxOperationError: (error) =>
           Effect.succeed({ ok: false, output: describeInboxError(error) }),
         InboxRejection: (error) => Effect.succeed({ ok: false, output: error.message }),
+        InboxContextError: () =>
+          Effect.succeed({ ok: false, output: "The inbox draft could not be read or saved." }),
       }),
     );
     yield* store!.setQuestionResult(question.id, outcome.output);

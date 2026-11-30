@@ -113,7 +113,12 @@ export type ChannelProbe = Pick<
 
 export type HubEvent =
   | { readonly type: "channels" }
-  | { readonly type: "inbox"; readonly channelId: string; readonly conversationId?: string }
+  | {
+      readonly type: "inbox";
+      readonly channelId: string;
+      readonly conversationId?: string;
+      readonly settlement?: { readonly delegationId: string; readonly settledAt: string | null };
+    }
   /** Only `lastSyncAt` or the latency moved: nothing a list shows, just "synced x ago". */
   | { readonly type: "sync"; readonly channelId: string }
   /** A listing the overview stopped waiting for has landed: its counts can be read now. */

@@ -379,7 +379,14 @@ describe("InboxStore", () => {
         createdAt: hoursAgo(0),
       });
       expect(yield* store.listDelegations("a")).toEqual([
-        { ...delegation, scope: "chain", untilAt: null, agentSeenAt: hoursAgo(1), settledAt: null },
+        {
+          ...delegation,
+          handler: null,
+          scope: "chain",
+          untilAt: null,
+          agentSeenAt: hoursAgo(1),
+          settledAt: null,
+        },
       ]);
 
       yield* store.addLink({
@@ -447,6 +454,7 @@ describe("InboxStore", () => {
           channelId: "a",
           conversationId: "c",
           anchorMessageId: "t",
+          handler: null,
           scope: null,
           untilAt: null,
           preview: null,
@@ -473,7 +481,7 @@ describe("InboxStore", () => {
       ]);
       yield* reopened.close();
       const disk = new NodeSqlite.DatabaseSync(file);
-      expect(disk.prepare("PRAGMA user_version").get()?.user_version).toBe(4);
+      expect(disk.prepare("PRAGMA user_version").get()?.user_version).toBe(5);
       disk.close();
     }).pipe(Effect.provide(NodeServices.layer)),
   );

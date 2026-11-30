@@ -45,7 +45,14 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake.ts";
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
-import { firstProviderDefault } from "../inbox/operations.ts";
+import { delegationIdFor } from "../inbox/derive.ts";
+import {
+  delegationLock,
+  firstProviderDefault,
+  FollowUpInput,
+  InboxOperations,
+} from "../inbox/operations.ts";
+import { chatConfig, configuredChannels } from "./connectors/chat/chat.ts";
 import { BotOperationError, BotRejection } from "./errors.ts";
 import { makeToolOperations } from "./tools.ts";
 import { BotRuntime } from "./BotRuntime.ts";
@@ -53,6 +60,7 @@ import {
   attachmentLabels,
   buildPacket,
   chatPreview,
+  followUpAssigned,
   RECENT_CHAT_LIMIT,
   type Notebook,
 } from "./packet.ts";
@@ -112,6 +120,95 @@ const requireBot = Effect.fn("ForkBot.requireBot")(function* (botId: string) {
   const bot = (yield* runtime.existingStore()?.getBot(botId) ?? Effect.undefined) ?? null;
   if (bot === null) return yield* notFound();
   return bot;
+});
+
+const handlersFor = Effect.fn("ForkBot.handlersFor")(function* (channelId: string) {
+  const runtime = yield* BotRuntime;
+  const channel = (yield* configuredChannels()).find(
+    (entry) => entry.id === channelId && entry.status !== "disabled",
+  );
+  const bots = channel
+    ? ((yield* runtime.existingStore()?.listBots() ?? Effect.undefined) ?? []).filter(
+        (bot) => connectorSettings(bot.settings, channelId).enabled,
+      )
+    : [];
+  const selected =
+    bots.find((bot) => chatConfig(connectorSettings(bot.settings, channelId)).mentions) ??
+    (bots.length === 1 ? bots[0]! : null);
+  return { channel, bots, selected };
+});
+
+const listHandlers = Effect.fn("ForkBot.listHandlers")(function* (params: URLSearchParams) {
+  const channelId = params.get("channelId");
+  if (!channelId) return yield* badRequest("Name the channel.", "channelId");
+  const { bots, selected } = yield* handlersFor(channelId);
+  return {
+    default: selected === null ? null : { id: selected.id, name: selected.name },
+    bots: bots.map(({ id, name, paused }) => ({ id, name, paused })),
+  };
+});
+
+const AssignInput = Schema.Struct({
+  ...FollowUpInput.fields,
+  botId: Schema.optional(Schema.String),
+  note: Schema.optional(Schema.String.check(Schema.isMaxLength(1000))),
+});
+
+const assignFollowUp = Effect.fn("ForkBot.assignFollowUp")(function* (body: unknown) {
+  const input = yield* decode(AssignInput, body);
+  const runtime = yield* BotRuntime;
+  const inbox = yield* InboxOperations;
+  const delegationId = delegationIdFor(input);
+  const result = yield* delegationLock(delegationId).withPermit(
+    Effect.gen(function* () {
+      const { channel, bots, selected } = yield* handlersFor(input.channelId);
+      if (!channel)
+        return yield* new BotRejection({ code: "channel_off", message: "The channel is off." });
+      const bot = input.botId === undefined ? selected : bots.find(({ id }) => id === input.botId);
+      if (!bot)
+        return yield* new BotRejection({
+          code: "no_bot",
+          message: "Choose a bot with this channel enabled.",
+        });
+
+      const { delegation, links, untilMessageId } = yield* inbox.openFollowUp(input, {
+        kind: "bot",
+        id: bot.id,
+        name: bot.name,
+      });
+      const store = yield* runtime.store;
+      const followUp = {
+        channelId: delegation.channelId,
+        delegationId,
+        conversationId: delegation.conversationId,
+        anchorMessageId: delegation.anchorMessageId,
+        scope: delegation.scope ?? input.scope,
+        untilMessageId,
+        untilAt: delegation.untilAt,
+        linkedThreadIds: links.map((link) => link.threadId),
+      };
+      const note = input.note?.trim() ?? "";
+      const assigned = yield* store.assignFollowUp(
+        bot.id,
+        followUp,
+        delegation.preview || "Inbox follow-up",
+        note,
+        yield* nowIso,
+        (id) => followUpAssigned(id, followUp, note, toolCommand(runtime, bot.id)),
+      );
+      yield* inbox.refreshFollowUp(followUp.channelId, followUp.conversationId);
+      return assigned;
+    }),
+  );
+  if (result.created) {
+    runtime.publish(result.botId);
+    yield* wake(result.botId).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not wake the bot for an inbox follow-up.", { cause }),
+      ),
+    );
+  }
+  return { delegationId, itemId: result.itemId, created: result.created };
 });
 
 /** The bot's notebook: owned threads T3 still shows unarchived and unsettled, with their titles. */
@@ -1478,6 +1575,8 @@ const makeCore = Effect.gen(function* () {
     core: {
       readNotebook: bind(readNotebook),
       listBots: bind(listBots),
+      listHandlers: bind(listHandlers),
+      assignFollowUp: bind(assignFollowUp),
       readBot: bind(readBot),
       readChatView: bind(readChatView),
       readProfile: bind(readProfile),

@@ -8,6 +8,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -28,9 +29,18 @@ export interface ConversationRead extends ConversationKey {
  */
 export type DelegationScope = "chain" | "range";
 
+export const BotHandler = Schema.Struct({
+  kind: Schema.Literal("bot"),
+  id: Schema.String,
+  name: Schema.String,
+});
+export type BotHandler = typeof BotHandler.Type;
+const decodeHandler = Schema.decodeUnknownOption(Schema.fromJsonString(BotHandler));
+
 export interface Delegation extends ConversationKey {
   readonly id: string;
   readonly anchorMessageId: string;
+  readonly handler: BotHandler | null;
   readonly scope: DelegationScope | null;
   readonly untilAt: string | null;
   /** The anchor's text when delegated; null for one made from a v1 topic. */
@@ -126,6 +136,7 @@ const MIGRATIONS: ReadonlyArray<string> = [
    ALTER TABLE links RENAME COLUMN item_id TO delegation_id;
    DROP TABLE reads;`,
   `ALTER TABLE delegations ADD COLUMN settled_at TEXT;`,
+  `ALTER TABLE delegations ADD COLUMN handler TEXT;`,
 ];
 
 type Row = Record<string, NodeSqlite.SQLOutputValue>;
@@ -149,6 +160,7 @@ function toDelegation(row: Row): Delegation {
     channelId: text(row, "channel_id"),
     conversationId: text(row, "conversation_id"),
     anchorMessageId: text(row, "anchor_message_id"),
+    handler: Option.getOrNull(decodeHandler(row.handler)),
     scope: scope === "chain" || scope === "range" ? scope : null,
     untilAt: nullableText(row, "until_at"),
     preview: nullableText(row, "preview"),
@@ -358,19 +370,21 @@ class InboxDatabase {
 
   /** A new delegation, or the same anchor delegated again (which reopens it) with its range now. */
   saveDelegation(
-    delegation: Omit<Delegation, "agentSeenAt" | "createdAt" | "settledAt"> & {
+    delegation: Omit<Delegation, "agentSeenAt" | "createdAt" | "settledAt" | "handler"> & {
       readonly createdAt: string;
+      readonly handler?: BotHandler;
     },
   ) {
     this.db
       .prepare(
         `INSERT INTO delegations
-           (id, channel_id, conversation_id, anchor_message_id, scope, until_at, preview, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           (id, channel_id, conversation_id, anchor_message_id, scope, until_at, preview, created_at, handler)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            scope = excluded.scope,
            until_at = excluded.until_at,
            preview = COALESCE(excluded.preview, delegations.preview),
+           handler = excluded.handler,
            settled_at = NULL`,
       )
       .run(
@@ -382,6 +396,7 @@ class InboxDatabase {
         delegation.untilAt,
         delegation.preview,
         delegation.createdAt,
+        delegation.handler === undefined ? null : JSON.stringify(delegation.handler),
       );
   }
 

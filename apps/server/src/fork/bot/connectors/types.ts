@@ -8,6 +8,7 @@ import type * as Scope from "effect/Scope";
 
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import {
+  type InboxContextError,
   type InboxOperations,
   type InboxOperationError,
   type InboxRejection,
@@ -66,13 +67,35 @@ type Run = Effect.Effect<
   | BotRuntimeError
   | BotStoreError
   | InboxOperationError
+  | InboxContextError
   | InboxRejection
   | InboxStoreError,
   BotServices
 >;
 
+export interface DraftApproval {
+  readonly key: string;
+  readonly version: string;
+}
+
 export type Action =
   | { readonly effect: "read"; readonly run: Run }
+  | {
+      readonly effect: "draft";
+      readonly what: string;
+      readonly detail: string;
+      readonly argv: ReadonlyArray<string>;
+      readonly stdin: string;
+      readonly delegationId: string;
+      readonly isCurrent: (
+        draft: DraftApproval,
+      ) => Effect.Effect<boolean, InboxStoreError, BotServices>;
+      readonly prepare: Effect.Effect<
+        DraftApproval,
+        InboxContextError | InboxRejection | InboxStoreError,
+        BotServices
+      >;
+    }
   | {
       readonly effect: "write";
       /** Its permission key within the instance. */
@@ -81,8 +104,9 @@ export type Action =
       readonly what: string;
       /** What goes out, exactly as it will. */
       readonly detail: string;
+      readonly forceApproval?: boolean;
       /** `askedAt` is set when the user approved a question asked then. */
-      readonly run: (context: { readonly askedAt?: string }) => Run;
+      readonly run: (context: { readonly askedAt?: string; readonly draft?: DraftApproval }) => Run;
     };
 
 export interface Connector {
@@ -97,7 +121,12 @@ export interface Connector {
     call: ConnectorCall,
   ) => Effect.Effect<
     Action,
-    BotRejection | InboxOperationError | InboxRejection | InboxStoreError,
+    | BotRejection
+    | BotRuntimeError
+    | BotStoreError
+    | InboxOperationError
+    | InboxRejection
+    | InboxStoreError,
     BotServices
   >;
   /** The kind's own settings from what the user saved. */

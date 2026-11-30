@@ -118,6 +118,8 @@ const botRejectionStatus = {
   unauthorized: 401,
   tool_error: 400,
   question_closed: 409,
+  channel_off: 409,
+  no_bot: 404,
 } satisfies Record<BotRejection["code"], number>;
 
 export const botErrorResponse = (error: BotRejection | BotOperationError) => {
@@ -149,6 +151,16 @@ const forkErrorHandlers = {
   InboxOperationError: (error: Inbox.InboxOperationError) =>
     Effect.succeed(inboxErrorResponse(error)),
   InboxRejection: (error: Inbox.InboxRejection) => Effect.succeed(inboxErrorResponse(error)),
+  InboxContextError: (error: Inbox.InboxContextError) =>
+    error.stage === "handler-draft"
+      ? Effect.succeed(
+          errorResponse({
+            status: 500,
+            code: "internal",
+            detail: "The inbox draft could not be saved.",
+          }),
+        )
+      : Effect.fail(error),
 };
 
 const ok = (value: unknown) => HttpServerResponse.jsonUnsafe(value, { headers: NO_STORE });
@@ -469,6 +481,29 @@ const routes = (
       ),
     ),
     mediaRoute(route, inbox),
+    route(
+      "GET",
+      `${BOTS}/handlers`,
+      AuthOrchestrationOperateScope,
+      query.pipe(Effect.flatMap(bot.listHandlers)),
+    ),
+    route(
+      "POST",
+      `${BOTS}/follow-up`,
+      AuthOrchestrationOperateScope,
+      body.pipe(
+        Effect.flatMap(bot.assignFollowUp),
+        Effect.provideService(Inbox.InboxOperations, inbox),
+        Effect.catchTags({
+          InboxRejection: (error) =>
+            error.code === "empty_scope"
+              ? Effect.succeed(
+                  errorResponse({ status: 422, code: error.code, detail: error.message }),
+                )
+              : Effect.fail(error),
+        }),
+      ),
+    ),
     route("GET", BOTS, AuthOrchestrationReadScope, bot.listBots()),
     route(
       "GET",

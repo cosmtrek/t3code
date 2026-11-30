@@ -140,6 +140,20 @@ export interface Turn {
 
 export type ItemStatus = "open" | "waiting" | "done";
 
+export interface InboxFollowUp {
+  readonly channelId: string;
+  readonly delegationId: string;
+  readonly conversationId: string;
+  readonly anchorMessageId: string;
+  readonly scope: "chain" | "range";
+  readonly untilMessageId: string | null;
+  readonly untilAt: string | null;
+  readonly linkedThreadIds: ReadonlyArray<string>;
+}
+
+export const followUpKey = (followUp: Pick<InboxFollowUp, "channelId" | "delegationId">) =>
+  `${followUp.channelId}:${followUp.delegationId}`;
+
 export interface Item {
   readonly id: number;
   readonly title: string;
@@ -148,6 +162,7 @@ export interface Item {
   readonly note: string;
   readonly updatedAt: string;
   readonly setAside: boolean;
+  readonly followUp?: InboxFollowUp;
 }
 
 export interface MemoryNote {
@@ -209,6 +224,8 @@ export interface Question {
   readonly createdAt: string;
   readonly expiresAt: string;
   readonly result: string | null;
+  readonly followUpKey: string | null;
+  readonly draftVersion: string | null;
 }
 
 /** Something that happened, waiting for the bot's next turn. */
@@ -353,6 +370,13 @@ const MIGRATIONS: ReadonlyArray<string> = [
    DROP TABLE chat;
    ALTER TABLE chat_next RENAME TO chat;
    CREATE UNIQUE INDEX chat_by_bot ON chat (bot_id, seq);`,
+  `ALTER TABLE items ADD COLUMN follow_up TEXT;
+   ALTER TABLE items ADD COLUMN follow_up_key TEXT;
+   ALTER TABLE items ADD COLUMN follow_up_settled_at TEXT;
+   CREATE UNIQUE INDEX items_open_follow_up ON items(follow_up_key)
+     WHERE follow_up_key IS NOT NULL AND status != 'done';
+   ALTER TABLE questions ADD COLUMN follow_up_key TEXT;
+   ALTER TABLE questions ADD COLUMN draft_version TEXT;`,
 ];
 
 type Row = Record<string, NodeSqlite.SQLOutputValue>;
@@ -410,6 +434,9 @@ const toItem = (row: Row): Item => ({
   note: text(row, "note"),
   updatedAt: text(row, "updated_at"),
   setAside: Number(row.set_aside) === 1,
+  ...(row.follow_up == null
+    ? {}
+    : { followUp: JSON.parse(text(row, "follow_up")) as InboxFollowUp }),
 });
 
 const toRoutine = (row: Row): Routine => ({
@@ -447,6 +474,8 @@ const toQuestion = (row: Row): Question => {
     createdAt: text(row, "created_at"),
     expiresAt: text(row, "expires_at"),
     result: nullableText(row, "result"),
+    followUpKey: nullableText(row, "follow_up_key"),
+    draftVersion: nullableText(row, "draft_version"),
   };
 };
 
@@ -588,6 +617,21 @@ export class BotStore extends Context.Service<
     readonly workingSince: (
       ...args: Parameters<BotDatabase["workingSince"]>
     ) => Effect.Effect<ReturnType<BotDatabase["workingSince"]>, BotStoreError>;
+    readonly assignFollowUp: (
+      ...args: Parameters<BotDatabase["assignFollowUp"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["assignFollowUp"]>, BotStoreError>;
+    readonly listFollowUps: (
+      ...args: Parameters<BotDatabase["listFollowUps"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["listFollowUps"]>, BotStoreError>;
+    readonly reconcileFollowUp: (
+      ...args: Parameters<BotDatabase["reconcileFollowUp"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["reconcileFollowUp"]>, BotStoreError>;
+    readonly openDraftQuestions: (
+      ...args: Parameters<BotDatabase["openDraftQuestions"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["openDraftQuestions"]>, BotStoreError>;
+    readonly supersedeQuestion: (
+      ...args: Parameters<BotDatabase["supersedeQuestion"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["supersedeQuestion"]>, BotStoreError>;
     readonly listItems: (
       ...args: Parameters<BotDatabase["listItems"]>
     ) => Effect.Effect<ReturnType<BotDatabase["listItems"]>, BotStoreError>;
@@ -717,11 +761,12 @@ class BotDatabase {
     }
   }
 
-  private transaction(run: () => void) {
+  private transaction<A>(run: () => A): A {
     this.db.exec("BEGIN");
     try {
-      run();
+      const result = run();
       this.db.exec("COMMIT");
+      return result;
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
@@ -1122,6 +1167,82 @@ class BotDatabase {
 
   // Notebook
 
+  assignFollowUp(
+    botId: string,
+    followUp: InboxFollowUp,
+    title: string,
+    note: string,
+    at: string,
+    event: (id: number) => string,
+  ) {
+    const key = followUpKey(followUp);
+    return this.transaction(() => {
+      const open = this.db
+        .prepare("SELECT id, bot_id FROM items WHERE follow_up_key = ? AND status != 'done'")
+        .get(key);
+      if (open) return { itemId: Number(open.id), created: false, botId: String(open.bot_id) };
+      const itemId = Number(
+        this.db
+          .prepare(
+            `INSERT INTO items (bot_id, title, status, note, updated_at, follow_up, follow_up_key)
+         VALUES (?, ?, 'open', ?, ?, ?, ?)`,
+          )
+          .run(botId, title, note, at, JSON.stringify(followUp), key).lastInsertRowid,
+      );
+      this.enqueue(botId, event(itemId), true, at);
+      return { itemId, created: true, botId };
+    });
+  }
+
+  listFollowUps(channelId: string) {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM items WHERE id IN (
+         SELECT MAX(id) FROM items WHERE json_extract(follow_up, '$.channelId') = ?
+         GROUP BY follow_up_key
+       )`,
+      )
+      .all(channelId) as Row[];
+    return rows.map((row) => ({
+      item: toItem(row),
+      botId: text(row, "bot_id"),
+      settledAt: nullableText(row, "follow_up_settled_at"),
+    }));
+  }
+
+  reconcileFollowUp(id: number, settledAt: string | null, at: string) {
+    return (
+      Number(
+        this.db
+          .prepare(
+            `UPDATE items SET follow_up_settled_at = ?, status = ?, set_aside = 0, updated_at = ?
+       WHERE id = ? AND follow_up_settled_at IS NOT ?`,
+          )
+          .run(settledAt, settledAt === null ? "open" : "done", at, id, settledAt).changes,
+      ) !== 0
+    );
+  }
+
+  openDraftQuestions(key: string): ReadonlyArray<Question> {
+    return (
+      this.db
+        .prepare("SELECT * FROM questions WHERE follow_up_key = ? AND status = 'open'")
+        .all(key) as Row[]
+    ).map(toQuestion);
+  }
+
+  supersedeQuestion(id: number) {
+    return (
+      Number(
+        this.db
+          .prepare(
+            "UPDATE questions SET status = 'expired', result = 'The draft was replaced or cleared.' WHERE id = ? AND status = 'open'",
+          )
+          .run(id).changes,
+      ) !== 0
+    );
+  }
+
   listItems(botId: string): ReadonlyArray<Item> {
     return (
       this.db.prepare("SELECT * FROM items WHERE bot_id = ? ORDER BY id").all(botId) as Row[]
@@ -1151,6 +1272,9 @@ class BotDatabase {
   ): boolean {
     const item = this.listItems(botId).find((candidate) => candidate.id === id);
     if (!item) return false;
+    if (item.followUp && item.status === "done" && patch.status && patch.status !== "done") {
+      return false;
+    }
     this.db
       .prepare(
         "UPDATE items SET title = ?, status = ?, note = ?, updated_at = ?, set_aside = 0 WHERE id = ? AND bot_id = ?",
@@ -1356,21 +1480,32 @@ class BotDatabase {
   // Questions
 
   addQuestion(
-    question: Pick<Question, "botId" | "text" | "argv" | "stdin" | "createdAt" | "expiresAt">,
+    question: Pick<Question, "botId" | "text" | "argv" | "stdin" | "createdAt" | "expiresAt"> &
+      Partial<Pick<Question, "followUpKey" | "draftVersion">>,
   ): number {
-    return Number(
-      this.db
-        .prepare(
-          "INSERT INTO questions (bot_id, text, action, status, created_at, expires_at) VALUES (?, ?, ?, 'open', ?, ?)",
-        )
-        .run(
-          question.botId,
-          question.text,
-          JSON.stringify({ argv: question.argv, stdin: question.stdin }),
-          question.createdAt,
-          question.expiresAt,
-        ).lastInsertRowid,
-    );
+    return this.transaction(() => {
+      if (question.followUpKey) {
+        for (const older of this.openDraftQuestions(question.followUpKey)) {
+          this.supersedeQuestion(older.id);
+        }
+      }
+      return Number(
+        this.db
+          .prepare(
+            `INSERT INTO questions (bot_id, text, action, status, created_at, expires_at, follow_up_key, draft_version)
+         VALUES (?, ?, ?, 'open', ?, ?, ?, ?)`,
+          )
+          .run(
+            question.botId,
+            question.text,
+            JSON.stringify({ argv: question.argv, stdin: question.stdin }),
+            question.createdAt,
+            question.expiresAt,
+            question.followUpKey ?? null,
+            question.draftVersion ?? null,
+          ).lastInsertRowid,
+      );
+    });
   }
 
   openQuestions(botId: string): ReadonlyArray<Question> {
@@ -1728,6 +1863,46 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
         Effect.try({
           try: () => database.workingSince(...args),
           catch: (cause) => new BotStoreError({ operation: "workingSince", path: filePath, cause }),
+        }),
+    ),
+    assignFollowUp: Effect.fn("BotStore.assignFollowUp")(
+      (...args: Parameters<BotDatabase["assignFollowUp"]>) =>
+        Effect.try({
+          try: () => database.assignFollowUp(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "assignFollowUp", path: filePath, cause }),
+        }),
+    ),
+    listFollowUps: Effect.fn("BotStore.listFollowUps")(
+      (...args: Parameters<BotDatabase["listFollowUps"]>) =>
+        Effect.try({
+          try: () => database.listFollowUps(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "listFollowUps", path: filePath, cause }),
+        }),
+    ),
+    reconcileFollowUp: Effect.fn("BotStore.reconcileFollowUp")(
+      (...args: Parameters<BotDatabase["reconcileFollowUp"]>) =>
+        Effect.try({
+          try: () => database.reconcileFollowUp(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "reconcileFollowUp", path: filePath, cause }),
+        }),
+    ),
+    openDraftQuestions: Effect.fn("BotStore.openDraftQuestions")(
+      (...args: Parameters<BotDatabase["openDraftQuestions"]>) =>
+        Effect.try({
+          try: () => database.openDraftQuestions(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "openDraftQuestions", path: filePath, cause }),
+        }),
+    ),
+    supersedeQuestion: Effect.fn("BotStore.supersedeQuestion")(
+      (...args: Parameters<BotDatabase["supersedeQuestion"]>) =>
+        Effect.try({
+          try: () => database.supersedeQuestion(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "supersedeQuestion", path: filePath, cause }),
         }),
     ),
     listItems: Effect.fn("BotStore.listItems")((...args: Parameters<BotDatabase["listItems"]>) =>

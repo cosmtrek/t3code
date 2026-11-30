@@ -291,6 +291,29 @@ describe("fork HTTP contract", () => {
       }).pipe(Effect.scoped),
   );
 
+  it.effect("requires operate scope for handler discovery and handoff", () =>
+    Effect.gen(function* () {
+      const readOnly = yield* fixture([AuthOrchestrationReadScope]);
+      const handlers = "/bots/handlers?channelId=chat";
+      const followUp = "/bots/follow-up";
+      const target = {
+        channelId: "chat",
+        conversationId: "c",
+        anchorMessageId: "m",
+        scope: "chain",
+      };
+      expect((yield* readOnly.request(handlers)).status).toBe(403);
+      expect((yield* readOnly.json(followUp, target)).status).toBe(403);
+      const operator = yield* fixture();
+      const response = yield* operator.request(handlers);
+      expect(response.status).toBe(200);
+      expect(yield* Effect.promise(() => response.json())).toEqual({ default: null, bots: [] });
+      const rejected = yield* operator.json(followUp, target);
+      expect(rejected.status).toBe(409);
+      expect(yield* Effect.promise(() => rejected.json())).toMatchObject({ code: "channel_off" });
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("serves chat and profile separately, preserving the original bot detail", () =>
     Effect.gen(function* () {
       const h = yield* fixture([AuthOrchestrationReadScope], true);

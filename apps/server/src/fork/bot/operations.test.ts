@@ -34,6 +34,8 @@ import * as Artifacts from "../inbox/artifacts.ts";
 import * as BotFiles from "./BotFiles.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Chat from "./connectors/chat/chat.ts";
+import { reconcileFollowUps } from "./connectors/chat/connector.ts";
+import { delegationIdFor } from "../inbox/derive.ts";
 
 import * as ServerConfig from "../../config.ts";
 import {
@@ -2017,6 +2019,243 @@ describe("bot turns", () => {
         );
       }),
     ),
+  );
+
+  it.effect(
+    "hands an Agent follow-up to a paused bot once and keeps its Agent link read-only",
+    () =>
+      withChat((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const other = yield* h.bot.createBot({ name: "Other", modelSelection: MODEL });
+          const configure = (id: string, mentions: boolean) =>
+            h.bot.saveSettings({
+              botId: id,
+              settings: {
+                turnsPerDay: 100,
+                maxThreads: 3,
+                connectors: {
+                  example: {
+                    enabled: true,
+                    permissions: { send: "allow" },
+                    config: { mentions },
+                  },
+                },
+              },
+            });
+          const query = new URLSearchParams({ channelId: "example" });
+          yield* configure(botId, false);
+          expect((yield* h.bot.listHandlers(query)).default?.id).toBe(botId);
+          yield* configure(other.botId, false);
+          expect((yield* h.bot.listHandlers(query)).default).toBeNull();
+          yield* configure(botId, true);
+          yield* h.bot.setPaused({ botId, paused: true });
+          expect(yield* h.bot.listHandlers(query)).toMatchObject({
+            default: { id: botId, name: "Bot" },
+            bots: [
+              { id: botId, paused: true },
+              { id: other.botId, paused: false },
+            ],
+          });
+          const { store: inboxStore } = yield* InboxRuntime;
+          const target = {
+            channelId: "example",
+            conversationId: "c-platform",
+            anchorMessageId: "m-10",
+            scope: "chain" as const,
+          };
+          const delegationId = delegationIdFor(target);
+          const now = "2026-11-30T00:00:00.000Z";
+          yield* inboxStore.saveDelegation({
+            ...target,
+            id: delegationId,
+            createdAt: now,
+            untilAt: null,
+            preview: "Cache hit rate",
+          });
+          yield* inboxStore.addLink({
+            ...target,
+            delegationId,
+            threadId: "agent-thread",
+            projectId: "p",
+            createdAt: now,
+          });
+          const attempts = yield* Effect.all(
+            [
+              h.bot.assignFollowUp({ ...target, note: "Check the chart" }),
+              h.bot.assignFollowUp({ ...target, note: "Check the chart" }),
+            ],
+            { concurrency: 2 },
+          );
+          expect(attempts.map(({ created }) => created).sort()).toEqual([false, true]);
+          expect(new Set(attempts.map(({ itemId }) => itemId)).size).toBe(1);
+          expect(yield* inboxStore.getDelegation(delegationId)).toMatchObject({
+            handler: { kind: "bot", id: botId, name: "Bot" },
+          });
+          expect(yield* inboxStore.linksForDelegation(delegationId)).toMatchObject([
+            { threadId: "agent-thread" },
+          ]);
+          const store = h.runtime.existingStore()!;
+          expect(yield* store.listThreads(botId)).toEqual([]);
+          h.shells.set("agent-thread", { latestRunId: "agent-run", status: "completed" });
+          expect(
+            yield* h.bot.runTool({
+              bot: botId,
+              argv: ["thread", "read", "agent-thread"],
+              stdin: "",
+            }),
+          ).toContain("latest run");
+          expect(
+            (yield* httpFailure(
+              h.bot.runTool({
+                bot: botId,
+                argv: ["thread", "send", "agent-thread", "Take over"],
+                stdin: "",
+              }),
+            )).code,
+          ).toBe("tool_error");
+          expect(yield* store.queued(botId)).toMatchObject([
+            {
+              wakes: true,
+              text: expect.stringMatching(/followup\.assigned .*agent-thread.*Check the chart/),
+            },
+          ]);
+          expect(h.runs).toHaveLength(0);
+          yield* h.bot.setPaused({ botId, paused: false });
+          expect(h.runs).toHaveLength(1);
+          expect(h.packets[0]).toContain("agent-thread");
+          expect(h.packets[0]).toContain("draft <item>");
+        }),
+      ),
+  );
+
+  it.effect(
+    "forces approval for follow-up sends and keeps draft cards tied to the current draft",
+    () =>
+      withChat((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const store = h.runtime.existingStore()!;
+          const inbox = yield* Inbox.InboxOperations;
+          const inboxRuntime = yield* InboxRuntime;
+          yield* h.bot.setPaused({ botId, paused: true });
+          yield* h.bot.saveSettings({
+            botId,
+            settings: {
+              turnsPerDay: 100,
+              maxThreads: 3,
+              connectors: {
+                example: {
+                  enabled: true,
+                  permissions: { send: "allow" },
+                  config: { signature: "-- {bot}" },
+                },
+              },
+            },
+          });
+          const channelId = "example";
+          const conversationId = "c-dm-jordan";
+          const { delegationId, itemId } = yield* h.bot.assignFollowUp({
+            channelId,
+            conversationId,
+            anchorMessageId: "m-1",
+            scope: "chain",
+          });
+          const ref = { channelId, delegationId, botId };
+          const tool = (...argv: string[]) =>
+            h.bot.runTool({ bot: botId, argv: [channelId, ...argv], stdin: "" });
+          expect(yield* tool("send", "c-random", "Unrelated")).toContain("Sent as the user");
+          expect(yield* tool("send", conversationId, "Direct reply")).toContain(
+            "the user must approve",
+          );
+          expect(yield* tool("read", conversationId)).not.toContain("Direct reply");
+          const [direct] = yield* store.openQuestions(botId);
+          yield* h.bot.answerQuestion({ botId, questionId: direct!.id, approve: false });
+
+          expect(yield* tool("draft", String(itemId), "First draft")).toContain(
+            "the user must approve",
+          );
+          const [older] = yield* store.openQuestions(botId);
+          expect(yield* tool("draft", String(itemId), "--reply-to", "m-2", "New draft")).toContain(
+            "the user must approve",
+          );
+          const [current] = yield* store.openQuestions(botId);
+          expect(older?.id).not.toBe(current?.id);
+          expect(current).toMatchObject({
+            argv: [channelId, "send", conversationId, "--reply-to", "m-2", "-"],
+            stdin: "New draft",
+            text: expect.stringContaining("New draft\n\n-- Bot"),
+          });
+          expect(yield* inbox.readHandlerDraft(ref)).toMatchObject({
+            text: "New draft\n\n-- Bot",
+            replyToId: "m-2",
+          });
+          expect(
+            (yield* httpFailure(
+              h.bot.answerQuestion({ botId, questionId: older!.id, approve: true }),
+            )).code,
+          ).toBe("question_closed");
+
+          const version = (yield* inbox.readHandlerDraft(ref))!.version;
+          yield* inbox.send({
+            channelId,
+            conversationId,
+            delegationId,
+            draftVersion: version,
+            replyToId: "m-2",
+            text: "Inbox send",
+          });
+          expect(yield* inbox.readHandlerDraft(ref)).toBeNull();
+          yield* reconcileFollowUps(channelId);
+          expect(yield* store.openQuestions(botId)).toEqual([]);
+          expect(
+            (yield* httpFailure(
+              h.bot.answerQuestion({ botId, questionId: current!.id, approve: true }),
+            )).code,
+          ).toBe("question_closed");
+
+          yield* tool("draft", String(itemId), "Stale reply");
+          const [stale] = yield* store.openQuestions(botId);
+          const rejected = yield* h.bot.answerQuestion({
+            botId,
+            questionId: stale!.id,
+            approve: true,
+          });
+          expect(rejected).toMatchObject({
+            ok: false,
+            output: expect.stringContaining("the user wrote"),
+          });
+          expect(yield* inbox.readHandlerDraft(ref)).toMatchObject({
+            text: "Stale reply\n\n-- Bot",
+          });
+
+          yield* TestClock.adjust(1_795_824_000_001);
+          yield* tool("draft", String(itemId), "Approved reply");
+          const [approved] = yield* store.openQuestions(botId);
+          expect(
+            yield* h.bot.answerQuestion({ botId, questionId: approved!.id, approve: true }),
+          ).toMatchObject({ ok: true });
+          expect(yield* inbox.readHandlerDraft(ref)).toBeNull();
+          expect(yield* tool("read", conversationId, "--root", "m-1")).toContain("Approved reply");
+
+          yield* h.bot.runTool({ bot: botId, argv: ["item", "done", String(itemId)], stdin: "" });
+          yield* reconcileFollowUps(channelId);
+          expect((yield* inboxRuntime.store.getDelegation(delegationId))?.settledAt).toBeNull();
+          expect((yield* store.listItems(botId))[0]?.status).toBe("done");
+          yield* inbox.settle({ channelId, delegationId, settled: true });
+          yield* reconcileFollowUps(channelId);
+          expect((yield* store.listItems(botId))[0]?.status).toBe("done");
+          yield* inbox.settle({ channelId, delegationId, settled: false });
+          yield* reconcileFollowUps(channelId);
+          expect((yield* store.listItems(botId))[0]?.status).toBe("open");
+          expect(
+            (yield* store.queued(botId)).filter((event) =>
+              event.text.startsWith("followup.assigned"),
+            ),
+          ).toHaveLength(1);
+          expect(h.runs).toHaveLength(0);
+        }),
+      ),
   );
 
   it.effect("joins a message to the running turn when T3 steers it in", () =>
