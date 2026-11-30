@@ -63,6 +63,7 @@ import { BotUserMarkdown } from "./BotUserMarkdown";
 import { BotComposer } from "./BotComposer";
 import { botFileLink } from "./botFileLink";
 import { BotMessageAttachments } from "./BotMessageAttachments";
+import { BotMessageRenders } from "./BotMessageRenders";
 import { useBotThreadLinkStatus } from "./useBotThreadLinkStatus";
 import { botStepLabel } from "./botStep";
 import { useBotChatPaging } from "@t3tools/fork-client/useBotChatPaging";
@@ -496,6 +497,7 @@ function useMarkSeen(
 type ChatLineProps = {
   readonly message: ShownBotMessage;
   readonly environmentId: EnvironmentId;
+  readonly workThreadId: string | null;
   readonly onLinkPress: (href: string) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
 };
@@ -507,7 +509,6 @@ function ChatRow({
   ...lineProps
 }: Omit<ChatLineProps, "message"> & {
   readonly row: BotChatRow;
-  readonly workThreadId: string | null;
   readonly openThread: (threadId: string) => void;
 }) {
   if (row.kind === "event") {
@@ -565,7 +566,7 @@ function ChatRow({
           </Text>
         </ChatDivider>
       ) : null}
-      <ChatLine {...lineProps} message={row.message} />
+      <ChatLine {...lineProps} workThreadId={workThreadId} message={row.message} />
     </View>
   );
 }
@@ -633,14 +634,26 @@ function ChatLine(props: ChatLineProps) {
       </Text>
     );
   }
-  if (message.text === "") return null;
+  const renders = message.renders ?? [];
+  if (message.text === "" && renders.length === 0) return null;
   return (
-    <SelectableMarkdownText
-      markdown={message.text}
-      textStyle={nativeTextStyle}
-      onLinkPress={props.onLinkPress}
-      linkCustomization={linkCustomization}
-    />
+    <View className="gap-3">
+      {renders.length > 0 ? (
+        <BotMessageRenders
+          environmentId={props.environmentId}
+          workThreadId={props.workThreadId === null ? undefined : ThreadId.make(props.workThreadId)}
+          renders={renders}
+        />
+      ) : null}
+      {message.text !== "" ? (
+        <SelectableMarkdownText
+          markdown={message.text}
+          textStyle={nativeTextStyle}
+          onLinkPress={props.onLinkPress}
+          linkCustomization={linkCustomization}
+        />
+      ) : null}
+    </View>
   );
 }
 
