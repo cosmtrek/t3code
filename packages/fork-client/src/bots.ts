@@ -260,7 +260,7 @@ export function partitionBotNotebook(notebook: BotNotebook) {
   const open = notebook.items.filter((item) => item.status !== "done" && !item.setAside);
   const done = notebook.items
     .filter((item) => item.status === "done" || item.setAside)
-    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const threadsByItem = new Map(
     [...open, ...done].map((item) => [item.id, [] as NotebookThread[]]),
   );
@@ -282,8 +282,8 @@ export function partitionBotNotebook(notebook: BotNotebook) {
     open: open.map((item) => ({ item, threads: threadsByItem.get(item.id) ?? [] })),
     unlinked,
     /** Done work keeps every thread it ran, newest first. */
-    done: done.map((item) => ({ item, threads: (threadsByItem.get(item.id) ?? []).toReversed() })),
-    finished: finished.toReversed(),
+    done: done.map((item) => ({ item, threads: (threadsByItem.get(item.id) ?? []).reverse() })),
+    finished: finished.reverse(),
   };
 }
 

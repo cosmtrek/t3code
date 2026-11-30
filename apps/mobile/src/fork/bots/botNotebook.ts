@@ -13,10 +13,10 @@ export function botNotebookView(profile: BotProfile) {
   const profileEmpty = [
     !profile.role.trim() && "No role",
     profile.notebook.routines.length === 0 && "No routines",
-    profile.notebook.memory.length === 0 && "No memory",
-    profile.notes.length === 0 && "No notes",
     profile.skills.length === 0 && "No skills",
     connectors.length === 0 && "No connectors",
+    profile.notebook.memory.length === 0 && "No memory",
+    profile.notes.length === 0 && "No notes",
   ].filter((label) => label !== false);
   return {
     ...work,

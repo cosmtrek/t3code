@@ -496,3 +496,36 @@ it("keeps Done open with its item's threads and one panel width across panel tab
   await screen.getByRole("tab", { name: "Items" }).click();
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
 });
+
+it("lists the five newest notes until Show all, and folds Notes away from its title", async () => {
+  const botId = "notes-bot";
+  setup(botId, {
+    notes: Array.from({ length: 7 }, (_, index) => ({
+      name: `note-${index}.md`,
+      bytes: 10,
+      updatedAt: `2026-11-2${index}T10:00:00Z`,
+    })),
+  });
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await expect.element(screen.getByRole("button", { name: botId, exact: true })).toBeVisible();
+  if (!document.querySelector("aside")) {
+    await screen.getByRole("button", { name: botId, exact: true }).click();
+  }
+  await screen.getByRole("tab", { name: "Profile" }).click();
+  await expect.element(screen.getByText("note-6.md")).toBeVisible();
+  await expect.element(screen.getByText("note-2.md")).toBeVisible();
+  await expect.element(screen.getByText("note-1.md")).not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Show all" }).click();
+  await expect.element(screen.getByText("note-0.md")).toBeVisible();
+  await screen.getByRole("button", { name: "Show less" }).click();
+  await expect.element(screen.getByText("note-0.md")).not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Notes" }).click();
+  await expect.element(screen.getByText("note-6.md")).not.toBeInTheDocument();
+});

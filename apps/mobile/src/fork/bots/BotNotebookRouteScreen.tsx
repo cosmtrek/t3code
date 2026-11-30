@@ -367,7 +367,7 @@ function ItemsTab({
   );
   return (
     <>
-      <SettingsSection title={`In progress · ${view.inProgressCount}`}>
+      <SettingsSection title="In progress">
         {handbackError ? (
           <NotebookRow>
             <NotebookError message={handbackError} />
@@ -409,7 +409,7 @@ function ItemsTab({
           <NotebookRow>
             <FoldRow
               expanded={doneExpanded}
-              label={`Done · ${view.doneCount}`}
+              label="Done"
               onPress={() => onDoneExpandedChange(!doneExpanded)}
             />
           </NotebookRow>
@@ -445,9 +445,7 @@ function ItemsTab({
                     ) : null}
                   </View>
                   {threads.length > 0 ? (
-                    <View className="ms-1 border-s border-border-subtle ps-3">
-                      {threads.map(renderThread)}
-                    </View>
+                    <View className="ps-5">{threads.map(renderThread)}</View>
                   ) : null}
                 </NotebookRow>
               ))}
@@ -479,7 +477,7 @@ function ProfileTab({
     <>
       {profile.role.trim() ? <RoleSection key={profile.role} role={profile.role} /> : null}
       {notebook.routines.length > 0 ? (
-        <SettingsSection title={`Routines · ${notebook.routines.length}`}>
+        <SettingsSection title="Routines">
           {runError ? (
             <NotebookRow>
               <NotebookError message={runError} />
@@ -520,22 +518,8 @@ function ProfileTab({
           })}
         </SettingsSection>
       ) : null}
-      {notebook.memory.length > 0 ? <MemorySection memory={notebook.memory} /> : null}
-      {notes.length > 0 ? (
-        <SettingsSection title={`Notes · ${notes.length}`}>
-          {notes.map((note, index) => (
-            <NotebookRow key={note.name} divided={index > 0}>
-              <FileRow
-                title={note.name}
-                trailing={<Age at={note.updatedAt} />}
-                onPress={() => onOpenFile({ kind: "note", name: note.name, title: note.name })}
-              />
-            </NotebookRow>
-          ))}
-        </SettingsSection>
-      ) : null}
       {skills.length > 0 ? (
-        <SettingsSection title={`Skills · ${skills.length}`}>
+        <SettingsSection title="Skills">
           {skills.map((skill, index) => (
             <NotebookRow key={skill.path} divided={index > 0}>
               <FileRow
@@ -559,7 +543,7 @@ function ProfileTab({
         </SettingsSection>
       ) : null}
       {view.connectors.length > 0 ? (
-        <SettingsSection title={`Connectors · ${view.connectors.length}`}>
+        <SettingsSection title="Connectors">
           {view.connectors.map((connector, index) => {
             const status = CONNECTOR_STATUS[connector.status];
             return (
@@ -575,6 +559,8 @@ function ProfileTab({
           })}
         </SettingsSection>
       ) : null}
+      {notebook.memory.length > 0 ? <MemorySection memory={notebook.memory} /> : null}
+      {notes.length > 0 ? <NotesSection notes={notes} onOpenFile={onOpenFile} /> : null}
       <Text textRole="footnote" className="px-2 text-foreground-muted">
         {view.profileEmpty.length > 0 ? `${view.profileEmpty.join(" · ")}\n` : ""}
         Edit the role, memory and settings on desktop.
@@ -638,7 +624,8 @@ function ThreadRow({
   );
 }
 
-const MEMORY_PREVIEW_COUNT = 2;
+const MEMORY_PREVIEW_COUNT = 6;
+const NOTES_PREVIEW_COUNT = 5;
 
 /** Two lines, as on desktop; a tap shows the rest. */
 function ClampedNote({ text }: { readonly text: string }) {
@@ -657,7 +644,7 @@ function MemorySection({ memory }: { readonly memory: BotNotebook["memory"] }) {
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   const shown = expanded ? memory : memory.slice(0, MEMORY_PREVIEW_COUNT);
   return (
-    <SettingsSection title={`Memory · ${memory.length} · facts it found`}>
+    <SettingsSection title="Memory · facts it found">
       {shown.map((entry, index) => (
         <NotebookRow key={entry.id} divided={index > 0}>
           <SelectableMarkdownText
@@ -671,7 +658,41 @@ function MemorySection({ memory }: { readonly memory: BotNotebook["memory"] }) {
         <NotebookRow divided>
           <FoldRow
             expanded={expanded}
-            label={expanded ? "Show fewer" : `${memory.length - MEMORY_PREVIEW_COUNT} more`}
+            label={expanded ? "Show less" : "Show all"}
+            onPress={() => setExpanded(!expanded)}
+          />
+        </NotebookRow>
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+function NotesSection({
+  notes,
+  onOpenFile,
+}: {
+  readonly notes: BotProfile["notes"];
+  readonly onOpenFile: (file: NotebookFile) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const sorted = [...notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const shown = expanded ? sorted : sorted.slice(0, NOTES_PREVIEW_COUNT);
+  return (
+    <SettingsSection title="Notes">
+      {shown.map((note, index) => (
+        <NotebookRow key={note.name} divided={index > 0}>
+          <FileRow
+            title={note.name}
+            trailing={<Age at={note.updatedAt} />}
+            onPress={() => onOpenFile({ kind: "note", name: note.name, title: note.name })}
+          />
+        </NotebookRow>
+      ))}
+      {sorted.length > NOTES_PREVIEW_COUNT ? (
+        <NotebookRow divided>
+          <FoldRow
+            expanded={expanded}
+            label={expanded ? "Show less" : "Show all"}
             onPress={() => setExpanded(!expanded)}
           />
         </NotebookRow>

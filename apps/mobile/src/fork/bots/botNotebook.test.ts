@@ -63,7 +63,7 @@ it("counts finished-only work as Done and lists just the empty Profile sections"
   expect(view.doneCount).toBe(1);
   expect(view.finished.map((thread) => thread.threadId)).toEqual(["finished"]);
   expect(view.connectors.map((instance) => instance.id)).toEqual(["on"]);
-  expect(view.profileEmpty).toEqual(["No routines", "No memory", "No notes", "No skills"]);
+  expect(view.profileEmpty).toEqual(["No routines", "No skills", "No memory", "No notes"]);
 
   const empty = botNotebookView({
     ...profile,

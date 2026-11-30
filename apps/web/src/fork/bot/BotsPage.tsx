@@ -1196,33 +1196,72 @@ const PROFILE_ROW =
 
 function NotebookSection({
   title,
-  count,
   hint,
   action,
+  collapsed,
+  onCollapsedChange,
   children,
 }: {
   readonly title: string;
-  readonly count?: number;
   /** Who writes this part, shown beside its title. */
   readonly hint?: string;
   readonly action?: ReactNode;
+  /** With a change handler, the title folds the section away. */
+  readonly collapsed?: boolean;
+  readonly onCollapsedChange?: (collapsed: boolean) => void;
   readonly children?: ReactNode;
 }) {
+  const heading = (
+    <span className="flex min-w-0 items-baseline gap-1.5">
+      {title}
+      {hint ? <span className="font-normal text-muted-foreground">{hint}</span> : null}
+    </span>
+  );
   return (
-    <section className="flex flex-col gap-1.5 px-3">
+    <section className="flex flex-col gap-2 px-3">
       <div className="flex h-6 items-center gap-2">
-        <h3 className="flex flex-1 items-baseline gap-1.5 text-xs font-semibold">
-          {title}
-          {count !== undefined ? (
-            <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
-          ) : null}
-          {hint ? <span className="font-normal text-muted-foreground">{hint}</span> : null}
-        </h3>
+        {onCollapsedChange ? (
+          <button
+            type="button"
+            onClick={() => onCollapsedChange(!collapsed)}
+            aria-expanded={!collapsed}
+            className="-mx-1 flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 text-left text-xs font-semibold hover:bg-accent"
+          >
+            <ChevronDownIcon
+              aria-hidden
+              className={cn(
+                "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                collapsed && "-rotate-90",
+              )}
+            />
+            {heading}
+          </button>
+        ) : (
+          <h3 className="flex min-w-0 flex-1 text-xs font-semibold">{heading}</h3>
+        )}
         {action}
       </div>
-      {children}
+      {collapsed ? null : children}
     </section>
   );
+}
+
+/** A long list's first few rows, and the toggle that shows the rest. */
+function useShownRows<Row>(rows: ReadonlyArray<Row>, limit: number) {
+  const [all, setAll] = useState(false);
+  return {
+    shown: all ? rows : rows.slice(0, limit),
+    toggle:
+      rows.length > limit ? (
+        <button
+          type="button"
+          onClick={() => setAll(!all)}
+          className="cursor-pointer self-start text-xs text-muted-foreground hover:text-foreground"
+        >
+          {all ? "Show less" : "Show all"}
+        </button>
+      ) : null,
+  };
 }
 
 /** Rules match the timestamp divider; `!` beats the unlayered dark-mode chat-markdown rule meant for bubbles. */
@@ -1264,7 +1303,8 @@ function Collapsed({ children }: { readonly children: ReactNode }) {
 }
 
 /** Memory past this many notes waits behind "Show all"; the bot keeps it short by design. */
-const MEMORY_SHOWN = 5;
+const MEMORY_SHOWN = 6;
+const NOTES_SHOWN = 5;
 
 function MemoryList({
   memory,
@@ -1277,8 +1317,7 @@ function MemoryList({
   readonly onForget: (id: number) => void;
   readonly onMoveToRole: (id: number) => void;
 }) {
-  const [all, setAll] = useState(false);
-  const shown = all ? memory : memory.slice(0, MEMORY_SHOWN);
+  const { shown, toggle } = useShownRows(memory, MEMORY_SHOWN);
   return (
     <>
       <ul className="-mx-1.5 flex flex-col">
@@ -1292,15 +1331,42 @@ function MemoryList({
           />
         ))}
       </ul>
-      {memory.length > MEMORY_SHOWN ? (
-        <button
-          type="button"
-          onClick={() => setAll(!all)}
-          className="cursor-pointer self-start text-xs text-muted-foreground hover:text-foreground"
-        >
-          {all ? "Show fewer" : `Show all ${memory.length}`}
-        </button>
-      ) : null}
+      {toggle}
+    </>
+  );
+}
+
+/** Newest notes first; older ones wait behind "Show all". */
+function NoteList({
+  notes,
+  onOpen,
+}: {
+  readonly notes: BotProfile["notes"];
+  readonly onOpen: (name: string) => void;
+}) {
+  const { shown, toggle } = useShownRows(
+    notes.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    NOTES_SHOWN,
+  );
+  return (
+    <>
+      <div className="flex flex-col">
+        {shown.map((note) => (
+          <button
+            key={note.name}
+            type="button"
+            onClick={() => onOpen(note.name)}
+            className={cn(PROFILE_ROW, "flex items-center gap-1.5 text-sm")}
+          >
+            <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate">{note.name}</span>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {formatSince(note.updatedAt)}
+            </span>
+          </button>
+        ))}
+      </div>
+      {toggle}
     </>
   );
 }
@@ -1410,6 +1476,7 @@ function NotebookPanel({
   const { notebook, role } = detail;
   const [error, setError] = useState<string | null>(null);
   const [openFile, setOpenFile] = useState<OpenFile | null>(null);
+  const [notesCollapsed, setNotesCollapsed] = useState(false);
   // One action at a time: a second click while one runs would fire it twice.
   const [pending, setPending] = useState<string | null>(null);
   const post = async (key: string, path: string, body: Record<string, unknown>) => {
@@ -1438,21 +1505,21 @@ function NotebookPanel({
   const connectors = enabledBotConnectors(detail);
   const empty = [
     notebook.routines.length === 0 && "No routines",
-    notebook.memory.length === 0 && "No memory",
-    detail.notes.length === 0 && "No notes",
     detail.skills.length === 0 && "No skills",
     connectors.length === 0 && "No connectors",
+    notebook.memory.length === 0 && "No memory",
+    detail.notes.length === 0 && "No notes",
   ].filter((label) => label !== false);
 
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto py-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto py-4">
         {error ? <p className="px-3 text-xs text-destructive-foreground">{error}</p> : null}
         {view === "items" ? (
           <>
-            <NotebookSection title="In progress" count={open.length + unlinked.length}>
+            <NotebookSection title="In progress">
               {open.map(({ item, threads }) => (
-                <div key={item.id} className="flex flex-col gap-1.5 pb-1.5">
+                <div key={item.id} className="flex flex-col gap-1">
                   <div className="flex min-w-0 items-center gap-2 text-sm">
                     <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>
                     {item.status === "waiting" ? (
@@ -1472,7 +1539,7 @@ function NotebookPanel({
                     />
                   ) : null}
                   {threads.length > 0 ? (
-                    <div className="mt-0.5 flex flex-col gap-1">
+                    <div className="mt-0.5 flex flex-col ps-3">
                       {threads.map((thread) => (
                         <ThreadLink
                           key={thread.threadId}
@@ -1519,7 +1586,7 @@ function NotebookPanel({
           <>
             <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
             {notebook.routines.length > 0 ? (
-              <NotebookSection title="Routines" count={notebook.routines.length}>
+              <NotebookSection title="Routines">
                 {notebook.routines.map((routine) => {
                   const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
                   return (
@@ -1543,42 +1610,8 @@ function NotebookPanel({
                 })}
               </NotebookSection>
             ) : null}
-            {notebook.memory.length > 0 ? (
-              <NotebookSection
-                title="Memory"
-                count={notebook.memory.length}
-                hint="· facts it found"
-              >
-                <MemoryList
-                  memory={notebook.memory}
-                  busy={pending !== null}
-                  onForget={forget}
-                  onMoveToRole={(memoryId) =>
-                    void post(`memory:${memoryId}`, "/bots/memory/to-role", { memoryId })
-                  }
-                />
-              </NotebookSection>
-            ) : null}
-            {detail.notes.length > 0 ? (
-              <NotebookSection title="Notes" count={detail.notes.length}>
-                {detail.notes.map((note) => (
-                  <button
-                    key={note.name}
-                    type="button"
-                    onClick={() => setOpenFile({ kind: "note", name: note.name, title: note.name })}
-                    className={cn(PROFILE_ROW, "flex items-center gap-1.5 text-sm")}
-                  >
-                    <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">{note.name}</span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {formatSince(note.updatedAt)}
-                    </span>
-                  </button>
-                ))}
-              </NotebookSection>
-            ) : null}
             {detail.skills.length > 0 ? (
-              <NotebookSection title="Skills" count={detail.skills.length}>
+              <NotebookSection title="Skills">
                 {detail.skills.map((skill) => (
                   <button
                     key={skill.path}
@@ -1610,7 +1643,6 @@ function NotebookPanel({
             {connectors.length > 0 ? (
               <NotebookSection
                 title="Connectors"
-                count={connectors.length}
                 action={
                   <IconAction label="Connector settings" onClick={onOpenSettings}>
                     <SettingsIcon />
@@ -1625,6 +1657,30 @@ function NotebookPanel({
                     onOpen={onOpenSettings}
                   />
                 ))}
+              </NotebookSection>
+            ) : null}
+            {notebook.memory.length > 0 ? (
+              <NotebookSection title="Memory" hint="· facts it found">
+                <MemoryList
+                  memory={notebook.memory}
+                  busy={pending !== null}
+                  onForget={forget}
+                  onMoveToRole={(memoryId) =>
+                    void post(`memory:${memoryId}`, "/bots/memory/to-role", { memoryId })
+                  }
+                />
+              </NotebookSection>
+            ) : null}
+            {detail.notes.length > 0 ? (
+              <NotebookSection
+                title="Notes"
+                collapsed={notesCollapsed}
+                onCollapsedChange={setNotesCollapsed}
+              >
+                <NoteList
+                  notes={detail.notes}
+                  onOpen={(name) => setOpenFile({ kind: "note", name, title: name })}
+                />
               </NotebookSection>
             ) : null}
             {empty.length > 0 ? (
@@ -2296,60 +2352,53 @@ function DoneSection({
   readonly onShownChange: (shown: boolean) => void;
 }) {
   return (
-    <section className="flex flex-col gap-1.5 px-3">
-      <button
-        type="button"
-        onClick={() => onShownChange(!shown)}
-        aria-expanded={shown}
-        className="-mx-1 flex h-6 cursor-pointer items-center gap-1 rounded-md px-1 text-xs font-semibold hover:bg-accent"
-      >
-        <ChevronDownIcon
-          aria-hidden
-          className={cn(
-            "size-3.5 shrink-0 text-muted-foreground transition-transform",
-            !shown && "-rotate-90",
-          )}
-        />
-        Done
-        <span className="font-normal text-muted-foreground tabular-nums">
-          {items.length + threads.length}
-        </span>
-      </button>
-      {shown ? (
-        <>
-          {items.map(({ item, threads: itemThreads }) => (
-            <div key={item.id} className="flex flex-col gap-1">
-              <div className="flex min-w-0 items-center gap-2 text-xs">
-                <span className="min-w-0 flex-1 truncate text-muted-foreground">{item.title}</span>
-                <span className="shrink-0 text-muted-foreground tabular-nums">
+    <NotebookSection
+      title="Done"
+      collapsed={!shown}
+      onCollapsedChange={(collapsed) => onShownChange(!collapsed)}
+    >
+      <div className="flex flex-col">
+        {items.map(({ item, threads: itemThreads }) => (
+          <div key={item.id} className="flex flex-col">
+            <div className="group/done -mx-1.5 flex min-w-0 items-center gap-2 rounded-md px-1.5 py-0.5 text-xs hover:bg-accent/50">
+              <span className="min-w-0 flex-1 truncate text-muted-foreground">{item.title}</span>
+              {/* Both share one cell, so the row keeps its width when Reopen replaces the time. */}
+              <span className="grid shrink-0 grid-cols-1 grid-rows-1 justify-items-end">
+                <span
+                  className={cn(
+                    "col-start-1 row-start-1 text-muted-foreground tabular-nums",
+                    canReopenBotItem(item) &&
+                      "group-focus-within/done:invisible group-hover/done:invisible pointer-coarse:invisible",
+                  )}
+                >
                   {item.status === "done" ? shortSince(item.updatedAt) : "Set aside"}
                 </span>
                 {canReopenBotItem(item) ? (
-                  <Button
-                    size="xs"
-                    variant="outline"
+                  <button
+                    type="button"
                     disabled={rest.busy}
                     onClick={() => onReopen(item.id)}
+                    className="col-start-1 row-start-1 cursor-pointer text-foreground opacity-0 group-hover/done:opacity-100 hover:underline focus-visible:opacity-100 disabled:cursor-default disabled:text-muted-foreground pointer-coarse:opacity-100"
                   >
                     Reopen
-                  </Button>
+                  </button>
                 ) : null}
-              </div>
-              {itemThreads.length > 0 ? (
-                <div className="ms-1 flex flex-col gap-1 border-s ps-2.5">
-                  {itemThreads.map((thread) => (
-                    <ThreadLink key={thread.threadId} thread={thread} {...rest} />
-                  ))}
-                </div>
-              ) : null}
+              </span>
             </div>
-          ))}
-          {threads.map((thread) => (
-            <ThreadLink key={thread.threadId} thread={thread} {...rest} />
-          ))}
-        </>
-      ) : null}
-    </section>
+            {itemThreads.length > 0 ? (
+              <div className="flex flex-col ps-5">
+                {itemThreads.map((thread) => (
+                  <ThreadLink key={thread.threadId} thread={thread} {...rest} />
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ))}
+        {threads.map((thread) => (
+          <ThreadLink key={thread.threadId} thread={thread} {...rest} />
+        ))}
+      </div>
+    </NotebookSection>
   );
 }
 
@@ -2373,7 +2422,20 @@ function ThreadLink({
   const active = state === "active";
   const stopped = state === "stopped";
   return (
-    <div className="flex min-w-0 items-center gap-2 text-xs">
+    <div className="-mx-1.5 flex min-w-0 items-center gap-2 rounded-md px-1.5 py-0.5 text-xs hover:bg-accent/50">
+      <span
+        aria-hidden
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          thread.takenOver
+            ? "bg-warning"
+            : active
+              ? "bg-info"
+              : stopped
+                ? "bg-destructive"
+                : "bg-muted-foreground/40",
+        )}
+      />
       <Tooltip>
         <TooltipTrigger
           render={
@@ -2401,9 +2463,9 @@ function ThreadLink({
           Hand back
         </Button>
       ) : active ? (
-        <span className="shrink-0 text-info-foreground">Working</span>
+        <span className="shrink-0 text-info-foreground/80">Working</span>
       ) : stopped ? (
-        <span className="shrink-0 text-destructive-foreground">Stopped</span>
+        <span className="shrink-0 text-destructive-foreground/80">Stopped</span>
       ) : (
         <span className="shrink-0 text-muted-foreground tabular-nums">
           {shortSince(thread.createdAt)}
