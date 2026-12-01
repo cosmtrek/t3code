@@ -396,6 +396,42 @@ it("shows a routine run as one row and folds back-to-back quiet runs", () => {
   ]);
 });
 
+it("keeps an interleaved reply out of a newly queued or assigned routine card", () => {
+  const user = { ...said, role: "user", id: "u", turnRunId: "A" } as const;
+  const routine = {
+    ...said,
+    role: "event",
+    id: "first",
+    text: 'Routine "First" triggered',
+    turnRunId: "B",
+    event: { kind: "routine" },
+  } as const;
+  const reply = { ...said, id: "reply", text: "Answer", turnRunId: "A" } as const;
+  const secondRoutine = { ...routine, id: "second", text: 'Routine "Second" triggered' };
+  const report = { ...said, id: "report", text: "Report", turnRunId: "B" } as const;
+  expect(groupBotChat([user, { ...routine, turnRunId: null }, reply])).toMatchObject([
+    { kind: "message", message: user },
+    { kind: "routine", reports: [] },
+    { kind: "message", message: reply },
+  ]);
+  expect(groupBotChat([user, routine, reply, secondRoutine, report], "last")).toMatchObject([
+    { kind: "message", message: user },
+    { kind: "routine", id: routine.id, reports: [] },
+    { kind: "message", message: reply },
+    { kind: "routine", id: secondRoutine.id, reports: [report] },
+  ]);
+  expect(groupBotChat([routine, { ...report, turnAnswersUser: true }])).toMatchObject([
+    { kind: "routine", reports: [] },
+    { kind: "message", message: report },
+  ]);
+  const mixedUser = { ...user, turnRunId: "B" };
+  expect(groupBotChat([routine, mixedUser, report])).toMatchObject([
+    { kind: "routine", reports: [] },
+    { kind: "message", message: mixedUser },
+    { kind: "message", message: report },
+  ]);
+});
+
 it("includes a second date only when failures cross local midnight", () => {
   const first = "2026-11-29T20:21:00Z";
   const second = "2026-11-29T20:31:00Z";

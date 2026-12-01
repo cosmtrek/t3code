@@ -106,7 +106,11 @@ export type Action =
       readonly detail: string;
       readonly forceApproval?: boolean;
       /** `askedAt` is set when the user approved a question asked then. */
-      readonly run: (context: { readonly askedAt?: string; readonly draft?: DraftApproval }) => Run;
+      readonly run: (context: {
+        readonly askedAt?: string;
+        readonly draft?: DraftApproval;
+        readonly onSentReceipt?: () => void;
+      }) => Run;
     };
 
 export interface Connector {

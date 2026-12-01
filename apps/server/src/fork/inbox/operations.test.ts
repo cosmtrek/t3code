@@ -949,11 +949,7 @@ describe("delegating", () => {
       });
 
       yield* delegate({ anchorMessageId: "reply", scope: "range", modelSelection });
-      // The picked message gets the reaction, the sender's first when it is mine, never a second.
-      expect(h.posted).toEqual([
-        { conversationId: "c", messageId: "ask", key: "OK" },
-        { conversationId: "c", messageId: "late", key: "OK" },
-      ]);
+      expect(h.posted).toEqual([]);
     }),
   );
 

@@ -21,6 +21,7 @@ import {
   type OrchestrationV2RunStatus,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import { groupBotChat } from "@t3tools/fork-client/bots";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -1386,6 +1387,74 @@ describe("bot turns", () => {
     ),
   );
 
+  it.effect("attributes queued routine titles and reports to the run that consumed them", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const addRoutine = (title: string) =>
+          store.addRoutine(botId, {
+            title,
+            prompt: title,
+            schedule: { type: "daily", time: "09:00" },
+            nextDueAt: null,
+          });
+        const first = yield* addRoutine("First");
+        const second = yield* addRoutine("Second");
+        const fire = (routineId: number) => h.bot.runRoutineNow({ botId, routineId });
+        yield* h.sendAndDrain({ botId, text: "Question for A" });
+        yield* fire(first);
+        yield* fire(second);
+        const pending = (yield* store.chatPage(botId, 25)).chat;
+        expect(
+          pending.filter((line) => line.event?.kind === "routine").map((line) => line.turnRunId),
+        ).toEqual([null, null]);
+
+        yield* endRun(h, botId, 0, "Answer from A");
+        const { runId: firstRun } = h.runs[0]!;
+        const { runId: routineRun } = h.runs[1]!;
+        expect((yield* store.chatPage(botId, 25)).chat).toMatchObject([
+          { text: "Question for A", turnRunId: firstRun },
+          { text: 'Routine "First" run by hand', turnRunId: routineRun },
+          { text: 'Routine "Second" run by hand', turnRunId: routineRun },
+          { text: "Answer from A", turnRunId: firstRun, turnAnswersUser: true },
+        ]);
+        yield* h.bot.runTool({
+          bot: botId,
+          argv: ["say", "Progress from the routines"],
+          stdin: "",
+        });
+        yield* endRun(h, botId, 1, Bots.NO_REPLY);
+        const chat = (yield* store.chatPage(botId, 25)).chat;
+        expect(chat.at(-1)).toMatchObject({
+          text: "Progress from the routines",
+          turnRunId: routineRun,
+        });
+        expect(groupBotChat(chat)).toMatchObject([
+          { kind: "message", message: { text: "Question for A" } },
+          { kind: "routine", title: "First", reports: [] },
+          {
+            kind: "routine",
+            title: "Second",
+            quiet: false,
+            reports: [{ text: "Progress from the routines" }],
+          },
+          { kind: "message", message: { text: "Answer from A" } },
+        ]);
+
+        yield* h.bot.setPaused({ botId, paused: true });
+        yield* fire(first);
+        yield* fire(second);
+        yield* h.bot.setPaused({ botId, paused: false });
+        yield* endRun(h, botId, 2, Bots.NO_REPLY);
+        expect(groupBotChat((yield* store.chatPage(botId, 25)).chat).slice(-2)).toMatchObject([
+          { kind: "routine", title: "First", quiet: true, reports: [] },
+          { kind: "routine", title: "Second", quiet: true, reports: [] },
+        ]);
+      }),
+    ),
+  );
+
   it.effect("queues a thread's end for the bot and wakes it only as its follow-up says", () =>
     withHarness((h) =>
       Effect.gen(function* () {
@@ -2223,8 +2292,8 @@ describe("bot turns", () => {
           });
           const attempts = yield* Effect.all(
             [
-              h.bot.assignFollowUp({ ...target, note: "Check the chart" }),
-              h.bot.assignFollowUp({ ...target, note: "Check the chart" }),
+              h.bot.assignFollowUp({ ...target, pickedMessageId: "m-11", note: "Check the chart" }),
+              h.bot.assignFollowUp({ ...target, pickedMessageId: "m-11", note: "Check the chart" }),
             ],
             { concurrency: 2 },
           );
@@ -2238,6 +2307,23 @@ describe("bot turns", () => {
           ]);
           const store = h.runtime.existingStore()!;
           expect(yield* store.listThreads(botId)).toEqual([]);
+          expect(yield* store.listItems(botId)).toMatchObject([
+            { note: "Check the chart", initialInstructions: "Check the chart" },
+          ]);
+          expect(yield* store.recentChat(botId, 10)).toMatchObject([
+            {
+              role: "event",
+              text: "I saw the same on the staging cluster.",
+              event: {
+                kind: "handoff",
+                channelId: "example",
+                conversationId: "c-platform",
+                conversationName: "Platform team",
+                messageId: "m-11",
+                instructions: "Check the chart",
+              },
+            },
+          ]);
           h.shells.set("agent-thread", { latestRunId: "agent-run", status: "completed" });
           expect(
             yield* h.bot.runTool({
@@ -2435,6 +2521,11 @@ describe("bot turns", () => {
             text: "Inbox send",
           });
           expect(yield* inbox.readHandlerDraft(ref)).toBeNull();
+          expect(
+            (yield* store.recentChat(botId, 10)).filter((line) => line.event?.kind === "sent"),
+          ).toMatchObject([
+            { text: "Inbox send", event: { kind: "sent", channelId, conversationId } },
+          ]);
           yield* reconcileFollowUps(channelId);
           expect(yield* store.openQuestions(botId)).toEqual([]);
           expect(
@@ -2466,6 +2557,22 @@ describe("bot turns", () => {
           ).toMatchObject({ ok: true });
           expect(yield* inbox.readHandlerDraft(ref)).toBeNull();
           expect(yield* tool("read", conversationId, "--root", "m-1")).toContain("Approved reply");
+          const receipts = (yield* store.recentChat(botId, 10)).filter(
+            (line) => line.event?.kind === "sent",
+          );
+          expect(receipts).toMatchObject([
+            {
+              text: "Inbox send",
+              event: { kind: "sent", channelId, conversationId, messageId: expect.any(String) },
+            },
+            {
+              text: "Approved reply\n\n-- Bot",
+              event: { kind: "sent", channelId, conversationId, messageId: expect.any(String) },
+            },
+          ]);
+          expect((yield* store.queued(botId)).at(-1)?.text).toContain(
+            "The user already sees a Sent receipt in chat; no further confirmation is needed.",
+          );
 
           yield* h.bot.runTool({ bot: botId, argv: ["item", "done", String(itemId)], stdin: "" });
           yield* reconcileFollowUps(channelId);

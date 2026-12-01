@@ -92,6 +92,23 @@ describe("BotStore", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("keeps one Sent receipt when a confirmed message is recorded again", () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(":memory:");
+      const receipt = {
+        id: "sent",
+        botId: "bot",
+        role: "event",
+        text: "Sent text",
+        createdAt: AT,
+        event: { kind: "sent", channelId: "chat", conversationId: "room", messageId: "out" },
+      } as const;
+      expect(yield* store.addChat(receipt, true)).toBe(true);
+      expect(yield* store.addChat({ ...receipt, text: "Duplicate" }, true)).toBe(false);
+      expect((yield* store.chatPage("bot", 2)).chat).toMatchObject([receipt]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("keeps a scan's newer mention watermark when a due read finishes later", () =>
     Effect.gen(function* () {
       const store = yield* BotStore.make(":memory:");
@@ -279,7 +296,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(13);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(14);
           expect(
             raw.prepare("SELECT attachments FROM chat WHERE id = 'reply'").get()?.attachments,
           ).toBeNull();

@@ -10,8 +10,14 @@ export const Route = createFileRoute("/_chat/inbox")({
     const environmentId = text(raw.environmentId);
     const channelId = text(raw.channelId);
     const conversationId = text(raw.conversationId);
+    const messageId = text(raw.messageId);
     return environmentId && channelId && conversationId
-      ? { environmentId: EnvironmentId.make(environmentId), channelId, conversationId }
+      ? {
+          environmentId: EnvironmentId.make(environmentId),
+          channelId,
+          conversationId,
+          ...(messageId ? { messageId } : {}),
+        }
       : {};
   },
   component: InboxPage,

@@ -54,8 +54,15 @@ const readChain = (...args: Parameters<Inbox.InboxOperations["Service"]["readCha
   withInbox(Inbox.InboxOperations.use((inbox) => inbox.readChain(...args)));
 const readConversation = (query: URLSearchParams) =>
   withInbox(Inbox.InboxOperations.use((inbox) => inbox.readConversation(query)));
-const sendMessage = (body: unknown) =>
-  withInbox(Inbox.InboxOperations.use((inbox) => inbox.send(body)));
+const sendMessage = (
+  body: unknown,
+  approval?: Parameters<Inbox.InboxOperations["Service"]["sendAsApprovedBot"]>[1],
+) =>
+  withInbox(
+    Inbox.InboxOperations.use((inbox) =>
+      approval === undefined ? inbox.send(body) : inbox.sendAsApprovedBot(body, approval),
+    ),
+  );
 
 const clip = (text: string, chars: number) =>
   text.length > chars ? `${text.slice(0, chars)}… (cut)` : text;
@@ -397,6 +404,8 @@ export const sendAsUser = Effect.fn("ForkBot.sendAsUser")(function* (input: {
   readonly target: ChatTarget;
   readonly text: string;
   readonly replyToId?: string;
+  readonly onSentReceipt?: () => void;
+  readonly draft?: { readonly delegationId: string; readonly version: string };
 }) {
   const store = yield* (yield* BotRuntime).store;
   // People on the newest page, and whoever wrote the message it answers.
@@ -413,14 +422,25 @@ export const sendAsUser = Effect.fn("ForkBot.sendAsUser")(function* (input: {
       ]
     : [];
   const mentions = mentionsIn(input.text, known);
-  const sent = yield* sendMessage({
-    channelId: input.target.channel.id,
-    conversationId: input.target.conversationId,
-    ...(input.replyToId === undefined ? {} : { replyToId: input.replyToId }),
-    text: input.text,
-    format: "markdown",
-    ...(mentions.length === 0 ? {} : { mentions }),
-  });
+  const sent = yield* sendMessage(
+    {
+      channelId: input.target.channel.id,
+      conversationId: input.target.conversationId,
+      ...(input.replyToId === undefined ? {} : { replyToId: input.replyToId }),
+      text: input.text,
+      format: "markdown",
+      ...(mentions.length === 0 ? {} : { mentions }),
+      ...(input.draft === undefined
+        ? {}
+        : {
+            delegationId: input.draft.delegationId,
+            draftVersion: input.draft.version,
+          }),
+    },
+    input.onSentReceipt === undefined
+      ? undefined
+      : { botId: input.botId, onReceipt: input.onSentReceipt },
+  );
   yield* store.recordSent(
     input.botId,
     input.target.channel.id,

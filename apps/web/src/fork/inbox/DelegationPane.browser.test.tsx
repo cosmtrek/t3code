@@ -19,7 +19,7 @@ import {
 
 import { render } from "../../../test/render";
 import type { DelegationDetail, InboxMessage } from "../types";
-import { DelegationPane } from "./DelegationPane";
+import { BotFollowUpBadge, DelegationPane } from "./DelegationPane";
 import { DelegationActions } from "./InboxPage";
 
 vi.mock(
@@ -47,6 +47,7 @@ const profile = vi.hoisted(() => ({
         title: "Which one?",
         status: "open",
         note: "Checked both builds.\nThe second one is the fix.",
+        initialInstructions: "Check both builds.",
         updatedAt: "2026-11-30T10:05:00.000Z",
         setAside: false,
         followUp: { delegationId: "follow-up" },
@@ -106,7 +107,7 @@ const detail = (hasDraft: boolean): DelegationDetail => ({
 });
 
 describe("DelegationPane for a Bot follow-up", () => {
-  it("shows where it came from and how the bot stands", async () => {
+  it("shows where it came from and the latest progress", async () => {
     const onShowMessage = vi.fn();
     await using screen = await render(
       <DelegationPane
@@ -121,12 +122,42 @@ describe("DelegationPane for a Bot follow-up", () => {
     );
     await screen.getByRole("button", { name: /Ada.*Which one should ship\?/ }).click();
     expect(onShowMessage).toHaveBeenCalledOnce();
-    const status = screen.getByRole("region", { name: "Status" });
-    await expect.element(status.getByText("Working", { exact: true })).toBeVisible();
-    await expect.element(status.getByText(/The second one is the fix\./)).toBeVisible();
-    await expect
-      .element(status.getByRole("link", { name: "Continue in Ops" }))
-      .toHaveAttribute("href", expect.stringContaining("/bots"));
+    const brief = screen.getByRole("region", { name: "Latest brief" });
+    await expect.element(brief.getByText(/The second one is the fix\./)).toBeVisible();
+    await expect.element(brief.getByText("Picked up", { exact: true })).not.toBeInTheDocument();
+    await expect.element(brief.getByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("shows initial instructions while waiting for the first brief", async () => {
+    const item = profile.notebook.items[0]!;
+    const previous = item.note;
+    item.note = item.initialInstructions;
+    using _restore = {
+      [Symbol.dispose]: () => {
+        item.note = previous;
+      },
+    };
+    await using screen = await render(
+      <DelegationPane
+        environmentId={EnvironmentId.make("env")}
+        detail={detail(false)}
+        draftReply={null}
+        sendingOff={false}
+        onSendDraft={async () => null}
+        onDiscardDraft={() => {}}
+      />,
+    );
+    const brief = screen.getByRole("region", { name: "Latest brief" });
+    await expect.element(brief.getByText("Picked up", { exact: true })).toBeVisible();
+    await expect.element(brief.getByText(item.initialInstructions, { exact: true })).toBeVisible();
+  });
+
+  it("gives the draft badge priority over a completed item", async () => {
+    await using screen = await render(
+      <BotFollowUpBadge delegation={{ handlerStatus: "done", settledAt: null }} hasDraft />,
+    );
+    await expect.element(screen.getByText("Needs you", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("Done", { exact: true })).not.toBeInTheDocument();
   });
 
   it("asks for the draft as an approval, and edits it in the reply box", async () => {
@@ -142,12 +173,8 @@ describe("DelegationPane for a Bot follow-up", () => {
       />,
     );
     const draft = screen.getByRole("region", { name: "Draft reply" });
-    await expect.element(draft.getByText("Needs you", { exact: true })).toBeVisible();
-    await expect.element(draft.getByText("· Replying to Ada: Which one…")).toBeVisible();
-    // The draft says Needs you once; the status says how the bot's work stands.
-    await expect
-      .element(screen.getByRole("region", { name: "Status" }).getByText("Working", { exact: true }))
-      .toBeVisible();
+    await expect.element(draft.getByText("Needs you", { exact: true })).not.toBeInTheDocument();
+    await expect.element(draft.getByText("Replying to Ada: Which one…")).toBeVisible();
     await draft.getByRole("button", { name: "Send" }).click();
     expect(onSendDraft).toHaveBeenCalledWith("The second build.", false);
 

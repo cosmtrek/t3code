@@ -72,6 +72,24 @@ export interface BotQuestion {
   readonly expiresAt: string;
 }
 
+interface BotChatSource {
+  readonly channelId: string;
+  readonly conversationId: string;
+  readonly messageId: string;
+}
+
+export type BotChatEvent =
+  | { readonly kind: "routine" }
+  | { readonly kind: "routine-quiet" }
+  | (BotChatSource & {
+      readonly kind: "handoff";
+      readonly channelName: string;
+      readonly conversationName: string;
+      readonly instructions?: string;
+      readonly openUrl?: string;
+    })
+  | (BotChatSource & { readonly kind: "sent" });
+
 export interface BotChatMessage {
   readonly id: string;
   readonly seq?: number;
@@ -79,8 +97,10 @@ export interface BotChatMessage {
   readonly role: "user" | "bot" | "error" | "event";
   readonly text: string;
   readonly createdAt: string;
-  /** For a user message: the turn that took it; null while it waits for one. */
+  /** The turn that took this input or produced this output. */
   readonly turnRunId: string | null;
+  readonly turnAnswersUser?: boolean;
+  readonly event?: BotChatEvent;
   /** Pages its work thread showed with `html_render`, drawn above the text. */
   readonly renders?: ReadonlyArray<HtmlRenderReference>;
   readonly attachments?: ReadonlyArray<ChatAttachment>;
@@ -165,6 +185,8 @@ function sameChatMessage(previous: BotChatMessage, next: BotChatMessage): boolea
     previous.createdAt === next.createdAt &&
     previous.text === next.text &&
     previous.turnRunId === next.turnRunId &&
+    previous.turnAnswersUser === next.turnAnswersUser &&
+    JSON.stringify(previous.event) === JSON.stringify(next.event) &&
     JSON.stringify(previous.attachments) === JSON.stringify(next.attachments) &&
     JSON.stringify(previous.renders) === JSON.stringify(next.renders)
   );
@@ -214,6 +236,7 @@ export interface BotNotebook {
     readonly title: string;
     readonly status: "open" | "waiting" | "done";
     readonly note: string;
+    readonly initialInstructions?: string;
     readonly updatedAt: string;
     readonly setAside: boolean;
     /** Set for an inbox follow-up; once done it is settled and cannot reopen. */
@@ -423,6 +446,14 @@ export type ShownBotMessage = BotChatMessage & { readonly pending?: PendingBotMe
 export type BotChatRow =
   | { readonly kind: "message"; readonly message: ShownBotMessage; readonly timeBreak: boolean }
   | {
+      readonly kind: "handoff";
+      readonly id: string;
+      readonly message: BotChatMessage & {
+        readonly event: Extract<BotChatEvent, { readonly kind: "handoff" }>;
+      };
+    }
+  | { readonly kind: "sent"; readonly id: string; readonly message: BotChatMessage }
+  | {
       readonly kind: "event";
       readonly id: string;
       readonly text: string;
@@ -465,8 +496,40 @@ export function groupBotChat(
   groupKey: "first" | "last" = "first",
 ): ReadonlyArray<BotChatRow> {
   const rows: BotChatRow[] = [];
+  const userRuns = new Set<string>();
+  const quietRuns = new Set<string>();
+  const lastRoutine = new Map<string, string>();
+  const reportsByRun = new Map<string, BotChatMessage[]>();
+  for (const message of messages) {
+    const runId = message.turnRunId;
+    if (runId === null) continue;
+    if (message.role === "user" || message.turnAnswersUser) userRuns.add(runId);
+    if (message.role === "event" && ROUTINE_LINE.test(message.text)) {
+      lastRoutine.set(runId, message.id);
+    }
+    if (message.event?.kind === "routine-quiet") quietRuns.add(runId);
+    if (message.role === "bot") {
+      const reports = reportsByRun.get(runId) ?? [];
+      reports.push(message);
+      reportsByRun.set(runId, reports);
+    }
+  }
+
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]!;
+    const runId = message.turnRunId;
+    const event = message.event;
+    if (event?.kind === "handoff") {
+      rows.push({ kind: "handoff", id: message.id, message: { ...message, event } });
+      continue;
+    }
+    if (event?.kind === "sent") {
+      rows.push({ kind: "sent", id: message.id, message });
+      continue;
+    }
+    if (event?.kind === "routine-quiet") continue;
+    if (message.role === "bot" && runId !== null && lastRoutine.has(runId) && !userRuns.has(runId))
+      continue;
     if (message.role === "event") {
       const routine = ROUTINE_LINE.exec(message.text);
       if (routine === null) {
@@ -479,13 +542,20 @@ export function groupBotChat(
         continue;
       }
       const next = messages[index + 1];
-      const quiet = next?.role === "event" && next.text === QUIET_ROUTINE_LINE;
+      const attributed = event?.kind === "routine" || runId !== null;
+      const quiet = attributed
+        ? runId !== null && quietRuns.has(runId) && !userRuns.has(runId)
+        : next?.role === "event" && next.event === undefined && next.text === QUIET_ROUTINE_LINE;
       const reports: BotChatMessage[] = [];
-      if (quiet) {
+      if (attributed) {
+        if (runId !== null && lastRoutine.get(runId) === message.id && !userRuns.has(runId)) {
+          reports.push(...(reportsByRun.get(runId) ?? []));
+        }
+      } else if (quiet) {
         index++;
       } else {
         let report = next;
-        while (report?.role === "bot") {
+        while (report?.role === "bot" && report.turnRunId === null) {
           reports.push(report);
           index++;
           report = messages[index + 1];

@@ -192,6 +192,7 @@ export interface ToolCall {
   /** When the approved question was asked. */
   readonly askedAt?: string;
   readonly draft?: DraftApproval;
+  readonly onSentReceipt?: () => void;
 }
 
 /**
@@ -459,6 +460,7 @@ const connectorCommand = Effect.fn("ForkBot.connectorCommand")(function* (call: 
   return yield* action.run({
     ...(call.askedAt === undefined ? {} : { askedAt: call.askedAt }),
     ...(call.draft ? { draft: call.draft } : {}),
+    ...(call.onSentReceipt === undefined ? {} : { onSentReceipt: call.onSentReceipt }),
   });
 });
 
@@ -507,11 +509,18 @@ export const makeToolOperations = ({
         if (text === "" || text.length > SAY_CHARS)
           return yield* fail(`Say 1 to ${SAY_CHARS} characters.`);
         const said = { id: newId("msg"), botId, role: "bot" as const, text, createdAt: at };
-        const bot = yield* store.getBot(botId);
-        const turn = yield* store.getTurn(botId);
-        const posts = bot === null || turn === null ? [said] : yield* withShown(bot, turn, said);
-        for (const post of posts) yield* store.addChat(post);
-        yield* store.markSaid(botId);
+        yield* runtime.turnLock.withPermit(
+          Effect.gen(function* () {
+            const bot = yield* store.getBot(botId);
+            const turn = yield* store.getTurn(botId);
+            const posts =
+              bot === null || turn === null ? [said] : yield* withShown(bot, turn, said);
+            for (const post of posts) {
+              yield* store.addChat(turn === null ? post : { ...post, turnRunId: turn.runId });
+            }
+            yield* store.markSaid(botId);
+          }),
+        );
         runtime.publish(botId, "chat");
         return "Posted.";
       }
@@ -900,8 +909,12 @@ export const makeToolOperations = ({
       );
       return {};
     }
+    let showedReceipt = false;
     const outcome = yield* runTool({
       bot: question.botId,
+      onSentReceipt: () => {
+        showedReceipt = true;
+      },
       argv: question.argv,
       stdin: question.stdin,
       approved: true,
@@ -926,7 +939,11 @@ export const makeToolOperations = ({
     yield* notify(
       question.botId,
       outcome.ok
-        ? `The user approved your question ${question.id}, and it ran: ${outcome.output}`
+        ? `The user approved your question ${question.id}, and it ran: ${outcome.output}${
+            showedReceipt
+              ? " The user already sees a Sent receipt in chat; no further confirmation is needed."
+              : ""
+          }`
         : `The user approved your question ${question.id}, but it failed: ${outcome.output}`,
       true,
       "chat",

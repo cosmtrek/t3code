@@ -79,7 +79,12 @@ import {
   type ReplyTarget,
 } from "./ConversationPane";
 import { DelegateDialog, type DelegateTarget } from "./DelegateDialog";
-import { DelegationPane, ThreadStatus, useBlockedThreadIds } from "./DelegationPane";
+import {
+  BotFollowUpBadge,
+  DelegationPane,
+  ThreadStatus,
+  useBlockedThreadIds,
+} from "./DelegationPane";
 import {
   HandOffNoteDialog,
   HandToBot,
@@ -175,6 +180,7 @@ export interface InboxSearch {
   readonly environmentId?: EnvironmentId;
   readonly channelId?: string;
   readonly conversationId?: string;
+  readonly messageId?: string;
 }
 
 export function InboxPage() {
@@ -414,11 +420,11 @@ function EnvironmentInboxView({
     setDelegationId(null);
   };
   // Opening lands at the reading place, and restores or opens the follow-up beside it.
-  const selectConversation = (target: InboxConversation) => {
+  const selectConversation = (target: InboxConversation, messageId?: string) => {
     setConversationId(target.id);
     setOpened({ id: target.id, newSince: target.unread ? target.readThroughAt : null });
     forgetPlace(environmentId, target);
-    setFocus(null);
+    setFocus(messageId ? { messageId } : null);
     // Without room for both, the chat comes first; the follow-up opens from its header.
     const wide = (containerRef.current?.clientWidth ?? 0) >= WIDE_INBOX_PX;
     const nextDelegation = wide
@@ -440,7 +446,7 @@ function EnvironmentInboxView({
   const openRequested = useEffectEvent(() => {
     const target = conversations.find((candidate) => candidate.id === requested?.conversationId);
     setChannelId(channel.id);
-    if (target) selectConversation(target);
+    if (target) selectConversation(target, requested?.messageId);
     storeEnvironment(environmentId);
     void navigate({ to: "/inbox", search: {}, replace: true });
   });
@@ -728,9 +734,15 @@ function EnvironmentInboxView({
                     delegation.preview ??
                     "Delegation"}
                 </span>
-                {!delegation.handler &&
-                delegation.thread &&
-                delegation.thread.status !== "deleted" ? (
+                {delegation.handler ? (
+                  <BotFollowUpBadge
+                    delegation={delegation}
+                    hasDraft={draftReply !== null || delegation.hasDraft}
+                    paused={
+                      handlers.data?.bots.find(({ id }) => id === delegation.handler?.id)?.paused
+                    }
+                  />
+                ) : delegation.thread && delegation.thread.status !== "deleted" ? (
                   <ThreadStatus environmentId={environmentId} thread={delegation.thread} />
                 ) : null}
               </span>
@@ -778,14 +790,11 @@ function EnvironmentInboxView({
                     : {
                         text: draftReply.text,
                         target: draftReply.replyTo
-                          ? `${draftReply.replyTo.inThread === true ? "In thread to" : "Replying to"} ${draftReply.replyTo.quote}`
+                          ? `${!delegation.handler && draftReply.replyTo.inThread === true ? "In thread to" : "Replying to"} ${draftReply.replyTo.quote}`
                           : null,
                       }
                 }
                 onShowMessage={conversation ? () => showMessage(delegation) : undefined}
-                botPaused={
-                  handlers.data?.bots.find(({ id }) => id === delegation.handler?.id)?.paused
-                }
                 sendingOff={readOnly}
                 onDiscardDraft={() =>
                   void discardDraft(environmentId, delegation, detail.data!.draft!.trim()).then(

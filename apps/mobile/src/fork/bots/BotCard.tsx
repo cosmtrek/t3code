@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { MOBILE_SHAPE } from "../../lib/designTokens";
@@ -12,6 +12,7 @@ export function BotCard({
   title,
   note,
   time,
+  footerTime,
   headerAction,
   children,
   actions,
@@ -20,6 +21,7 @@ export function BotCard({
   readonly title: string;
   readonly note?: string | null;
   readonly time?: string;
+  readonly footerTime?: boolean;
   readonly headerAction?: ReactNode;
   readonly children?: ReactNode;
   readonly actions?: ReactNode;
@@ -28,7 +30,7 @@ export function BotCard({
     <View
       className={cn(
         "border-continuous bg-grouped-card",
-        children || actions ? "gap-2 px-3.5 py-3" : "px-3 py-1.5",
+        children || actions || footerTime ? "gap-2 px-3.5 py-3" : "px-3 py-1.5",
       )}
       style={{ borderRadius: GROUP_RADIUS }}
     >
@@ -44,7 +46,7 @@ export function BotCard({
             </Text>
           ) : null}
         </View>
-        {time ? (
+        {time && !footerTime ? (
           <Text
             numberOfLines={1}
             className="max-w-[55%] text-xs text-foreground-muted tabular-nums opacity-70"
@@ -55,25 +57,10 @@ export function BotCard({
         {headerAction}
       </View>
       {children}
+      {time && footerTime ? (
+        <Text className="text-xs text-foreground-muted tabular-nums opacity-70">{time}</Text>
+      ) : null}
       {actions ? <View className="flex-row items-center justify-end gap-2">{actions}</View> : null}
     </View>
-  );
-}
-
-export function BotCardPill({
-  label,
-  onPress,
-}: {
-  readonly label: string;
-  readonly onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={onPress}
-      className="shrink-0 rounded-full bg-row-hover px-2 py-1 active:opacity-70"
-    >
-      <Text className="text-xs text-foreground">{label}</Text>
-    </Pressable>
   );
 }

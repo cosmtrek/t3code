@@ -6,6 +6,7 @@ import "vite-plus/test/config";
 const reactTests = [
   "src/fork/bots/BotMessageAttachments.test.tsx",
   "src/fork/bots/BotMessageRenders.test.tsx",
+  "src/fork/bots/BotInboxCard.test.tsx",
   "src/features/browser/LocalPreviewRouteScreen.test.tsx",
   "src/features/threads/LinkedThreadSheet.test.tsx",
   "src/features/workflows/WorkflowStepCard.test.tsx",

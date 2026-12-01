@@ -18,22 +18,17 @@ import {
 import { useState, type ReactNode } from "react";
 
 import { resolveSidebarRowStatus, type SidebarThreadStatus } from "../../components/Sidebar.logic";
+import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
 import { useFormatTimestamp } from "../presentation";
 import { Collapsed } from "../ui/disclosure";
-import { CARD, CARD_ROW, PILL, SURFACE } from "../ui/styles";
+import { CARD, CARD_ROW, SURFACE } from "../ui/styles";
 import { useQuietThreadShells, useThreadShell, useThreadStatus } from "../../state/entities";
 import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
 import { useForkResource } from "../useForkResource";
-import type { DelegationDetail, InboxMessage, LinkedThread } from "../types";
-import {
-  botFollowUpWorkState,
-  gistOf,
-  nameOrUnknown,
-  skippedNotice,
-  type FollowUpMarkerState,
-} from "./inboxView";
+import type { DelegationDetail, InboxDelegation, InboxMessage, LinkedThread } from "../types";
+import { gistOf, nameOrUnknown, skippedNotice, type FollowUpMarkerState } from "./inboxView";
 import { ReplyBox, useSendKey } from "./ReplyBox";
 
 /** The sidebar's words, for when the thread is not in this client's sidebar state. */
@@ -101,7 +96,6 @@ export function DelegationPane({
   detail,
   draftReply,
   sendingOff,
-  botPaused,
   onShowMessage,
   onSendDraft,
   onDiscardDraft,
@@ -111,7 +105,6 @@ export function DelegationPane({
   /** The draft as it would go out, and where; null without one. */
   readonly draftReply: { readonly text: string; readonly target: string | null } | null;
   readonly sendingOff: boolean;
-  readonly botPaused?: boolean | undefined;
   /** Scrolls the chat to the follow-up's first message; absent without the chat beside it. */
   readonly onShowMessage?: (() => void) | undefined;
   /** Sends the reply, then settles the follow-up when asked; resolves with the error to show. */
@@ -140,7 +133,6 @@ export function DelegationPane({
         <BotFollowUp
           environmentId={environmentId}
           detail={detail}
-          paused={botPaused}
           draftReply={draftReply}
           canSend={!sendingOff && detail.canSend}
           onShowMessage={onShowMessage}
@@ -187,11 +179,48 @@ function DelegationThreadChat({ threadRef }: { readonly threadRef: ScopedThreadR
   );
 }
 
-/** A Bot follow-up: where it came from, what waits on the user, and how the bot stands. */
+export function BotFollowUpBadge({
+  delegation,
+  hasDraft,
+  paused,
+}: {
+  readonly delegation: Pick<InboxDelegation, "handlerStatus" | "settledAt">;
+  readonly hasDraft: boolean;
+  readonly paused?: boolean | undefined;
+}) {
+  if (hasDraft) {
+    return (
+      <Badge size="sm" variant="warning">
+        <span aria-hidden className="size-1.5 rounded-full bg-current" />
+        Needs you
+      </Badge>
+    );
+  }
+  if (delegation.settledAt !== null || delegation.handlerStatus === "done") {
+    return (
+      <Badge size="sm" variant="secondary">
+        Done
+      </Badge>
+    );
+  }
+  if (paused || delegation.handlerStatus === "waiting") {
+    return (
+      <Badge size="sm" variant="secondary">
+        {paused ? "Paused" : "Waiting"}
+      </Badge>
+    );
+  }
+  return (
+    <Badge size="sm" variant="info">
+      Working
+    </Badge>
+  );
+}
+
+/** A Bot follow-up: where it came from, what waits on the user, and its latest brief. */
 function BotFollowUp({
   environmentId,
   detail,
-  paused,
   draftReply,
   canSend,
   onShowMessage,
@@ -200,7 +229,6 @@ function BotFollowUp({
 }: {
   readonly environmentId: EnvironmentId;
   readonly detail: DelegationDetail;
-  readonly paused?: boolean | undefined;
   readonly draftReply: { readonly text: string; readonly target: string | null } | null;
   readonly canSend: boolean;
   readonly onShowMessage?: (() => void) | undefined;
@@ -226,10 +254,8 @@ function BotFollowUp({
   const origin =
     detail.messages.find((message) => message.id === delegation.anchorMessageId) ??
     detail.messages[0];
-  const workState = botFollowUpWorkState(delegation);
-  const showPaused = paused && delegation.settledAt === null;
-  const state = showPaused ? "delegated" : workState;
-  const label = showPaused ? "Paused" : workState === "delegated" ? "Waiting" : undefined;
+  const progress = item?.note.trim();
+  const pickedUp = !progress || progress === item?.initialInstructions;
 
   return (
     <div className="min-h-0 flex-1 overflow-auto px-4 py-4">
@@ -255,38 +281,35 @@ function BotFollowUp({
           />
         ) : null}
 
-        <PanelSection title="Status">
-          <div className={SURFACE}>
-            <div className="flex min-w-0 items-center gap-2 text-sm">
-              <FollowUpStateWord state={state} label={label} />
-              {item ? (
+        {item || profile.error ? (
+          <PanelSection title="Latest brief">
+            {item ? (
+              <div className={SURFACE}>
+                {pickedUp ? <p className="text-xs text-muted-foreground/70">Picked up</p> : null}
+                {(pickedUp ? item.initialInstructions : progress) ? (
+                  <Collapsed>
+                    <p
+                      className={cn(
+                        "text-sm whitespace-pre-wrap wrap-anywhere",
+                        pickedUp ? "text-muted-foreground/70" : "text-muted-foreground",
+                      )}
+                    >
+                      {pickedUp ? item.initialInstructions : progress}
+                    </p>
+                  </Collapsed>
+                ) : null}
                 <time
                   dateTime={item.updatedAt}
-                  className="ms-auto shrink-0 text-xs text-muted-foreground/70 tabular-nums"
+                  className="text-xs text-muted-foreground/70 tabular-nums"
                 >
                   {formatTimestamp(item.updatedAt)}
                 </time>
-              ) : null}
-            </div>
-            {item?.note ? (
-              <Collapsed>
-                <p className="text-sm whitespace-pre-wrap text-muted-foreground wrap-anywhere">
-                  {item.note}
-                </p>
-              </Collapsed>
-            ) : null}
-            {profile.error ? (
-              <p className="text-xs text-muted-foreground">{profile.error.message}</p>
-            ) : null}
-            <Link
-              className={cn(PILL, "mt-1 self-start")}
-              to="/bots"
-              search={{ environmentId, botId: bot.id }}
-            >
-              Continue in {bot.name}
-            </Link>
-          </div>
-        </PanelSection>
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">{profile.error?.message}</p>
+            )}
+          </PanelSection>
+        ) : null}
 
         {linked.length || workers.length ? (
           <PanelSection title="Threads">
@@ -433,6 +456,7 @@ function BotDraft({
         canSend={canSend}
         onSend={onSend}
         onDiscard={onDiscard}
+        hideNeedsYou
       />
     );
   }
@@ -444,13 +468,9 @@ function BotDraft({
   };
   return (
     <section aria-label="Draft reply" className={SURFACE}>
-      <h3 className="flex min-w-0 items-center gap-1.5 text-xs">
-        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
-        <span className="shrink-0 font-medium text-foreground">Needs you</span>
-        {target !== null ? (
-          <span className="min-w-0 truncate text-muted-foreground">· {target}</span>
-        ) : null}
-      </h3>
+      {target !== null ? (
+        <h3 className="min-w-0 truncate text-xs text-muted-foreground">{target}</h3>
+      ) : null}
       <Collapsed>
         <p className="text-sm whitespace-pre-wrap wrap-anywhere">{draft}</p>
       </Collapsed>
@@ -492,6 +512,7 @@ const LANE = "px-3 sm:px-12";
 
 /** The thread's draft, editable in place and sent from here. */
 function DraftReply({
+  hideNeedsYou = false,
   className,
   draft,
   target,
@@ -500,6 +521,7 @@ function DraftReply({
   onDiscard,
 }: {
   readonly className?: string;
+  readonly hideNeedsYou?: boolean;
   readonly draft: string;
   readonly target: string | null;
   readonly canSend: boolean;
@@ -538,12 +560,16 @@ function DraftReply({
           }
         }}
         above={
-          <div className="flex min-w-0 flex-col gap-1">
-            <h3 className="text-2xs text-muted-foreground/70">Needs you</h3>
-            {target !== null ? (
-              <p className="truncate text-xs text-muted-foreground">{target}</p>
-            ) : null}
-          </div>
+          hideNeedsYou && target === null ? undefined : (
+            <div className="flex min-w-0 flex-col gap-1">
+              {hideNeedsYou ? null : (
+                <h3 className="text-2xs text-muted-foreground/70">Needs you</h3>
+              )}
+              {target !== null ? (
+                <p className="truncate text-xs text-muted-foreground">{target}</p>
+              ) : null}
+            </div>
+          )
         }
         status={
           error !== null ? <span className="text-destructive-foreground">{error}</span> : null

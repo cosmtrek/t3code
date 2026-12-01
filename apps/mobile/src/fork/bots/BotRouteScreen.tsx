@@ -45,6 +45,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { IconButton } from "../../components/ui/IconButton";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -75,7 +76,8 @@ import { BotUserMarkdown } from "./BotUserMarkdown";
 import { BotAssistantMarkdown } from "./BotAssistantMarkdown";
 import { appendBotCitation } from "./botCitation";
 import { botDraftKey } from "./botDraftKey";
-import { BotCard, BotCardPill, GROUP_RADIUS } from "./BotCard";
+import { BotCard, GROUP_RADIUS } from "./BotCard";
+import { BotInboxCard } from "./BotInboxCard";
 import { failPendingBotSend, sendPendingBotMessage } from "./botComposerSend";
 import { BotComposer } from "./BotComposer";
 import { botFileLink } from "./botFileLink";
@@ -584,6 +586,9 @@ function ChatRow({
   readonly openThread: (threadId: string) => void;
 }) {
   const { workThreadId } = lineProps;
+  if (row.kind === "handoff" || row.kind === "sent") {
+    return <BotInboxCard row={row} time={chatTime(row.message.createdAt)} />;
+  }
   if (row.kind === "event") {
     return (
       <BotCard
@@ -595,7 +600,12 @@ function ChatRow({
   }
   const viewThread =
     workThreadId === null ? null : (
-      <BotCardPill label="View thread" onPress={() => openThread(workThreadId)} />
+      <IconButton
+        accessibilityLabel="Open thread"
+        icon="arrow.up.right.square"
+        tintColorClassName="accent-icon-muted"
+        onPress={() => openThread(workThreadId)}
+      />
     );
   if (row.kind === "routine") {
     const hasReports = row.reports.length > 0;
@@ -605,13 +615,13 @@ function ChatRow({
         title={row.title}
         note={botRoutineNote(row)}
         time={botFailureTime(row.start, row.end, chatTime, minuteTime)}
-        actions={
-          hasReports ? (
-            <>
-              <Button
-                size="compact"
-                tone="text"
-                label="Copy"
+        footerTime
+        headerAction={
+          <View className="flex-row items-center">
+            {hasReports ? (
+              <IconButton
+                icon="doc.on.doc"
+                tintColorClassName="accent-icon-muted"
                 accessibilityLabel="Copy report"
                 onPress={() =>
                   copyTextWithHaptic(
@@ -622,9 +632,9 @@ function ChatRow({
                   )
                 }
               />
-              {viewThread}
-            </>
-          ) : null
+            ) : null}
+            {viewThread}
+          </View>
         }
       >
         {hasReports ? (
@@ -643,6 +653,7 @@ function ChatRow({
         icon={<View className="size-1.5 rounded-full bg-danger" />}
         title={botFailureLabel(row.text, row.count)}
         time={botFailureTime(row.start, row.end, chatTime, minuteTime)}
+        footerTime
         headerAction={viewThread}
       />
     );

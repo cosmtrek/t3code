@@ -385,11 +385,14 @@ it("renders the routine report, failure and pause as Bot cards", async () => {
   await expect.element(report).toBeVisible();
   expect(report.element().closest('[data-assistant-citation-source="report"]')).not.toBeNull();
   await expect.element(routine.getByRole("button", { name: "Copy report" })).toBeVisible();
-  await expect.element(routine.getByRole("button", { name: "View thread" })).toBeVisible();
+  await expect.element(routine.getByRole("button", { name: "Open thread" })).toBeVisible();
 
   const failure = screen.getByRole("article", { name: "Could not start the turn." });
-  await expect.element(failure).toHaveClass("py-1.5");
-  await expect.element(failure.getByRole("button", { name: "View thread" })).toBeVisible();
+  await expect
+    .element(failure.getByRole("button", { name: "Copy report" }))
+    .not.toBeInTheDocument();
+  expect(failure.element().lastElementChild?.textContent).toBeTruthy();
+  await expect.element(failure.getByRole("button", { name: "Open thread" })).toBeVisible();
 
   const paused = screen.getByRole("article", { name: /^Paused\./ });
   await paused.getByRole("button", { name: "Resume" }).click();
@@ -397,6 +400,47 @@ it("renders the routine report, failure and pause as Bot cards", async () => {
     method: "POST",
     body: { botId, paused: false },
   });
+});
+
+it("renders Handoff with an Inbox message link and Sent with the confirmed outgoing text", async () => {
+  const botId = "inbox-cards";
+  const { messages } = setup(botId);
+  const source = { channelId: "lark", conversationId: "group", messageId: "source-message" };
+  messages.push(
+    {
+      id: "handoff",
+      role: "event",
+      text: "Question from Ada",
+      createdAt,
+      turnRunId: null,
+      event: {
+        kind: "handoff",
+        ...source,
+        channelName: "Lark",
+        conversationName: "Builds",
+        instructions: "Check both builds.",
+      },
+    },
+    {
+      id: "sent",
+      role: "event",
+      text: "The second build is ready.",
+      createdAt,
+      turnRunId: null,
+      event: { kind: "sent", ...source, messageId: "outgoing-message" },
+    },
+  );
+  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  const handoff = screen.getByRole("article", { name: "Handoff" });
+  await expect.element(handoff.getByText("Lark · Builds")).toBeVisible();
+  await expect.element(handoff.getByText("Question from Ada")).toBeVisible();
+  await expect.element(handoff.getByText("Check both builds.")).toBeVisible();
+  await expect
+    .element(handoff.getByRole("link", { name: "Open original message" }))
+    .toHaveAttribute("href", expect.stringContaining("messageId=source-message"));
+  const receipt = screen.getByRole("article", { name: "Sent" });
+  await expect.element(receipt.getByText("The second build is ready.")).toBeVisible();
+  expect(receipt.element().querySelector("time")?.dateTime).toBe(createdAt);
 });
 
 it("replaces the embedded thread tab, and the bot title opens and closes Profile", async () => {
@@ -443,7 +487,7 @@ it("replaces the embedded thread tab, and the bot title opens and closes Profile
   );
   const title = screen.getByRole("button", { name: botId, exact: true });
   await expect.element(screen.getByText("Turn failed ×2")).toBeVisible();
-  await screen.getByRole("button", { name: "View thread" }).click();
+  await screen.getByRole("button", { name: "Open thread" }).click();
   await expect.element(screen.getByText("Embedded work-one")).toBeVisible();
   const secondLink = screen.getByRole("button", { name: "Thread, Second work" });
   await expect.element(secondLink).toHaveAttribute("aria-description", "Ready");

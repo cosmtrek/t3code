@@ -71,6 +71,7 @@ import {
   type Bot,
   type BotSettings,
   type ChatMessage,
+  type NewChatMessage,
   type ConnectorSettings,
   type Turn,
   TERMINAL_RUN_STATUSES,
@@ -171,7 +172,7 @@ const assignFollowUp = Effect.fn("ForkBot.assignFollowUp")(function* (body: unkn
           message: "Choose a bot with this channel enabled.",
         });
 
-      const { delegation, links, untilMessageId } = yield* inbox.openFollowUp(input, {
+      const { delegation, links, untilMessageId, source } = yield* inbox.openFollowUp(input, {
         kind: "bot",
         id: bot.id,
         name: bot.name,
@@ -195,6 +196,19 @@ const assignFollowUp = Effect.fn("ForkBot.assignFollowUp")(function* (body: unkn
         note,
         yield* nowIso,
         (id) => followUpAssigned(id, followUp, note, toolCommand(runtime, bot.id)),
+        {
+          text: source?.preview ?? delegation.preview ?? "",
+          event: {
+            kind: "handoff",
+            channelId: followUp.channelId,
+            channelName: channel.config?.displayName ?? channel.name,
+            conversationId: followUp.conversationId,
+            conversationName: source?.name || followUp.conversationId,
+            messageId: source?.messageId ?? followUp.anchorMessageId,
+            ...(note === "" ? {} : { instructions: note }),
+            ...(source?.openUrl ? { openUrl: source.openUrl } : {}),
+          },
+        },
       );
       yield* inbox.refreshFollowUp(followUp.channelId, followUp.conversationId);
       return assigned;
@@ -1055,7 +1069,7 @@ const replyOf = Effect.fn("ForkBot.replyOf")(function* (
   return last?.text.trim() ?? null;
 });
 
-type ChatPost = Omit<ChatMessage, "turnRunId">;
+type ChatPost = NewChatMessage;
 
 /**
  * What the agent showed the user in the work thread (`html_render` pages, `send_to_user` text)
@@ -1163,23 +1177,27 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
         post === null ? null : { id: newId("msg"), botId, createdAt: yield* nowIso, ...post },
       );
       const owed = turn.answersUser && !turn.said && !silent && status === "completed";
-      const [latest] = yield* store.recentChat(botId, 1);
-      // A routine the turn ran ends its line in the chat, even when the bot had nothing to say.
-      const ranRoutine =
-        latest !== undefined &&
-        latest.id.startsWith(ROUTINE_EVENT_ID) &&
-        Date.parse(latest.createdAt) <= Date.parse(turn.startedAt);
-      const closing = (role: "error" | "event", text: string) =>
-        Effect.map(nowIso, (createdAt) => [{ id: newId("msg"), botId, role, text, createdAt }]);
+      const quiet =
+        status === "completed" &&
+        posts.length === 0 &&
+        !turn.answersUser &&
+        !turn.said &&
+        (yield* store.ranRoutine(botId, runId));
+      const closing = (post: Pick<ChatPost, "role" | "text" | "event">) =>
+        Effect.map(nowIso, (createdAt) => [{ id: newId("msg"), botId, createdAt, ...post }]);
       yield* store.endTurn(
         botId,
         runId,
         posts.length > 0
           ? posts
           : owed
-            ? yield* closing("error", "The turn ended without a reply.")
-            : status === "completed" && ranRoutine
-              ? yield* closing("event", "Nothing new to report")
+            ? yield* closing({ role: "error", text: "The turn ended without a reply." })
+            : quiet
+              ? yield* closing({
+                  role: "event",
+                  text: "Nothing new to report",
+                  event: { kind: "routine-quiet" },
+                })
               : [],
         yield* nowIso,
       );
@@ -1256,19 +1274,25 @@ const fireRoutine = Effect.fn("ForkBot.fireRoutine")(function* (
     DateTime.toEpochMillis(now) - DateTime.toEpochMillis(dueAt) > LATE_MS
       ? ` It was due at ${localTime(dueAt)} and starts late, at ${localTime(now)}.`
       : "";
-  yield* (yield* (yield* BotRuntime).store).addChat({
-    id: newId(ROUTINE_EVENT_ID),
-    botId,
-    role: "event",
-    text: `Routine "${routine.title}" ${manual ? "run by hand" : "triggered"}`,
-    createdAt: yield* nowIso,
-  });
-  yield* notify(
+  const runtime = yield* BotRuntime;
+  const store = yield* runtime.store;
+  const at = yield* nowIso;
+  yield* store.enqueue(
     botId,
     `Routine ${routine.id} "${routine.title}" is due.${late} ${routine.prompt}`,
     true,
-    manual ? "chat" : undefined,
+    at,
+    {
+      id: newId(ROUTINE_EVENT_ID),
+      botId,
+      role: "event",
+      text: `Routine "${routine.title}" ${manual ? "run by hand" : "triggered"}`,
+      createdAt: at,
+      event: { kind: "routine" },
+    },
   );
+  runtime.publish(botId, manual ? "chat" : undefined);
+  yield* wake(botId);
   return true;
 });
 

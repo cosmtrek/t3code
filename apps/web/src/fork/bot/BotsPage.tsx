@@ -7,9 +7,10 @@ import {
   type RuntimeMode,
 } from "@t3tools/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   BotMessageSquareIcon,
+  CheckIcon,
   ArrowUpToLineIcon,
   ChevronDownIcon,
   CircleAlertIcon,
@@ -486,9 +487,10 @@ function BotRoutineCard({
       title={row.title}
       note={botRoutineNote(row)}
       time={botCardTime(row.start, row.end)}
-      actions={
-        hasReports ? (
-          <>
+      footerTime
+      headerAction={
+        <div className="flex shrink-0 items-center gap-1">
+          {hasReports ? (
             <MessageCopyButton
               text={row.reports
                 .map((report) => report.text)
@@ -498,9 +500,9 @@ function BotRoutineCard({
               size="icon-xs"
               variant="ghost"
             />
-            {viewThread}
-          </>
-        ) : null
+          ) : null}
+          {viewThread}
+        </div>
       }
     >
       {hasReports ? (
@@ -511,6 +513,66 @@ function BotRoutineCard({
         </div>
       ) : null}
     </BotCard>
+  );
+}
+
+function BotInboxCard({
+  row,
+  environmentId,
+}: {
+  readonly row: Extract<BotChatRow, { kind: "handoff" | "sent" }>;
+  readonly environmentId: EnvironmentId;
+}) {
+  const formatTimestamp = useFormatTimestamp();
+  const preview = <p className="line-clamp-2 text-xs text-muted-foreground">{row.message.text}</p>;
+  if (row.kind === "sent") {
+    return (
+      <article aria-label="Sent" className={SURFACE}>
+        <div className="flex items-center gap-2">
+          <Badge variant="success" size="sm">
+            <CheckIcon />
+            Sent
+          </Badge>
+          <time
+            dateTime={row.message.createdAt}
+            className="text-xs text-muted-foreground/70 tabular-nums"
+          >
+            {formatTimestamp(row.message.createdAt)}
+          </time>
+        </div>
+        {preview}
+      </article>
+    );
+  }
+  const source = row.message.event;
+  return (
+    <article aria-label="Handoff" className={SURFACE}>
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-xs font-medium">
+          {source.channelName} · {source.conversationName}
+        </span>
+        <IconAction
+          label="Open original message"
+          render={
+            <Link
+              to="/inbox"
+              search={{
+                environmentId,
+                channelId: source.channelId,
+                conversationId: source.conversationId,
+                messageId: source.messageId,
+              }}
+            />
+          }
+        >
+          <ExternalLinkIcon />
+        </IconAction>
+      </div>
+      {preview}
+      {source.instructions ? (
+        <p className="text-xs whitespace-pre-wrap wrap-anywhere">{source.instructions}</p>
+      ) : null}
+    </article>
   );
 }
 
@@ -668,13 +730,9 @@ export function BotChat({
     workThreadId === null ? null : scopeThreadRef(environmentId, ThreadId.make(workThreadId));
 
   const viewThread = workThreadRef ? (
-    <button
-      type="button"
-      className={cn(PILL, "shrink-0")}
-      {...trigger((intent) => openThread(workThreadRef, intent))}
-    >
-      View thread
-    </button>
+    <IconAction label="Open thread" {...trigger((intent) => openThread(workThreadRef, intent))}>
+      <ExternalLinkIcon />
+    </IconAction>
   ) : null;
 
   return (
@@ -771,7 +829,9 @@ export function BotChat({
             ) : null}
             <MarkdownThreadChipContext value={{ Chip: BotThreadLink, onOpen: openChatThread }}>
               {groupBotChat(chat, "last").map((row) =>
-                row.kind === "event" ? (
+                row.kind === "handoff" || row.kind === "sent" ? (
+                  <BotInboxCard key={row.id} row={row} environmentId={environmentId} />
+                ) : row.kind === "event" ? (
                   <BotCard
                     key={row.id}
                     icon={<InfoIcon className="size-3.5" />}
@@ -795,6 +855,7 @@ export function BotChat({
                     icon={<span className="block size-1.5 rounded-full bg-destructive" />}
                     title={botFailureLabel(row.text, row.count)}
                     time={botCardTime(row.start, row.end)}
+                    footerTime
                     headerAction={viewThread}
                   />
                 ) : (
@@ -1052,7 +1113,7 @@ function WorkingRow({
           type="button"
           {...trigger((intent) => onOpen(ref, intent))}
           // The negative margin keeps the icon in line with "Working for" while the hover has room.
-          className="group -mx-1.5 flex w-fit max-w-[calc(100%+--spacing(3))] min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left text-xs transition-colors duration-120 outline-none enabled:hover:bg-foreground/5 enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="group -mx-1.5 flex w-fit enabled:cursor-pointer max-w-[calc(100%+--spacing(3))] min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left text-xs transition-colors duration-120 outline-none enabled:hover:bg-foreground/5 enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
           <WorkEntryIcon
             name={step?.icon ?? "message-circle"}

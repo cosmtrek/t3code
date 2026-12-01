@@ -193,7 +193,7 @@ const resolve: Connector["resolve"] = Effect.fn("ForkBot.chat.resolve")(function
         forceApproval: matching.some(({ open }) => open),
         what,
         detail: outgoing,
-        run: Effect.fn("ForkBot.chat.send")(function* ({ askedAt, draft }) {
+        run: Effect.fn("ForkBot.chat.send")(function* ({ askedAt, draft, onSentReceipt }) {
           if (askedAt !== undefined && (yield* userWroteSince(target, askedAt))) {
             return yield* toolError(
               `Not sent: the user wrote in "${target.name}" after you drafted this. Read it again and draft anew if it still needs saying. Your draft: ${text}`,
@@ -217,6 +217,15 @@ const resolve: Connector["resolve"] = Effect.fn("ForkBot.chat.resolve")(function
             botId: call.bot.id,
             target,
             text: approvedDraft?.text ?? outgoing,
+            ...(onSentReceipt === undefined ? {} : { onSentReceipt }),
+            ...(approvedDraft === undefined
+              ? {}
+              : {
+                  draft: {
+                    delegationId: approvedDraft.ref.delegationId,
+                    version: approvedDraft.version,
+                  },
+                }),
             ...(replyToId === undefined ? {} : { replyToId }),
           });
           for (const { ref, version } of versions.values()) {

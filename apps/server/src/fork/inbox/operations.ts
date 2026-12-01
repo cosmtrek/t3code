@@ -1304,7 +1304,7 @@ export const FollowUpInput = Schema.Struct({
   conversationId: Schema.String,
   /** For a chain, the root of the reply thread; the client picks it from the message. */
   anchorMessageId: Schema.String,
-  /** The message the user delegated from, inside a chain's thread; its sender gets the reaction. */
+  /** The message the user delegated from, inside a chain's thread. */
   pickedMessageId: Schema.optional(Schema.NullOr(Schema.String)),
   scope: Schema.Literals(["chain", "range"]),
   /** A range's last message; the newest one when left out. */
@@ -1465,28 +1465,6 @@ const readNewScope = Effect.fn("ForkInbox.readNewScope")(function* (
   };
 });
 
-/** Shows the sender the request was taken; a failure is logged and never fails the delegation. */
-const acknowledge = Effect.fn("ForkInbox.acknowledge")(function* (
-  channelId: string,
-  conversationId: string,
-  message: MessageType | undefined,
-  config: ChannelView["config"],
-) {
-  const key = config?.ackReaction;
-  if (!key || message === undefined) return;
-  // Some chat apps toggle a reaction: adding the user's own again would take it away.
-  if (message.reactions?.some((reaction) => reaction.key === key && reaction.includesSelf)) return;
-  const { hub } = yield* InboxRuntime;
-  yield* hub.postJson(channelId, "/reactions", { conversationId, messageId: message.id, key }).pipe(
-    Effect.catch((cause) =>
-      Effect.logWarning("The adapter did not add the delegation's reaction.", {
-        channelId,
-        error: cause._tag,
-      }),
-    ),
-  );
-});
-
 const openFollowUp = Effect.fn("ForkInbox.openFollowUp")(function* (
   input: typeof FollowUpInput.Type,
   handler: BotHandler,
@@ -1502,15 +1480,32 @@ const openFollowUp = Effect.fn("ForkInbox.openFollowUp")(function* (
   }
   const links = yield* runtime.store.linksForDelegation(delegationId);
   if (existing?.handler && existing.settledAt === null) {
-    return { delegationId, created: false, delegation: existing, links, untilMessageId: null };
+    return {
+      delegationId,
+      created: false,
+      delegation: existing,
+      links,
+      untilMessageId: null,
+      source: null,
+    };
   }
   const scope = existing ? existing.scope : input.scope;
+  const listing = yield* readChannel(input.channelId).pipe(
+    Effect.catchIf(
+      () => existing !== null,
+      () => Effect.succeed(null),
+    ),
+  );
+  const conversation = listing?.raw.find((entry) => entry.id === input.conversationId);
+  let origin: MessageType | undefined;
+  const sourceMessage = (messages: ReadonlyArray<MessageType>) =>
+    messages.find((message) => message.id === input.pickedMessageId) ??
+    messages.find((message) => message.id === input.anchorMessageId);
   let untilAt = existing?.untilAt ?? null;
   let untilMessageId = input.untilMessageId ?? null;
   let preview = existing?.preview ?? null;
   if (existing === null) {
-    const listing = yield* readChannel(input.channelId);
-    if (!listing.raw.some((conversation) => conversation.id === input.conversationId)) {
+    if (conversation === undefined) {
       return yield* missingDelegation();
     }
     const scoped = yield* readNewScope(input);
@@ -1522,9 +1517,15 @@ const openFollowUp = Effect.fn("ForkInbox.openFollowUp")(function* (
     }
     untilAt = scoped.untilAt;
     untilMessageId = input.scope === "range" ? scoped.messages.at(-1)!.id : null;
+    origin = sourceMessage(scoped.messages);
     preview = clipPreview(
       scoped.messages.find((message) => message.id === input.anchorMessageId) ?? scoped.messages[0],
     );
+  } else if (conversation) {
+    const scoped = yield* readScope(existing, conversation.kind, { cacheMs: 5_000 }).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (scoped !== null) origin = sourceMessage(scoped.messages);
   }
   yield* runtime.store.saveDelegation({
     id: delegationId,
@@ -1539,7 +1540,19 @@ const openFollowUp = Effect.fn("ForkInbox.openFollowUp")(function* (
   });
   const delegation = yield* runtime.store.getDelegation(delegationId);
   if (delegation === null) return yield* missingDelegation();
-  return { delegationId, created: existing === null, delegation, links, untilMessageId };
+  return {
+    delegationId,
+    created: existing === null,
+    delegation,
+    links,
+    untilMessageId,
+    source: {
+      name: conversation?.name,
+      openUrl: origin?.openUrl,
+      messageId: origin?.id ?? delegation.anchorMessageId,
+      preview: origin === undefined ? delegation.preview : clipPreview(origin),
+    },
+  };
 });
 
 interface HandlerDraft {
@@ -1846,8 +1859,6 @@ const delegate = Effect.fn("ForkInbox.delegate")(function* (body: unknown) {
     });
     if (replacing !== null) {
       yield* runtime.store.detachLink(delegationId, replacing.threadId, "replaced", at);
-    } else {
-      yield* acknowledge(input.channelId, input.conversationId, request, channel.config);
     }
     return { threadId: result.threadId, projectId: project.id };
   });
@@ -1912,7 +1923,12 @@ function mentionsToSend(text: string, mentions: ReadonlyArray<Mention>): Readonl
     .slice(0, MAX_MENTIONS);
 }
 
-const send = Effect.fn("ForkInbox.send")(function* (body: unknown) {
+interface ApprovedBotSend {
+  readonly botId: string;
+  readonly onReceipt: () => void;
+}
+
+const send = Effect.fn("ForkInbox.send")(function* (body: unknown, approval?: ApprovedBotSend) {
   const input = yield* decodeSendInput(body).pipe(
     Effect.mapError((cause) => badRequest("The message is missing fields.", undefined, cause)),
   );
@@ -2003,9 +2019,46 @@ const send = Effect.fn("ForkInbox.send")(function* (body: unknown) {
       .filter((attachment) => failed.has(attachment.uploadId))
       .map((attachment) => attachment.name),
   };
+  const sentAt = DateTime.formatIso(yield* DateTime.now);
+  const botId = handler?.id ?? approval?.botId;
+  if (botId !== undefined) {
+    const bots = yield* BotRuntime;
+    const store = bots.existingStore();
+    if (store !== null) {
+      const id = `msg_sent_${JSON.stringify([input.channelId, messageId])}`;
+      const recorded = yield* store
+        .addChat(
+          {
+            id,
+            botId,
+            role: "event",
+            text,
+            createdAt: sentAt,
+            event: {
+              kind: "sent",
+              channelId: input.channelId,
+              conversationId: input.conversationId,
+              messageId,
+            },
+          },
+          true,
+        )
+        .pipe(
+          Effect.as(true),
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not record a Bot send receipt.", { cause }).pipe(
+              Effect.as(false),
+            ),
+          ),
+        );
+      if (recorded) {
+        bots.publish(botId, "chat");
+        approval?.onReceipt();
+      }
+    }
+  }
   if (delegationId === null) return { ...outcome, archived: null };
   // The message went out either way; a failed copy is reported, never retried by resending.
-  const sentAt = DateTime.formatIso(yield* DateTime.now);
   const archived = yield* contextFiles
     .recordSent({
       itemDir: NodePath.join(runtime.itemsDir, delegationId),
@@ -2184,7 +2237,8 @@ const make = Effect.gen(function* () {
     readHandlerDraft: bind(readHandlerDraft),
     writeHandlerDraft: bind(writeHandlerDraft),
     clearHandlerDraft: bind(clearHandlerDraft),
-    send: bind(send),
+    send: (body: unknown) => bind(send)(body),
+    sendAsApprovedBot: (body: unknown, approval: ApprovedBotSend) => bind(send)(body, approval),
     upload: bind(upload),
     discardDraft: bind(discardDraft),
   };
