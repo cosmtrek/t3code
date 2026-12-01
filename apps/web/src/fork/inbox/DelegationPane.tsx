@@ -20,11 +20,14 @@ import { useState, type ReactNode } from "react";
 import { resolveSidebarRowStatus, type SidebarThreadStatus } from "../../components/Sidebar.logic";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
+import { useFormatTimestamp } from "../presentation";
+import { Collapsed } from "../ui/disclosure";
+import { CARD, CARD_ROW, PILL, SURFACE } from "../ui/styles";
 import { useQuietThreadShells, useThreadShell } from "../../state/entities";
 import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
 import { useForkResource } from "../useForkResource";
-import type { DelegationDetail, LinkedThread } from "../types";
-import { skippedNotice } from "./inboxView";
+import type { DelegationDetail, InboxMessage, LinkedThread } from "../types";
+import { gistOf, nameOrUnknown, skippedNotice, type FollowUpMarkerState } from "./inboxView";
 import { ReplyBox, useSendKey } from "./ReplyBox";
 
 /** The sidebar's words, for when the thread is not in this client's sidebar state. */
@@ -93,6 +96,7 @@ export function DelegationPane({
   draftReply,
   sendingOff,
   botPaused,
+  onShowMessage,
   onSendDraft,
   onDiscardDraft,
 }: {
@@ -102,6 +106,8 @@ export function DelegationPane({
   readonly draftReply: { readonly text: string; readonly target: string | null } | null;
   readonly sendingOff: boolean;
   readonly botPaused?: boolean | undefined;
+  /** Scrolls the chat to the follow-up's first message; absent without the chat beside it. */
+  readonly onShowMessage?: (() => void) | undefined;
   /** Sends the reply, then settles the follow-up when asked; resolves with the error to show. */
   readonly onSendDraft: (text: string, settle: boolean) => Promise<string | null>;
   readonly onDiscardDraft: () => void;
@@ -127,44 +133,71 @@ export function DelegationPane({
         </p>
       ))}
 
-      {draftReply !== null ? (
-        // A draft the thread rewrites replaces what the user had changed.
-        <DraftReply
-          key={detail.draftVersion ?? draftReply.text}
-          draft={draftReply.text}
-          target={draftReply.target}
-          canSend={!sendingOff && detail.canSend}
-          onSend={onSendDraft}
-          onDiscard={onDiscardDraft}
-        />
-      ) : null}
-
       {detail.delegation.handler ? (
-        <BotFollowUp environmentId={environmentId} detail={detail} paused={botPaused} />
-      ) : threadRef !== null && shell !== null ? (
-        <EmbeddedThreadChat threadRef={threadRef} />
-      ) : thread !== null ? (
-        <p className={cn(LANE, "py-3 text-sm text-muted-foreground")}>The thread was deleted.</p>
-      ) : null}
+        <BotFollowUp
+          environmentId={environmentId}
+          detail={detail}
+          paused={botPaused}
+          draftReply={draftReply}
+          canSend={!sendingOff && detail.canSend}
+          onShowMessage={onShowMessage}
+          onSendDraft={onSendDraft}
+          onDiscardDraft={onDiscardDraft}
+        />
+      ) : (
+        <>
+          {draftReply !== null ? (
+            // A draft the thread rewrites replaces what the user had changed.
+            <DraftReply
+              key={detail.draftVersion ?? draftReply.text}
+              className={cn(LANE, "border-b border-border/70 py-3")}
+              draft={draftReply.text}
+              target={draftReply.target}
+              canSend={!sendingOff && detail.canSend}
+              onSend={onSendDraft}
+              onDiscard={onDiscardDraft}
+            />
+          ) : null}
+          {threadRef !== null && shell !== null ? (
+            <EmbeddedThreadChat threadRef={threadRef} />
+          ) : thread !== null ? (
+            <p className={cn(LANE, "py-3 text-sm text-muted-foreground")}>
+              The thread was deleted.
+            </p>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
 
+/** A Bot follow-up: where it came from, what waits on the user, and how the bot stands. */
 function BotFollowUp({
   environmentId,
   detail,
   paused,
+  draftReply,
+  canSend,
+  onShowMessage,
+  onSendDraft,
+  onDiscardDraft,
 }: {
   readonly environmentId: EnvironmentId;
   readonly detail: DelegationDetail;
   readonly paused?: boolean | undefined;
+  readonly draftReply: { readonly text: string; readonly target: string | null } | null;
+  readonly canSend: boolean;
+  readonly onShowMessage?: (() => void) | undefined;
+  readonly onSendDraft: (text: string, settle: boolean) => Promise<string | null>;
+  readonly onDiscardDraft: () => void;
 }) {
+  const formatTimestamp = useFormatTimestamp();
   const { delegation } = detail;
-  const botId = delegation.handler!.id;
+  const bot = delegation.handler!;
   const profile = useForkResource<BotProfile>(
     environmentId,
-    `/bots/profile?botId=${encodeURIComponent(botId)}`,
-    (event) => invalidatesBot(event, botId, "profile"),
+    `/bots/profile?botId=${encodeURIComponent(bot.id)}`,
+    (event) => invalidatesBot(event, bot.id, "profile"),
   );
   const item = profile.data?.notebook.items.findLast(
     (entry) => entry.followUp?.delegationId === delegation.id,
@@ -174,76 +207,274 @@ function BotFollowUp({
     : detail.previousThreads;
   const workers =
     profile.data?.notebook.threads.filter((thread) => thread.itemId === item?.id) ?? [];
-  const progress =
+  const origin =
+    detail.messages.find((message) => message.id === delegation.anchorMessageId) ??
+    detail.messages[0];
+  // The draft card above says Needs you, so this says only how the bot's work stands.
+  const [state, label]: readonly [FollowUpMarkerState, string] =
     delegation.settledAt !== null
-      ? "Settled"
+      ? ["done", "Done"]
       : paused
-        ? "Paused"
+        ? ["delegated", "Paused"]
         : item?.status === "done"
-          ? "Done"
+          ? ["done", "Done"]
           : item?.status === "waiting"
-            ? "Waiting"
-            : "In progress";
+            ? ["delegated", "Waiting"]
+            : ["working", "Working"];
 
   return (
-    <div className={cn(LANE, "min-h-0 overflow-auto py-3")}>
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-sm font-medium">{progress}</p>
-        <Button
-          size="xs"
-          variant="outline"
-          render={<Link to="/bots" search={{ environmentId, botId }} />}
+    <div className="min-h-0 flex-1 overflow-auto px-4 py-4">
+      <div className="flex flex-col gap-5">
+        {origin ? (
+          <PanelSection title="From message">
+            <FromMessage
+              message={origin}
+              more={detail.messages.length - 1}
+              onShow={onShowMessage}
+            />
+          </PanelSection>
+        ) : null}
+
+        {draftReply !== null ? (
+          <BotDraft
+            key={detail.draftVersion ?? draftReply.text}
+            draft={draftReply.text}
+            target={draftReply.target}
+            canSend={canSend}
+            onSend={onSendDraft}
+            onDiscard={onDiscardDraft}
+          />
+        ) : null}
+
+        <PanelSection title="Status">
+          <div className={SURFACE}>
+            <div className="flex min-w-0 items-center gap-2 text-sm">
+              <FollowUpStateWord state={state} label={label} />
+              {item ? (
+                <time
+                  dateTime={item.updatedAt}
+                  className="ms-auto shrink-0 text-xs text-muted-foreground/70 tabular-nums"
+                >
+                  {formatTimestamp(item.updatedAt)}
+                </time>
+              ) : null}
+            </div>
+            {item?.note ? (
+              <Collapsed>
+                <p className="text-sm whitespace-pre-wrap text-muted-foreground wrap-anywhere">
+                  {item.note}
+                </p>
+              </Collapsed>
+            ) : null}
+            {profile.error ? (
+              <p className="text-xs text-muted-foreground">{profile.error.message}</p>
+            ) : null}
+            <Link
+              className={cn(PILL, "mt-1 self-start")}
+              to="/bots"
+              search={{ environmentId, botId: bot.id }}
+            >
+              Continue in {bot.name}
+            </Link>
+          </div>
+        </PanelSection>
+
+        {linked.length || workers.length ? (
+          <PanelSection title="Threads">
+            <ul aria-label="Follow-up threads" className={CARD}>
+              {linked.map((thread) => (
+                <li key={thread.threadId}>
+                  {thread.status === "deleted" ? (
+                    <span className={cn(CARD_ROW, "text-sm text-muted-foreground")}>
+                      <span className="min-w-0 flex-1 truncate">
+                        {thread.title ?? "Agent thread"}
+                      </span>
+                    </span>
+                  ) : (
+                    <Link
+                      className={cn(CARD_ROW, "text-sm")}
+                      to="/$environmentId/$threadId"
+                      params={{ environmentId, threadId: ThreadId.make(thread.threadId) }}
+                    >
+                      <span className="min-w-0 flex-1 truncate">
+                        {thread.title ?? "Agent thread"}
+                      </span>
+                      <ThreadStatus environmentId={environmentId} thread={thread} />
+                    </Link>
+                  )}
+                </li>
+              ))}
+              {workers.map((thread) => (
+                <li key={thread.threadId}>
+                  <Link
+                    className={cn(CARD_ROW, "text-sm")}
+                    to="/$environmentId/$threadId"
+                    params={{ environmentId, threadId: ThreadId.make(thread.threadId) }}
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {thread.title ?? "Worker thread"}
+                    </span>
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {thread.takenOver
+                        ? "Taken over"
+                        : botNotebookThreadState(thread.status) === "active"
+                          ? "Working"
+                          : botNotebookThreadState(thread.status) === "stopped"
+                            ? "Stopped"
+                            : "Finished"}
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </PanelSection>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function PanelSection({
+  title,
+  children,
+}: {
+  readonly title: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <section aria-label={title} className="flex min-w-0 flex-col gap-1.5">
+      <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+/** The message the follow-up started from; the whole card takes the chat back to it. */
+function FromMessage({
+  message,
+  more,
+  onShow,
+}: {
+  readonly message: InboxMessage;
+  readonly more: number;
+  readonly onShow?: (() => void) | undefined;
+}) {
+  const formatTimestamp = useFormatTimestamp();
+  const content = (
+    <>
+      <span className="flex min-w-0 items-baseline gap-2 text-xs">
+        <span className="truncate font-medium text-foreground">
+          {nameOrUnknown(message.author.name)}
+        </span>
+        <time
+          dateTime={message.createdAt}
+          className="shrink-0 text-muted-foreground/70 tabular-nums"
         >
-          Open Bot
+          {formatTimestamp(message.createdAt)}
+        </time>
+      </span>
+      <span className="line-clamp-3 text-sm text-muted-foreground wrap-anywhere">
+        {gistOf(message)}
+      </span>
+      {more > 0 ? (
+        <span className="text-xs text-muted-foreground/70">
+          {more === 1 ? "and 1 more message" : `and ${more} more messages`}
+        </span>
+      ) : null}
+    </>
+  );
+  return onShow ? (
+    <button
+      type="button"
+      className={cn(
+        SURFACE,
+        "cursor-pointer gap-1 text-left transition-colors duration-120 outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+      )}
+      onClick={onShow}
+    >
+      {content}
+    </button>
+  ) : (
+    <div className={cn(SURFACE, "gap-1")}>{content}</div>
+  );
+}
+
+/** The bot's draft as an approval: read it, then send it, edit it in the reply box, or drop it. */
+function BotDraft({
+  draft,
+  target,
+  canSend,
+  onSend,
+  onDiscard,
+}: {
+  readonly draft: string;
+  readonly target: string | null;
+  readonly canSend: boolean;
+  readonly onSend: (text: string, settle: boolean) => Promise<string | null>;
+  readonly onDiscard: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (editing) {
+    return (
+      <DraftReply
+        draft={draft}
+        target={target}
+        canSend={canSend}
+        onSend={onSend}
+        onDiscard={onDiscard}
+      />
+    );
+  }
+  const send = async () => {
+    setSending(true);
+    setError(null);
+    setError(await onSend(draft, false));
+    setSending(false);
+  };
+  return (
+    <section aria-label="Draft reply" className={SURFACE}>
+      <h3 className="flex min-w-0 items-center gap-1.5 text-xs">
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
+        <span className="shrink-0 font-medium text-foreground">Needs you</span>
+        {target !== null ? (
+          <span className="min-w-0 truncate text-muted-foreground">· {target}</span>
+        ) : null}
+      </h3>
+      <Collapsed>
+        <p className="text-sm whitespace-pre-wrap wrap-anywhere">{draft}</p>
+      </Collapsed>
+      {error !== null ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
+      <div className="flex flex-wrap items-center gap-1">
+        <Button
+          type="button"
+          size="xs"
+          disabled={!canSend || sending || draft.trim().length === 0}
+          onClick={() => void send()}
+        >
+          Send
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost-muted"
+          disabled={sending}
+          onClick={() => setEditing(true)}
+        >
+          Edit
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost-muted"
+          disabled={sending}
+          onClick={onDiscard}
+        >
+          Discard
         </Button>
       </div>
-      {item?.note ? <p className="mt-1 text-sm text-muted-foreground">{item.note}</p> : null}
-      {profile.error ? (
-        <p className="mt-1 text-xs text-muted-foreground">{profile.error.message}</p>
-      ) : null}
-      {linked.length || workers.length ? (
-        <ul aria-label="Follow-up threads" className="mt-2 space-y-1">
-          {linked.map((thread) => (
-            <li key={thread.threadId} className="flex items-center justify-between gap-2">
-              {thread.status === "deleted" ? (
-                <span className="truncate text-sm text-muted-foreground">
-                  {thread.title ?? "Agent thread"}
-                </span>
-              ) : (
-                <Link
-                  className="truncate text-sm underline-offset-4 hover:underline"
-                  to="/$environmentId/$threadId"
-                  params={{ environmentId, threadId: ThreadId.make(thread.threadId) }}
-                >
-                  {thread.title ?? "Agent thread"}
-                </Link>
-              )}
-              <ThreadStatus environmentId={environmentId} thread={thread} />
-            </li>
-          ))}
-          {workers.map((thread) => (
-            <li key={thread.threadId} className="flex items-center justify-between gap-2">
-              <Link
-                className="truncate text-sm underline-offset-4 hover:underline"
-                to="/$environmentId/$threadId"
-                params={{ environmentId, threadId: ThreadId.make(thread.threadId) }}
-              >
-                {thread.title ?? "Worker thread"}
-              </Link>
-              <span className="shrink-0 text-xs text-muted-foreground">
-                {thread.takenOver
-                  ? "Taken over"
-                  : botNotebookThreadState(thread.status) === "active"
-                    ? "Working"
-                    : botNotebookThreadState(thread.status) === "stopped"
-                      ? "Stopped"
-                      : "Finished"}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
+    </section>
   );
 }
 
@@ -252,12 +483,14 @@ const LANE = "px-3 sm:px-12";
 
 /** The thread's draft, editable in place and sent from here. */
 function DraftReply({
+  className,
   draft,
   target,
   canSend,
   onSend,
   onDiscard,
 }: {
+  readonly className?: string;
   readonly draft: string;
   readonly target: string | null;
   readonly canSend: boolean;
@@ -278,7 +511,7 @@ function DraftReply({
   const ready = canSend && !sending && text.trim().length > 0;
   return (
     <form
-      className={cn(LANE, "shrink-0 border-b border-border/70 py-3")}
+      className={cn("shrink-0", className)}
       onSubmit={(event) => {
         event.preventDefault();
         if (ready) void send();
@@ -390,6 +623,40 @@ export function StatusLabel({
   return (
     <span className={cn("inline-flex shrink-0 items-center gap-1 text-xs font-medium", className)}>
       <Icon aria-hidden className="size-3 shrink-0" />
+      {label}
+    </span>
+  );
+}
+
+export const FOLLOW_UP_STATE_WORDS: Readonly<Record<FollowUpMarkerState, string>> = {
+  "needs-you": "Needs you",
+  working: "Working",
+  done: "Done",
+  delegated: "Delegated",
+};
+
+/** A follow-up state as one word: Working in the sidebar's blue, Needs you led by a primary dot. */
+export function FollowUpStateWord({
+  state,
+  label = FOLLOW_UP_STATE_WORDS[state],
+}: {
+  readonly state: FollowUpMarkerState;
+  readonly label?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1.5",
+        state === "needs-you"
+          ? "font-medium text-foreground"
+          : state === "working"
+            ? "text-info-foreground"
+            : "text-muted-foreground",
+      )}
+    >
+      {state === "needs-you" ? (
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
+      ) : null}
       {label}
     </span>
   );

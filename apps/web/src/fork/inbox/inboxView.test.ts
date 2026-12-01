@@ -11,6 +11,7 @@ import {
   delegationPreview,
   draftReplyMode,
   emptyListTitle,
+  followUpMarkerState,
   lastMessageLine,
   looksLikeMarkdown,
   mentionablePeople,
@@ -39,6 +40,61 @@ describe("emptyListTitle", () => {
     ["topics", "No topic groups"],
   ] as const)("names an empty list filtered to %s", (filter, title) => {
     expect(emptyListTitle(filter)).toBe(title);
+  });
+});
+
+describe("followUpMarkerState", () => {
+  const thread = {
+    threadId: "t1",
+    projectId: "p1",
+    title: null,
+    status: "idle",
+    runCompletedAt: null,
+    createdAt: "2026-11-30T10:00:00.000Z",
+    detachedAt: null,
+  } as const;
+  const base = {
+    agentUnseen: false,
+    hasDraft: false,
+    thread,
+    handler: null,
+    lastSentAt: null,
+    settledAt: null,
+  };
+  const quiet = { blocked: false, working: false };
+
+  it("says Needs you for a draft, an unseen result, or a thread blocked on the user", () => {
+    expect(followUpMarkerState({ ...base, hasDraft: true }, quiet)).toBe("needs-you");
+    expect(followUpMarkerState({ ...base, agentUnseen: true }, quiet)).toBe("needs-you");
+    expect(followUpMarkerState(base, { blocked: true, working: false })).toBe("needs-you");
+  });
+
+  it("says Working while the thread runs, Done once replied or settled", () => {
+    expect(followUpMarkerState(base, { blocked: false, working: true })).toBe("working");
+    expect(followUpMarkerState({ ...base, lastSentAt: "2026-11-30T11:00:00.000Z" }, quiet)).toBe(
+      "done",
+    );
+    expect(
+      followUpMarkerState(
+        { ...base, hasDraft: true, settledAt: "2026-11-30T11:00:00.000Z" },
+        quiet,
+      ),
+    ).toBe("done");
+    expect(followUpMarkerState(base, quiet)).toBe("delegated");
+  });
+
+  it("ignores a detached thread's status", () => {
+    const detached = { ...base, thread: { ...thread, detachedAt: "2026-11-30T11:00:00.000Z" } };
+    expect(followUpMarkerState(detached, { blocked: true, working: true })).toBe("delegated");
+  });
+
+  it("keeps a bot follow-up Working until it drafts or is settled", () => {
+    const bot = { ...base, thread: null, handler: { kind: "bot", id: "b", name: "Ops" } } as const;
+    expect(followUpMarkerState(bot, quiet)).toBe("working");
+    expect(followUpMarkerState({ ...bot, hasDraft: true }, quiet)).toBe("needs-you");
+    expect(followUpMarkerState({ ...bot, settledAt: "2026-11-30T11:00:00.000Z" }, quiet)).toBe(
+      "done",
+    );
   });
 });
 

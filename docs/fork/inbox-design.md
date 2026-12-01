@@ -90,7 +90,8 @@ for, from one definition that also decides Needs you:
 
 - A list row and the conversation header show only what waits on you; otherwise the row shows
   nothing and the header shows "Delegated", with a count when there are several.
-- The marker on the message and the header's menu show every state.
+- The header's menu shows every state. The marker on the message folds them into one word:
+  Needs you, Working, or Done ("Delegated" before anything happened).
 - T3 Code's own thread status (sidebar, the thread's header and chat) is left as it is.
 
 Opening a conversation reads it. There is no mark read or unread, per row or for the whole list:
@@ -100,13 +101,15 @@ the user never used them, and the Needs you group already says what is left.
 
 - Opening a conversation from anywhere lands at the reading position: the first unread message,
   else the bottom. It never jumps to an old follow-up's first message.
-- A follow-up shows twice in the chat, each with its own job: a marker in its first message's
-  footer, beside the reply count and built the same way (a `ghost-muted` button carrying the
-  status), and a side panel that holds its draft, questions, and agent chat. The panel is not
+- A follow-up shows twice in the chat, each with its own job: a marker that leads the row under
+  its first message, ahead of the reactions and the same height as them (a soft-surface pill: the
+  bot or agent, its state, a chevron), and a side panel that holds its draft, questions, and agent
+  chat. A Bot follow-up's panel reads top to bottom as the message it came from, the draft that
+  needs you, then the bot's status with a way to continue in the Bot. The panel is not
   permanent: it opens with the conversation when a follow-up needs you and there is room for
   both, from the marker, or from the header, and the user can close it. Without room for both,
   the chat opens first and the panel takes its place when asked for.
-- Only an explicit "Show the message" in the panel scrolls the chat back to the follow-up's
+- Only an explicit "Show the message" in the panel (a Bot panel's From message card) scrolls the chat back to the follow-up's
   messages. Each conversation keeps one reading position.
 
 Replies to the chat app leave from one place: the reply box. An agent's draft lands in its

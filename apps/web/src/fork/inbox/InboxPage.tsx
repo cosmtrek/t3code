@@ -723,18 +723,30 @@ function EnvironmentInboxView({
               >
                 <ArrowLeftIcon />
               </Button>
-              <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium">
-                {delegation.conversationName ? (
-                  <span className="text-muted-foreground @5xl/inbox:hidden">
-                    {delegation.conversationName} ·{" "}
-                  </span>
-                ) : null}
-                {delegation.handler?.name ??
-                  delegation.thread?.title ??
-                  delegation.preview ??
-                  "Delegation"}
+              <span className="flex min-w-0 flex-1 items-center gap-2 px-1 text-sm font-medium">
+                {delegation.handler ? <BotAvatar name={delegation.handler.name} /> : null}
+                <span className="min-w-0 truncate">
+                  {delegation.conversationName ? (
+                    <span className="text-muted-foreground @5xl/inbox:hidden">
+                      {delegation.conversationName} ·{" "}
+                    </span>
+                  ) : null}
+                  {delegation.handler?.name ??
+                    delegation.thread?.title ??
+                    delegation.preview ??
+                    "Delegation"}
+                </span>
               </span>
-              {delegation.handler ? <BotAvatar name={delegation.handler.name} /> : null}
+              {delegation.handler ? (
+                <IconAction
+                  label={`Open in ${delegation.handler.name}`}
+                  render={
+                    <Link to="/bots" search={{ environmentId, botId: delegation.handler.id }} />
+                  }
+                >
+                  <ExternalLinkIcon />
+                </IconAction>
+              ) : null}
               {!delegation.handler &&
               delegation.thread &&
               delegation.thread.status !== "deleted" ? (
@@ -756,7 +768,8 @@ function EnvironmentInboxView({
                     true,
                   )
                 : null}
-              {conversation ? (
+              {/* A Bot follow-up's From message card takes the chat back instead. */}
+              {conversation && !delegation.handler ? (
                 <IconAction label="Show the message" onClick={() => showMessage(delegation)}>
                   <LocateFixedIcon />
                 </IconAction>
@@ -796,6 +809,7 @@ function EnvironmentInboxView({
                           : null,
                       }
                 }
+                onShowMessage={conversation ? () => showMessage(delegation) : undefined}
                 botPaused={
                   handlers.data?.bots.find(({ id }) => id === delegation.handler?.id)?.paused
                 }
@@ -1058,24 +1072,24 @@ function DelegationActions({
             <CopyIcon />
             Copy the messages
           </MenuItem>
-          <MenuItem
-            disabled={readOnly || anchor === undefined || !!detail.delegation.handler}
-            onClick={() =>
-              anchor &&
-              onDelegateAgain({
-                channelId: detail.delegation.channelId,
-                conversation: detail.conversation,
-                message: anchor,
-                later: detail.messages.filter((message) => message.id !== anchor.id),
-                scope: detail.delegation.scope,
-              })
-            }
-          >
-            <BotIcon />
-            {detail.delegation.handler
-              ? `Handled by ${detail.delegation.handler.name}`
-              : "Delegate again…"}
-          </MenuItem>
+          {detail.delegation.handler ? null : (
+            <MenuItem
+              disabled={readOnly || anchor === undefined}
+              onClick={() =>
+                anchor &&
+                onDelegateAgain({
+                  channelId: detail.delegation.channelId,
+                  conversation: detail.conversation,
+                  message: anchor,
+                  later: detail.messages.filter((message) => message.id !== anchor.id),
+                  scope: detail.delegation.scope,
+                })
+              }
+            >
+              <BotIcon />
+              Delegate again…
+            </MenuItem>
+          )}
         </MenuPopup>
       </Menu>
     </>
