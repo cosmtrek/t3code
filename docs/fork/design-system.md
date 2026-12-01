@@ -32,11 +32,10 @@ upstream base       theme tokens, components/ui, mobile ui,         read-only
    draws itself (the Workspace panel, the Bots page, the Inbox list and panels, mobile bot screens)
    uses the patterns on this page. When unsure, follow upstream.
 
-The web reference implementation is `NotebookSection`, `SURFACE`, `CARD`, `LIST_ROW`,
-`useShownRows`, and `Collapsed` in
-[`BotsPage.tsx`](../../apps/web/src/fork/bot/BotsPage.tsx); on mobile,
-[`BotNotebookRouteScreen.tsx`](../../apps/mobile/src/fork/bots/BotNotebookRouteScreen.tsx). Copy
-from there, and move a pattern into a shared `fork/ui` module once a second screen needs it.
+The web patterns live in [`fork/ui/styles.ts`](../../apps/web/src/fork/ui/styles.ts) and
+[`fork/ui/disclosure.tsx`](../../apps/web/src/fork/ui/disclosure.tsx). The Workspace section layout
+uses `NotebookSection` in [`BotsPage.tsx`](../../apps/web/src/fork/bot/BotsPage.tsx). The mobile
+reference is [`BotNotebookRouteScreen.tsx`](../../apps/mobile/src/fork/bots/BotNotebookRouteScreen.tsx).
 
 ## Principles
 

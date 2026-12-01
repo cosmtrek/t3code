@@ -1,13 +1,14 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
 import { DownloadIcon, ExternalLinkIcon, LinkIcon } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog";
-import { InlineButton } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
+import { Collapsed } from "../ui/disclosure";
+import { INLINE_ACTION } from "../ui/styles";
 import { forkUrl, renewForkAccess, renewStaleForkAccess, useForkAccess } from "../forkApiAccess";
 import { useFormatTimestamp } from "../presentation";
 import type { InboxMessage } from "../types";
@@ -67,10 +68,10 @@ export function MessageView({
   const reactions = message.reactions ?? [];
   // Bare media keeps no frame, as the chat app shows a lone image, until reactions need a bubble
   // to sit in under it; a topic post's text has none.
-  const frame: "self" | "muted" | "dashed" | "none" = message.richSummary
+  const frame: "self" | "muted" | "unsupported" | "none" = message.richSummary
     ? "muted"
     : unsupported
-      ? "dashed"
+      ? "unsupported"
       : post || (!hasText && !quote && reactions.length === 0)
         ? "none"
         : self
@@ -88,7 +89,7 @@ export function MessageView({
           return (
             <span
               key={attachment.key}
-              className="rounded-xl border border-border/60 px-3 py-1.5 text-xs text-muted-foreground"
+              className="rounded-xl bg-foreground/5 px-3 py-1.5 text-xs text-muted-foreground"
             >
               {attachment.kind === "image" ? "Image" : "File"}: {attachment.name}
             </span>
@@ -128,7 +129,7 @@ export function MessageView({
                 <TooltipTrigger
                   render={
                     <a
-                      className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/60 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                      className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors duration-120 hover:bg-foreground/5 hover:text-foreground"
                       href={link}
                       target="_blank"
                       rel="noreferrer noopener"
@@ -184,7 +185,7 @@ export function MessageView({
             <>
               {" · "}
               <a
-                className="text-foreground underline-offset-2 hover:underline"
+                className={INLINE_ACTION}
                 href={message.openUrl}
                 target="_blank"
                 rel="noreferrer noopener"
@@ -202,7 +203,9 @@ export function MessageView({
     return (
       <p className="self-center px-3 text-center text-xs text-muted-foreground">
         {message.richSummary} ·{" "}
-        <time dateTime={message.createdAt}>{formatTimestamp(message.createdAt)}</time>
+        <time className="text-muted-foreground/70 tabular-nums" dateTime={message.createdAt}>
+          {formatTimestamp(message.createdAt)}
+        </time>
       </p>
     );
   }
@@ -233,7 +236,7 @@ export function MessageView({
         ) : null}
         <time
           className={cn(
-            "shrink-0",
+            "shrink-0 text-muted-foreground/70 tabular-nums",
             !post &&
               "opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100",
           )}
@@ -262,8 +265,8 @@ export function MessageView({
           <div
             className={cn(
               "flex max-w-full min-w-0 flex-col items-start gap-1.5 text-sm",
-              frame === "dashed"
-                ? "rounded-lg border border-dashed border-border/70 px-3 py-1.5"
+              frame === "unsupported"
+                ? "rounded-lg bg-foreground/5 px-3 py-1.5"
                 : [
                     "rounded-lg px-3 py-2",
                     frame === "self"
@@ -291,7 +294,7 @@ function QuoteLine({ text }: { readonly text: string }) {
 }
 
 function EditedMark() {
-  return <span className="ms-1 text-xs text-muted-foreground">(edited)</span>;
+  return <span className="ms-1 text-xs text-muted-foreground/70">(edited)</span>;
 }
 
 /** Each reaction as the chat app draws it: the emoji, then who reacted. */
@@ -305,15 +308,20 @@ function Reactions({ reactions }: { readonly reactions: NonNullable<InboxMessage
           <li
             key={reaction.key}
             className={cn(
-              "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border bg-background/70 px-2 py-0.5 text-xs",
-              reaction.includesSelf ? "border-primary/40" : "border-transparent",
+              "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs",
+              reaction.includesSelf
+                ? "border border-primary/40 bg-background/70"
+                : "bg-foreground/8",
             )}
           >
             <span className="shrink-0">{reaction.emoji ?? reaction.key}</span>
-            <span className="h-3 w-px shrink-0 bg-border" aria-hidden />
             <span className="truncate text-muted-foreground">
-              {names || reaction.count}
-              {names && more > 0 ? ` +${more}` : ""}
+              {names}
+              {!names || more > 0 ? (
+                <span className="text-muted-foreground/70 tabular-nums">
+                  {names ? ` +${more}` : reaction.count}
+                </span>
+              ) : null}
             </span>
           </li>
         );
@@ -339,48 +347,29 @@ function RichCard({
   readonly mentions: Mentions;
   readonly openUrl: string | null;
 }) {
-  const bodyId = useId();
-  const [expanded, setExpanded] = useState(false);
   const body = text.trim();
-  const canExpand = body.length > 160 || body.split("\n").length > 3;
   return (
     <div className="flex max-w-full min-w-0 flex-col gap-1">
       <p className="border-s-2 border-border ps-2 font-medium leading-tight whitespace-pre-wrap wrap-anywhere">
         {title}
       </p>
       {body ? (
-        <p
-          id={bodyId}
-          className={cn(
-            "ps-2.5 text-muted-foreground whitespace-pre-wrap wrap-anywhere",
-            canExpand && !expanded && "line-clamp-3",
-          )}
-        >
-          <LinkedText text={body} links={links} mentions={mentions} />
-        </p>
+        <Collapsed>
+          <p className="ps-2.5 text-muted-foreground whitespace-pre-wrap wrap-anywhere">
+            <LinkedText text={body} links={links} mentions={mentions} />
+          </p>
+        </Collapsed>
       ) : null}
-      {canExpand || openUrl ? (
-        <div className="flex items-center gap-3 ps-2.5 text-xs">
-          {canExpand ? (
-            <InlineButton
-              aria-expanded={expanded}
-              aria-controls={bodyId}
-              tone="muted"
-              onClick={() => setExpanded((value) => !value)}
-            >
-              {expanded ? "Show less" : "Show more"}
-            </InlineButton>
-          ) : null}
-          {openUrl ? (
-            <a
-              className="inline-flex items-center gap-1 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-              href={openUrl}
-              target="_blank"
-              rel="noreferrer noopener"
-            >
-              Open in app <ExternalLinkIcon className="size-3.5" />
-            </a>
-          ) : null}
+      {openUrl ? (
+        <div className="flex items-center ps-2.5 text-xs">
+          <a
+            className={cn(INLINE_ACTION, "inline-flex items-center gap-1")}
+            href={openUrl}
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            Open in app <ExternalLinkIcon className="size-3.5" />
+          </a>
         </div>
       ) : null}
     </div>
@@ -472,7 +461,10 @@ function MediaLink({
   const renew = () => renewStaleForkAccess(environmentId, access);
   return (
     <a
-      className="inline-flex max-w-full min-w-0 items-center gap-1.5 self-start rounded-xl border border-border/60 px-3 py-1.5 text-xs text-foreground underline-offset-2 hover:underline"
+      className={cn(
+        INLINE_ACTION,
+        "inline-flex max-w-full min-w-0 items-center gap-1.5 self-start rounded-xl bg-foreground/5 px-3 py-1.5 text-xs",
+      )}
       href={forkUrl(access, `${path}&${new URLSearchParams({ name }).toString()}`)}
       download={name}
       target="_blank"

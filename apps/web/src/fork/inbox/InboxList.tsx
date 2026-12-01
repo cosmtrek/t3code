@@ -156,8 +156,10 @@ function ConversationRow({
     <div className="relative ms-2 me-0.5 overflow-hidden rounded-md">
       <div
         className={cn(
-          "group/row relative flex min-w-0 items-start px-2.5 py-2",
-          selected ? "bg-accent" : "bg-background pointer-fine:hover:bg-accent/50",
+          "group/row relative flex min-w-0 items-start px-2.5 py-2 transition-colors duration-120",
+          selected
+            ? "bg-foreground/8 text-foreground"
+            : "bg-background pointer-fine:hover:bg-foreground/5",
         )}
       >
         <button
@@ -171,7 +173,7 @@ function ConversationRow({
               <ConversationKindIcon kind={conversation.kind} />
               <span className="truncate">{nameOrUnknown(conversation.name)}</span>
             </span>
-            <span className="ms-auto shrink-0 text-xs text-muted-foreground tabular-nums pointer-fine:group-focus-within/row:invisible pointer-fine:group-hover/row:invisible pointer-fine:group-has-data-popup-open/row:invisible">
+            <span className="ms-auto shrink-0 text-xs text-muted-foreground/70 tabular-nums pointer-fine:group-focus-within/row:invisible pointer-fine:group-hover/row:invisible pointer-fine:group-has-data-popup-open/row:invisible">
               {agoLabel(conversation.lastActivityAt, now)}
             </span>
           </span>
@@ -236,7 +238,7 @@ export function ConversationList({
       extraData={{ selectedId, now, handlers }}
       renderItem={({ item }) =>
         item.type === "section" ? (
-          <p className="px-4.5 pt-3 pb-1 text-xs text-muted-foreground">{item.label}</p>
+          <p className="px-4.5 pt-3 pb-1 text-xs font-medium text-muted-foreground">{item.label}</p>
         ) : (
           <ConversationRow
             environmentId={environmentId}

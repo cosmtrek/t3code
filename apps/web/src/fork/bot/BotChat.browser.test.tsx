@@ -607,7 +607,9 @@ it("counts Done, keeps it open with item and loose thread cards, and one panel w
   await doneTitle.click();
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
   await expect.element(screen.getByText("Loose work")).toBeVisible();
-  await expect.element(screen.getByText("Nothing active.")).toBeVisible();
+  await expect
+    .element(screen.getByRole("heading", { name: "Active", exact: true }))
+    .not.toBeInTheDocument();
 
   await screen.getByRole("tab", { name: "Profile" }).click();
   expect(panel()).toBe(width);
@@ -659,7 +661,7 @@ it("lists the ten newest files in Library until Show more, and opens one as a ta
     .toHaveAttribute("aria-selected", "true");
 });
 
-it("keeps Profile to what it has, with Role and Connectors always shown", async () => {
+it("keeps Role, Routines and Connectors visible when empty", async () => {
   const botId = "profile-bot";
   setup(botId);
   await page.viewport(1440, 900);
@@ -674,7 +676,8 @@ it("keeps Profile to what it has, with Role and Connectors always shown", async 
   }
   await screen.getByRole("tab", { name: "Profile" }).click();
   await expect.element(screen.getByRole("button", { name: "Edit role" })).toBeVisible();
-  await expect.element(screen.getByText("None yet.")).toBeVisible();
+  await expect.element(screen.getByText("Ask in chat to connect a service.")).toBeVisible();
+  await expect.element(screen.getByText("Ask in chat to set a routine.")).toBeVisible();
   await expect.element(screen.getByText(/No routines|No memory/)).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Add connector" }).click();
   await expect

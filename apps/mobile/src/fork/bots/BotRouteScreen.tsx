@@ -47,6 +47,7 @@ import { useAdaptiveWorkspaceLayout } from "../../features/layout/AdaptiveWorksp
 import { useAndroidWorkspaceBack } from "../../features/layout/workspace/useAndroidWorkspaceNavigation";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { useVisibleSecondClock } from "../../features/threads/use-visible-second-clock";
+import { MOBILE_SHAPE } from "../../lib/designTokens";
 import { ANDROID_READING_MAX_WIDTH, CHAT_CONTENT_MAX_WIDTH } from "../../lib/layout";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { deriveBottomControlInsets, type NativeLayoutMetrics } from "../../lib/reserved-regions";
@@ -77,6 +78,8 @@ import {
   THREAD_FEED_MAINTAIN_SCROLL_AT_END,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD,
 } from "../../features/threads/threadFeedEndFollow";
+
+const GROUP_RADIUS = MOBILE_SHAPE.group[Platform.OS === "android" ? "android" : "ios"];
 
 export type BotParams = {
   readonly environmentId: string;
@@ -430,7 +433,10 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                 </ScrollView>
               ) : null}
               {data?.bot.paused ? (
-                <View className="flex-row items-center gap-3 rounded-2xl border border-border bg-card px-3.5 py-2.5">
+                <View
+                  className="flex-row items-center gap-3 border-continuous bg-grouped-card px-3.5 py-2.5"
+                  style={{ borderRadius: GROUP_RADIUS }}
+                >
                   <SymbolView
                     name="slash.circle"
                     size={16}
@@ -547,7 +553,9 @@ function ChatRow({
         <Text className="min-w-0 shrink text-center font-t3-medium text-xs text-foreground-muted tabular-nums">
           {row.text}
           {" · "}
-          {chatTime(row.createdAt)}
+          <Text className="text-foreground-muted tabular-nums opacity-70">
+            {chatTime(row.createdAt)}
+          </Text>
         </Text>
       </ChatDivider>
     );
@@ -577,11 +585,13 @@ function ChatRow({
         <Text className="min-w-0 shrink text-center font-t3-medium text-xs text-foreground-muted tabular-nums">
           {row.count === 1 ? "Failed" : `Failed ${row.count}×`}
           {" · "}
-          {botFailureTime(row.start, row.end, chatTime, minuteTime)}
+          <Text className="text-foreground-muted tabular-nums opacity-70">
+            {botFailureTime(row.start, row.end, chatTime, minuteTime)}
+          </Text>
         </Text>
         {workThreadId !== null ? (
           <Pressable accessibilityRole="button" onPress={() => openThread(workThreadId)}>
-            <Text className="text-xs text-foreground-muted underline">View thread</Text>
+            <Text className="text-xs text-foreground-muted">View thread</Text>
           </Pressable>
         ) : null}
       </ChatDivider>
@@ -591,7 +601,7 @@ function ChatRow({
     <View className="gap-4">
       {row.timeBreak ? (
         <ChatDivider>
-          <Text className="font-t3-medium text-xs text-foreground-muted tabular-nums">
+          <Text className="font-t3-medium text-xs text-foreground-muted tabular-nums opacity-70">
             {chatTime(row.message.createdAt)}
           </Text>
         </ChatDivider>
@@ -750,7 +760,7 @@ function WorkingRow(props: {
         {text ?? "Working"}
       </Text>
       {elapsed !== null ? (
-        <Text className="text-xs text-foreground-muted tabular-nums">{elapsed}</Text>
+        <Text className="text-xs text-foreground-muted tabular-nums opacity-70">{elapsed}</Text>
       ) : null}
       {activity ? (
         <SymbolView name="chevron.right" size={11} tintColorClassName="accent-icon-muted" />
@@ -794,7 +804,11 @@ function QuestionCard(props: {
     });
   };
   return (
-    <View className="gap-2 rounded-2xl border border-border bg-card px-3.5 py-3">
+    <View
+      className="gap-2 border-continuous bg-grouped-card px-3.5 py-3"
+      style={{ borderRadius: GROUP_RADIUS }}
+    >
+      <Text className="text-2xs text-foreground-muted opacity-70">Needs you</Text>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
@@ -823,13 +837,8 @@ function QuestionCard(props: {
       </Pressable>
       {open && details !== "" ? (
         // A drafted reply is approved as written, so all of it stays readable.
-        <ScrollView
-          nestedScrollEnabled
-          style={{ maxHeight: 240, flexGrow: 0 }}
-          className="rounded-lg bg-subtle"
-          contentContainerClassName="px-2.5 py-2"
-        >
-          <Text selectable className="text-xs text-foreground-secondary">
+        <ScrollView nestedScrollEnabled style={{ maxHeight: 240, flexGrow: 0 }}>
+          <Text selectable className="text-xs text-foreground-muted">
             {details}
           </Text>
         </ScrollView>
