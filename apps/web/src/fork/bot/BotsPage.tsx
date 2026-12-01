@@ -16,9 +16,11 @@ import {
   QuoteIcon,
   EllipsisIcon,
   ExternalLinkIcon,
+  FileTextIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
+  PlusIcon,
   SettingsIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -121,7 +123,7 @@ import { DelegateModelPicker } from "../inbox/DelegateDialog";
 import { IconAction } from "../inbox/IconAction";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { PaneHeader } from "../inbox/PaneHeader";
-import { formatSince, formatSpan, useFormatTimestamp } from "../presentation";
+import { formatSpan, useFormatTimestamp } from "../presentation";
 import type {
   BotActivity,
   BotChatRow,
@@ -495,6 +497,7 @@ export function BotChat({
   const [editingSettings, setEditingSettings] = useState(false);
   // Lives here so Done stays open across panel tabs, which unmount the notebook.
   const [doneShown, setDoneShown] = useState(false);
+  const [threadsShown, setThreadsShown] = useState(false);
   // Wide screens remember the choice; narrow ones float it over the chat, closed until asked.
   const wide = useMediaQuery("xl");
   const [notebookHidden, setNotebookHidden] = useState(
@@ -843,9 +846,11 @@ export function BotChat({
               botId={botId}
               detail={profileData}
               onOpenThread={openThread}
-              onOpenSettings={() => setEditingSettings(true)}
+              onOpenFile={(path) => files.open(path)}
               doneShown={doneShown}
               onDoneShownChange={setDoneShown}
+              threadsShown={threadsShown}
+              onThreadsShownChange={setThreadsShown}
             />
           ) : (
             <BotProfileStatus profile={profile} />
@@ -858,7 +863,6 @@ export function BotChat({
             key={data.bot.id}
             environmentId={environmentId}
             bot={{ ...data.bot, ...profileData.bot }}
-            connectors={profileData.connectors}
             onDelete={() => {
               setEditingSettings(false);
               setDeleting(true);
@@ -1183,7 +1187,7 @@ const shortSince = (iso: string) => formatSpan(Date.now() - Date.parse(iso));
 
 /** A clickable profile row; the negative margin keeps its text aligned with plain rows. */
 const PROFILE_ROW =
-  "-mx-1.5 min-w-0 cursor-pointer rounded-md px-1.5 py-1 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  "-mx-1.5 min-w-0 cursor-pointer rounded-md px-1.5 py-1 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 function NotebookSection({
   title,
@@ -1211,7 +1215,7 @@ function NotebookSection({
             type="button"
             onClick={() => onCollapsedChange(!collapsed)}
             aria-expanded={!collapsed}
-            className="-mx-1 flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 text-left text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="-mx-1 flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 text-left text-xs font-medium text-muted-foreground hover:bg-foreground/5 hover:text-foreground"
           >
             <ChevronDownIcon
               aria-hidden
@@ -1236,6 +1240,10 @@ function NotebookSection({
 
 /** A soft, borderless card; rows inside it are set apart by space, never by rules. */
 const SURFACE = "flex flex-col gap-2 rounded-xl bg-foreground/5 px-3.5 py-3";
+
+/** A compact list row; the negative margin lets its hover reach past text aligned with titles. */
+const LIST_ROW =
+  "-mx-1.5 flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-foreground/5";
 
 /** A long list's first few rows, and the toggle that shows the rest. */
 function useShownRows<Row>(rows: ReadonlyArray<Row>, limit: number) {
@@ -1295,8 +1303,6 @@ function Collapsed({ children }: { readonly children: ReactNode }) {
 
 /** Memory past this many notes waits behind "Show all"; the bot keeps it short by design. */
 const MEMORY_SHOWN = 6;
-/** Two columns of three. */
-const NOTES_SHOWN = 6;
 
 function MemoryList({
   memory,
@@ -1328,42 +1334,49 @@ function MemoryList({
   );
 }
 
-/** Newest notes first, as file tiles; older ones wait behind "Show more". */
-function NoteList({
+/** Every file the bot keeps, newest first, one per row. */
+function LibraryList({
   notes,
   onOpen,
 }: {
   readonly notes: BotProfile["notes"];
   readonly onOpen: (name: string) => void;
 }) {
-  const { shown, toggle } = useShownRows(
-    notes.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    NOTES_SHOWN,
-  );
+  if (notes.length === 0) {
+    return <p className="px-3 text-xs text-muted-foreground">No files yet.</p>;
+  }
   return (
-    <>
-      <div className="grid grid-cols-2 gap-2">
-        {shown.map((note) => {
+    <ul className="flex flex-col px-3">
+      {notes
+        .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map((note) => {
           const dot = note.name.lastIndexOf(".");
           const extension = dot > 0 ? note.name.slice(dot + 1).toUpperCase() : null;
           return (
-            <button
-              key={note.name}
-              type="button"
-              onClick={() => onOpen(note.name)}
-              className="flex min-w-0 cursor-pointer flex-col gap-2 rounded-lg bg-foreground/5 px-3 py-2.5 text-left outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-            >
-              <span className="truncate text-xs font-medium">{note.name}</span>
-              <span className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span className="text-3xs font-medium tracking-wide opacity-70">{extension}</span>
-                <span className="truncate text-xs">{formatSince(note.updatedAt)}</span>
-              </span>
-            </button>
+            <li key={note.name}>
+              <button
+                type="button"
+                onClick={() => onOpen(note.name)}
+                className={cn(
+                  LIST_ROW,
+                  "w-[calc(100%+0.75rem)] cursor-pointer py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                )}
+              >
+                <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 text-sm wrap-anywhere">{note.name}</span>
+                {extension ? (
+                  <span className="shrink-0 text-3xs font-medium tracking-wide text-muted-foreground/50">
+                    {extension}
+                  </span>
+                ) : null}
+                <span className="w-8 shrink-0 text-right text-muted-foreground tabular-nums">
+                  {shortSince(note.updatedAt)}
+                </span>
+              </button>
+            </li>
           );
         })}
-      </div>
-      {toggle}
-    </>
+    </ul>
   );
 }
 
@@ -1415,7 +1428,7 @@ function MemoryRow({
   readonly onMoveToRole: () => void;
 }) {
   return (
-    <li className="group/memory flex min-w-0 items-start gap-1 rounded-md py-1 ps-1.5 pe-0.5 hover:bg-accent">
+    <li className="group/memory flex min-w-0 items-start gap-1 rounded-md py-1 ps-1.5 pe-0.5 hover:bg-foreground/5">
       <span
         aria-hidden
         className="mt-[calc(0.5lh-2px)] size-1 shrink-0 rounded-full bg-muted-foreground/50"
@@ -1456,23 +1469,27 @@ function NotebookPanel({
   botId,
   detail,
   onOpenThread,
-  onOpenSettings,
+  onOpenFile,
   doneShown,
   onDoneShownChange,
+  threadsShown,
+  onThreadsShownChange,
 }: {
   readonly view: BotPanelPage;
   readonly environmentId: EnvironmentId;
   readonly botId: string;
   readonly detail: BotProfile;
   readonly onOpenThread: OpenBotThread;
-  readonly onOpenSettings: () => void;
+  /** Opens a workspace file, relative to the workspace, as a panel tab. */
+  readonly onOpenFile: (path: string) => void;
   readonly doneShown: boolean;
   readonly onDoneShownChange: (shown: boolean) => void;
+  readonly threadsShown: boolean;
+  readonly onThreadsShownChange: (shown: boolean) => void;
 }) {
   const { notebook, role } = detail;
   const [error, setError] = useState<string | null>(null);
   const [openFile, setOpenFile] = useState<OpenFile | null>(null);
-  const [notesCollapsed, setNotesCollapsed] = useState(false);
   // One action at a time: a second click while one runs would fire it twice.
   const [pending, setPending] = useState<string | null>(null);
   const post = async (key: string, path: string, body: Record<string, unknown>) => {
@@ -1498,14 +1515,12 @@ function NotebookPanel({
   };
   const { open, unlinked, done, finished } = partitionBotNotebook(notebook);
   const reopen = (itemId: number) => void post(`item:${itemId}`, "/bots/item/reopen", { itemId });
-  const connectors = enabledBotConnectors(detail);
-  const empty = [
-    notebook.routines.length === 0 && "No routines",
-    detail.skills.length === 0 && "No skills",
-    connectors.length === 0 && "No connectors",
-    notebook.memory.length === 0 && "No memory",
-    detail.notes.length === 0 && "No notes",
-  ].filter((label) => label !== false);
+  const threadProps = {
+    environmentId,
+    onOpen: onOpenThread,
+    onHandBack: handBack,
+    busy: pending !== null,
+  };
 
   return (
     <>
@@ -1535,16 +1550,9 @@ function NotebookPanel({
                     />
                   ) : null}
                   {threads.length > 0 ? (
-                    <div className="mt-0.5 flex flex-col ps-3">
+                    <div className="mt-0.5 flex flex-col">
                       {threads.map((thread) => (
-                        <ThreadLink
-                          key={thread.threadId}
-                          thread={thread}
-                          environmentId={environmentId}
-                          onOpen={onOpenThread}
-                          onHandBack={handBack}
-                          busy={pending !== null}
-                        />
+                        <ThreadLink key={thread.threadId} thread={thread} indent {...threadProps} />
                       ))}
                     </div>
                   ) : null}
@@ -1553,14 +1561,7 @@ function NotebookPanel({
               {unlinked.length > 0 ? (
                 <div className={cn(SURFACE, "gap-0")}>
                   {unlinked.map((thread) => (
-                    <ThreadLink
-                      key={thread.threadId}
-                      thread={thread}
-                      environmentId={environmentId}
-                      onOpen={onOpenThread}
-                      onHandBack={handBack}
-                      busy={pending !== null}
-                    />
+                    <ThreadLink key={thread.threadId} thread={thread} {...threadProps} />
                   ))}
                 </div>
               ) : null}
@@ -1568,20 +1569,31 @@ function NotebookPanel({
                 <p className="px-0.5 text-xs text-muted-foreground">Nothing in progress.</p>
               ) : null}
             </NotebookSection>
-            {done.length > 0 || finished.length > 0 ? (
+            {done.length > 0 ? (
               <DoneSection
                 items={done}
-                threads={finished}
-                environmentId={environmentId}
-                onOpen={onOpenThread}
-                onHandBack={handBack}
                 onReopen={reopen}
-                busy={pending !== null}
                 shown={doneShown}
                 onShownChange={onDoneShownChange}
+                {...threadProps}
               />
             ) : null}
+            {finished.length > 0 ? (
+              <NotebookSection
+                title="Threads"
+                collapsed={!threadsShown}
+                onCollapsedChange={(collapsed) => onThreadsShownChange(!collapsed)}
+              >
+                <div className="flex flex-col">
+                  {finished.map((thread) => (
+                    <ThreadLink key={thread.threadId} thread={thread} {...threadProps} />
+                  ))}
+                </div>
+              </NotebookSection>
+            ) : null}
           </>
+        ) : view === "library" ? (
+          <LibraryList notes={detail.notes} onOpen={(name) => onOpenFile(`notes/${name}`)} />
         ) : (
           <>
             <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
@@ -1640,26 +1652,7 @@ function NotebookPanel({
                 ))}
               </NotebookSection>
             ) : null}
-            {connectors.length > 0 ? (
-              <NotebookSection
-                title="Connectors"
-                card
-                action={
-                  <IconAction label="Connector settings" onClick={onOpenSettings}>
-                    <SettingsIcon />
-                  </IconAction>
-                }
-              >
-                {connectors.map((instance) => (
-                  <ConnectorSummary
-                    key={instance.id}
-                    instance={instance}
-                    value={detail.bot.settings.connectors[instance.id]!}
-                    onOpen={onOpenSettings}
-                  />
-                ))}
-              </NotebookSection>
-            ) : null}
+            <ConnectorsSection environmentId={environmentId} botId={botId} detail={detail} />
             {notebook.memory.length > 0 ? (
               <NotebookSection title="Memory" card>
                 <MemoryList
@@ -1671,21 +1664,6 @@ function NotebookPanel({
                   }
                 />
               </NotebookSection>
-            ) : null}
-            {detail.notes.length > 0 ? (
-              <NotebookSection
-                title="Notes"
-                collapsed={notesCollapsed}
-                onCollapsedChange={setNotesCollapsed}
-              >
-                <NoteList
-                  notes={detail.notes}
-                  onOpen={(name) => setOpenFile({ kind: "note", name, title: name })}
-                />
-              </NotebookSection>
-            ) : null}
-            {empty.length > 0 ? (
-              <p className="px-3 text-xs text-muted-foreground">{empty.join(" · ")}</p>
             ) : null}
           </>
         )}
@@ -1699,6 +1677,215 @@ function NotebookPanel({
         />
       ) : null}
     </>
+  );
+}
+
+/** Saves one connector instance; the server keeps the bot's other settings and connectors. */
+const saveBotConnector = (
+  environmentId: EnvironmentId,
+  botId: string,
+  settings: BotSettings,
+  id: string,
+  value: BotConnectorSettings,
+) =>
+  forkRequest(environmentId, "/bots/settings", {
+    method: "POST",
+    body: {
+      botId,
+      settings: {
+        turnsPerDay: settings.turnsPerDay,
+        maxThreads: settings.maxThreads,
+        connectors: { [id]: value },
+      },
+    },
+  });
+
+/** The connectors the bot uses; + turns another on, a row opens its permissions. */
+function ConnectorsSection({
+  environmentId,
+  botId,
+  detail,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly botId: string;
+  readonly detail: BotProfile;
+}) {
+  const settings = detail.bot.settings;
+  const enabled = enabledBotConnectors(detail);
+  const addable = detail.connectors.filter((instance) => !enabled.includes(instance));
+  const [editing, setEditing] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const editingInstance = detail.connectors.find((instance) => instance.id === editing);
+  const add = async (instance: BotConnectorInstance) => {
+    setError(null);
+    try {
+      await saveBotConnector(environmentId, botId, settings, instance.id, {
+        ...(settings.connectors[instance.id] ?? CONNECTOR_OFF),
+        enabled: true,
+      });
+      setEditing(instance.id);
+    } catch (cause) {
+      setError(errorText(cause));
+    }
+  };
+  return (
+    <NotebookSection
+      title="Connectors"
+      card
+      action={
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label="Add connector"
+                title="Add connector"
+              />
+            }
+          >
+            <PlusIcon />
+          </MenuTrigger>
+          <MenuPopup align="end">
+            {addable.length > 0 ? (
+              addable.map((instance) => (
+                <MenuItem key={instance.id} onClick={() => void add(instance)}>
+                  {instance.name}
+                </MenuItem>
+              ))
+            ) : (
+              <MenuItem disabled>Chat channels you add in Settings show up here</MenuItem>
+            )}
+          </MenuPopup>
+        </Menu>
+      }
+    >
+      {enabled.map((instance) => (
+        <ConnectorSummary
+          key={instance.id}
+          instance={instance}
+          value={settings.connectors[instance.id]!}
+          onOpen={() => setEditing(instance.id)}
+        />
+      ))}
+      {enabled.length === 0 ? <p className="text-xs text-muted-foreground">None yet.</p> : null}
+      {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
+      {editingInstance ? (
+        <ConnectorDialog
+          key={editingInstance.id}
+          environmentId={environmentId}
+          botId={botId}
+          settings={settings}
+          instance={editingInstance}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+    </NotebookSection>
+  );
+}
+
+/** One connector's permissions and its kind's own settings; each change saves at once. */
+function ConnectorDialog({
+  environmentId,
+  botId,
+  settings,
+  instance,
+  onClose,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly botId: string;
+  readonly settings: BotSettings;
+  readonly instance: BotConnectorInstance;
+  readonly onClose: () => void;
+}) {
+  // Opens only for a connector in use, possibly before the profile shows it on.
+  const [value, setValue] = useState({
+    ...(settings.connectors[instance.id] ?? CONNECTOR_OFF),
+    enabled: true,
+  });
+  const [error, setError] = useState<string | null>(null);
+  const save = async (patch: Partial<BotConnectorSettings>) => {
+    const before = value;
+    const next = { ...value, ...patch };
+    setValue(next);
+    setError(null);
+    try {
+      await saveBotConnector(environmentId, botId, settings, instance.id, next);
+      return true;
+    } catch (cause) {
+      setValue(before);
+      setError(errorText(cause));
+      return false;
+    }
+  };
+  const chat = instance.kind === "chat";
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogPopup className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{instance.name}</DialogTitle>
+          <DialogDescription>
+            {instance.status !== "ok" && instance.reason !== null
+              ? `Now: ${instance.reason}.`
+              : chat
+                ? `Reads and sends as you with t3bot ${instance.id}. Others see only you.`
+                : `Its command is t3bot ${instance.id}.`}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="flex flex-col gap-4">
+            {instance.operations.length > 0 || chat ? (
+              <SettingsGroup>
+                {instance.operations.map((operation) => (
+                  <SettingsRow
+                    key={operation.id}
+                    title={operation.label}
+                    control={
+                      <PermissionSelect
+                        label={`${operation.label} in ${instance.name}`}
+                        value={value.permissions[operation.id] ?? "ask"}
+                        onChange={(permission) =>
+                          void save({
+                            permissions: { ...value.permissions, [operation.id]: permission },
+                          })
+                        }
+                      />
+                    }
+                  />
+                ))}
+                {chat ? (
+                  <ChatRows
+                    botId={botId}
+                    instance={instance}
+                    value={value}
+                    onChange={(patch) => void save(patch)}
+                  />
+                ) : null}
+              </SettingsGroup>
+            ) : null}
+            {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          <Button
+            variant="destructive-outline"
+            onClick={() =>
+              void save({ enabled: false }).then((saved) => {
+                if (saved) onClose();
+              })
+            }
+          >
+            Remove
+          </Button>
+          <Button onClick={onClose}>Done</Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
   );
 }
 
@@ -1973,13 +2160,11 @@ const CONNECTOR_OFF: BotConnectorSettings = { enabled: false, permissions: {}, c
 function SettingsDialog({
   environmentId,
   bot,
-  connectors,
   onDelete,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
   readonly bot: BotChatView["bot"] & BotProfile["bot"];
-  readonly connectors: ReadonlyArray<BotConnectorInstance>;
   readonly onDelete: () => void;
   readonly onClose: () => void;
 }) {
@@ -1991,11 +2176,9 @@ function SettingsDialog({
   const modes = useRuntimeModes(environmentId, current.modelSelection.instanceId);
   const [error, setError] = useState<string | null>(null);
   const settings = current.settings;
-  const connectorOf = (id: string) => settings.connectors[id] ?? CONNECTOR_OFF;
-  /** `connector` names the one instance this change touches; the server keeps the others. */
+  /** The server keeps connectors it is not sent; Profile edits those. */
   const save = async (
     patch: Partial<BotSettings> & { name?: string; modelSelection?: ModelSelection },
-    connector?: string,
   ) => {
     const { name, modelSelection, ...settingsPatch } = patch;
     const before = current;
@@ -2018,11 +2201,6 @@ function SettingsDialog({
             maxThreads: next.settings.maxThreads,
             runtimeMode: next.settings.runtimeMode,
             threadModel: next.settings.threadModel,
-            ...(connector === undefined
-              ? {}
-              : {
-                  connectors: { [connector]: next.settings.connectors[connector] ?? CONNECTOR_OFF },
-                }),
           },
         },
       });
@@ -2031,8 +2209,6 @@ function SettingsDialog({
       setError(errorText(cause));
     }
   };
-  const saveConnector = (id: string, patch: Partial<BotConnectorSettings>) =>
-    save({ connectors: { ...settings.connectors, [id]: { ...connectorOf(id), ...patch } } }, id);
   const rename = (input: HTMLInputElement) => {
     const name = input.value.trim();
     if (name === current.name) return;
@@ -2154,23 +2330,6 @@ function SettingsDialog({
                 }
               />
             </SettingsGroup>
-            <SettingsHeading
-              title="Connectors"
-              description={
-                connectors.length > 0
-                  ? "Outside systems this bot can use, each through t3bot and its name."
-                  : "Outside systems this bot can use. None here yet: chat channels you add in Settings appear here."
-              }
-            />
-            {connectors.map((instance) => (
-              <ConnectorSection
-                key={instance.id}
-                botId={bot.id}
-                instance={instance}
-                value={connectorOf(instance.id)}
-                onChange={(patch) => void saveConnector(instance.id, patch)}
-              />
-            ))}
             <SettingsHeading title="Danger" />
             <SettingsGroup>
               <SettingsRow
@@ -2207,67 +2366,6 @@ function SettingsHeading({
       <h3 className="text-sm font-medium">{title}</h3>
       {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
     </div>
-  );
-}
-
-/** One connector instance: whether the bot uses it, each write's permission, and its kind's own rows. */
-function ConnectorSection({
-  botId,
-  instance,
-  value,
-  onChange,
-}: {
-  readonly botId: string;
-  readonly instance: BotConnectorInstance;
-  readonly value: BotConnectorSettings;
-  readonly onChange: (patch: Partial<BotConnectorSettings>) => void;
-}) {
-  const chat = instance.kind === "chat";
-  return (
-    <section className="flex flex-col gap-2">
-      <h3 className="px-1 text-xs font-medium text-muted-foreground">{instance.name}</h3>
-      <SettingsGroup>
-        <SettingsRow
-          title={`Use ${instance.name}`}
-          description={
-            instance.status !== "ok" && instance.reason !== null
-              ? `Now: ${instance.reason}.`
-              : chat
-                ? `Read and send as you with t3bot ${instance.id}. Others see only you.`
-                : `Its command is t3bot ${instance.id}.`
-          }
-          control={
-            <Switch
-              aria-label={`Use ${instance.name}`}
-              checked={value.enabled}
-              onCheckedChange={(enabled) => onChange({ enabled })}
-            />
-          }
-        />
-        {value.enabled
-          ? instance.operations.map((operation) => (
-              <SettingsRow
-                key={operation.id}
-                title={operation.label}
-                control={
-                  <PermissionSelect
-                    label={`${operation.label} in ${instance.name}`}
-                    value={value.permissions[operation.id] ?? "ask"}
-                    onChange={(permission) =>
-                      onChange({
-                        permissions: { ...value.permissions, [operation.id]: permission },
-                      })
-                    }
-                  />
-                }
-              />
-            ))
-          : null}
-        {value.enabled && chat ? (
-          <ChatRows botId={botId} instance={instance} value={value} onChange={onChange} />
-        ) : null}
-      </SettingsGroup>
-    </section>
   );
 }
 
@@ -2333,17 +2431,15 @@ const FOLLOW_LABELS = {
   routine: "only at its routines",
 } as const;
 
-/** Finished and set-aside work, folded away under In progress until asked for. */
+/** Settled items with the threads each ran, folded away under In progress until asked for. */
 function DoneSection({
   items,
-  threads,
   onReopen,
   shown,
   onShownChange,
   ...rest
 }: {
   readonly items: ReturnType<typeof partitionBotNotebook>["done"];
-  readonly threads: BotNotebook["threads"];
   readonly onReopen: (itemId: number) => void;
   readonly environmentId: EnvironmentId;
   readonly onOpen: OpenBotThread;
@@ -2358,13 +2454,13 @@ function DoneSection({
       collapsed={!shown}
       onCollapsedChange={(collapsed) => onShownChange(!collapsed)}
     >
-      <div className="flex flex-col">
-        {items.map(({ item, threads: itemThreads }) => (
+      <div className="flex flex-col gap-2.5">
+        {items.map(({ item, threads }) => (
           <div key={item.id} className="flex flex-col">
-            <div className="group/done -mx-1.5 flex min-w-0 items-center gap-2 rounded-md px-1.5 py-0.5 text-xs hover:bg-accent/50">
+            <div className={cn(LIST_ROW, "group/done")}>
               <span className="min-w-0 flex-1 truncate text-muted-foreground">{item.title}</span>
               {/* Both share one cell, so the row keeps its width when Reopen replaces the time. */}
-              <span className="grid shrink-0 grid-cols-1 grid-rows-1 justify-items-end">
+              <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end">
                 <span
                   className={cn(
                     "col-start-1 row-start-1 text-muted-foreground tabular-nums",
@@ -2379,39 +2475,35 @@ function DoneSection({
                     type="button"
                     disabled={rest.busy}
                     onClick={() => onReopen(item.id)}
-                    className="col-start-1 row-start-1 cursor-pointer text-foreground opacity-0 group-hover/done:opacity-100 hover:underline focus-visible:opacity-100 disabled:cursor-default disabled:text-muted-foreground pointer-coarse:opacity-100"
+                    className="col-start-1 row-start-1 -my-0.5 cursor-pointer rounded-full bg-foreground/8 px-2 py-0.5 text-foreground opacity-0 outline-none group-hover/done:opacity-100 hover:bg-foreground/12 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:text-muted-foreground pointer-coarse:opacity-100"
                   >
                     Reopen
                   </button>
                 ) : null}
               </span>
             </div>
-            {itemThreads.length > 0 ? (
-              <div className="flex flex-col ps-5">
-                {itemThreads.map((thread) => (
-                  <ThreadLink key={thread.threadId} thread={thread} {...rest} />
-                ))}
-              </div>
-            ) : null}
+            {threads.map((thread) => (
+              <ThreadLink key={thread.threadId} thread={thread} indent {...rest} />
+            ))}
           </div>
-        ))}
-        {threads.map((thread) => (
-          <ThreadLink key={thread.threadId} thread={thread} {...rest} />
         ))}
       </div>
     </NotebookSection>
   );
 }
 
-/** A thread under its item: whether it still runs, and when it started. */
+/** A thread: whether it still runs, and when it started; the right edge carries its state. */
 function ThreadLink({
   thread,
+  indent = false,
   environmentId,
   onOpen,
   onHandBack,
   busy,
 }: {
   readonly thread: BotNotebook["threads"][number];
+  /** Under its item: the text steps in, the hover keeps the item row's edges. */
+  readonly indent?: boolean;
   readonly environmentId: EnvironmentId;
   readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
@@ -2423,20 +2515,7 @@ function ThreadLink({
   const active = state === "active";
   const stopped = state === "stopped";
   return (
-    <div className="-mx-1.5 flex min-w-0 items-center gap-2 rounded-md px-1.5 py-0.5 text-xs hover:bg-accent/50">
-      <span
-        aria-hidden
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          thread.takenOver
-            ? "bg-warning"
-            : active
-              ? "bg-info"
-              : stopped
-                ? "bg-destructive"
-                : "bg-muted-foreground/40",
-        )}
-      />
+    <div className={cn(LIST_ROW, indent && "ps-6")}>
       <Tooltip>
         <TooltipTrigger
           render={

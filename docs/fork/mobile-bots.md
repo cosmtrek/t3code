@@ -138,14 +138,16 @@ grid button beside the bot chat's ⋯ menu. On iOS Duo, the toolbar groups both 
 Workspace opens alongside the chat when there is an inspector column. On phones it opens as a
 page, and Back returns to the chat.
 
-Workspace has Items and Profile tabs. Items shows work in progress as cards and, below them, a
-folded Done title outside any card; expanded, Done is a light list like desktop's, with threads
-indented under their item. Profile shows the role, routines, skills, enabled connectors, memory,
-and notes. Notes and skills open in a read-only viewer. A footer lists the sections with nothing
-to show.
+Workspace has Items, Library and Profile tabs, as on desktop. Items shows work in progress as
+cards and, below them, folded Done and Threads titles outside any card: Done lists settled items,
+each with the threads it ran indented under it; Threads lists finished threads that belong to no
+settled item. Library lists the bot's files, newest first, one per row. Profile always shows Role
+and Connectors, with a short hint when empty, and shows routines, skills and memory only when the
+bot has some. Files and skills open in a read-only viewer.
 
 You can open a work thread, hand a thread back to the bot, reopen a set-aside item, and run a
-routine now. Editing the role, memory, and settings is available on desktop. Workspace follows
+routine now. Editing the role, memory, connectors and settings is available on desktop, where
+connectors are added, changed and removed from Profile rather than the bot's Settings. Workspace follows
 chat and profile events for the bot on the environment's existing event stream.
 
 ## Live updates

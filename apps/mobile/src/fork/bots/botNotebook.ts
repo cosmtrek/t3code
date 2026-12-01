@@ -5,26 +5,15 @@ import {
 } from "@t3tools/fork-client/bots";
 import { invalidatesBot, type ForkEvent } from "@t3tools/fork-client/sse";
 
-export type BotNotebookTab = "items" | "profile";
+export type BotNotebookTab = "items" | "library" | "profile";
 
 export function botNotebookView(profile: BotProfile) {
   const work = partitionBotNotebook(profile.notebook);
-  const connectors = enabledBotConnectors(profile);
-  const profileEmpty = [
-    !profile.role.trim() && "No role",
-    profile.notebook.routines.length === 0 && "No routines",
-    profile.skills.length === 0 && "No skills",
-    connectors.length === 0 && "No connectors",
-    profile.notebook.memory.length === 0 && "No memory",
-    profile.notes.length === 0 && "No notes",
-  ].filter((label) => label !== false);
   return {
     ...work,
     inProgressCount: work.open.length + work.unlinked.length,
-    doneCount: work.done.length + work.finished.length,
     routineCount: profile.notebook.routines.length,
-    connectors,
-    profileEmpty,
+    connectors: enabledBotConnectors(profile),
   };
 }
 
@@ -41,7 +30,7 @@ export function botNotebookErrorInSection(
     case "handback":
       return tab === "items";
     case "reopen":
-      return tab === "items" && view.doneCount > 0;
+      return tab === "items" && view.done.length > 0;
     case "run":
       return tab === "profile" && view.routineCount > 0;
   }

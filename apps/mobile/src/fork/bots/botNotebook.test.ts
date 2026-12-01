@@ -57,23 +57,12 @@ const profile: BotProfile = {
   connectors: [connector("off"), connector("unknown"), connector("on")],
 };
 
-it("counts finished-only work as Done and lists just the empty Profile sections", () => {
+it("keeps finished loose threads apart from Done and lists only enabled connectors", () => {
   const view = botNotebookView(profile);
   expect(view.inProgressCount).toBe(0);
-  expect(view.doneCount).toBe(1);
+  expect(view.done).toEqual([]);
   expect(view.finished.map((thread) => thread.threadId)).toEqual(["finished"]);
   expect(view.connectors.map((instance) => instance.id)).toEqual(["on"]);
-  expect(view.profileEmpty).toEqual(["No routines", "No skills", "No memory", "No notes"]);
-
-  const empty = botNotebookView({
-    ...profile,
-    role: "  ",
-    notebook: { ...profile.notebook, threads: [] },
-    connectors: profile.connectors.filter(({ id }) => id !== "on"),
-  });
-  expect(empty.doneCount).toBe(0);
-  expect(empty.profileEmpty).toContain("No role");
-  expect(empty.profileEmpty).toContain("No connectors");
 });
 
 it("shows an action's error in its section only while the open tab renders that section", () => {

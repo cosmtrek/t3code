@@ -7,8 +7,9 @@ import {
   ExternalLinkIcon,
   FileTextIcon,
   MessageSquareIcon,
+  CircleUserRoundIcon,
+  LibraryBigIcon,
   ListTodoIcon,
-  NotebookTextIcon,
   PanelRightIcon,
   XIcon,
 } from "lucide-react";
@@ -39,11 +40,12 @@ const tabStateClass = (active: boolean) =>
     ? "bg-accent text-foreground"
     : "text-muted-foreground hover:bg-accent/60 hover:text-foreground";
 
-export type BotPanelPage = "items" | "profile";
+export type BotPanelPage = "items" | "library" | "profile";
 
 const PAGES = [
   { id: "items", label: "Items", Icon: ListTodoIcon },
-  { id: "profile", label: "Profile", Icon: NotebookTextIcon },
+  { id: "library", label: "Library", Icon: LibraryBigIcon },
+  { id: "profile", label: "Profile", Icon: CircleUserRoundIcon },
 ] as const;
 
 export function useBotFiles(
@@ -94,7 +96,7 @@ export function useBotFiles(
     selected,
     page,
     pageSelected: selected === null && activeThread === null,
-    /** Shows the Items or Profile page; without one, the page last shown. */
+    /** Shows the Items, Library or Profile page; without one, the page last shown. */
     showPage: (next?: BotPanelPage) => {
       if (next) setPage(next);
       setSurface("page");

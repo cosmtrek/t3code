@@ -291,6 +291,7 @@ const CONNECTOR_STATUS = {
 
 const NOTEBOOK_TABS = [
   { value: "items", label: "Items" },
+  { value: "library", label: "Library" },
   { value: "profile", label: "Profile" },
 ] as const satisfies ReadonlyArray<{ value: BotNotebookTab; label: string }>;
 
@@ -317,6 +318,7 @@ function NotebookSections({
   const view = botNotebookView(profile);
   const [tab, setTab] = useState<BotNotebookTab>("items");
   const [doneExpanded, setDoneExpanded] = useState(false);
+  const [threadsExpanded, setThreadsExpanded] = useState(false);
   const errorInSection = error !== null && botNotebookErrorInSection(view, tab, error.type);
   const sectionError = (type: BotNotebookAction["type"]) =>
     errorInSection && error.type === type ? error.message : null;
@@ -326,7 +328,15 @@ function NotebookSections({
       <SegmentedControl options={NOTEBOOK_TABS} selected={tab} onSelect={setTab} role="tab" />
       {error && !errorInSection ? <NotebookError message={error.message} /> : null}
       {tab === "items" ? (
-        <ItemsTab {...props} doneExpanded={doneExpanded} onDoneExpandedChange={setDoneExpanded} />
+        <ItemsTab
+          {...props}
+          doneExpanded={doneExpanded}
+          onDoneExpandedChange={setDoneExpanded}
+          threadsExpanded={threadsExpanded}
+          onThreadsExpandedChange={setThreadsExpanded}
+        />
+      ) : tab === "library" ? (
+        <LibraryTab notes={profile.notes} onOpenFile={onOpenFile} />
       ) : (
         <ProfileTab {...props} profile={profile} onOpenFile={onOpenFile} />
       )}
@@ -350,9 +360,13 @@ function ItemsTab({
   sectionError,
   doneExpanded,
   onDoneExpandedChange,
+  threadsExpanded,
+  onThreadsExpandedChange,
 }: TabProps & {
   readonly doneExpanded: boolean;
   readonly onDoneExpandedChange: (expanded: boolean) => void;
+  readonly threadsExpanded: boolean;
+  readonly onThreadsExpandedChange: (expanded: boolean) => void;
 }) {
   const handbackError = sectionError("handback");
   const reopenError = sectionError("reopen");
@@ -417,7 +431,7 @@ function ItemsTab({
           ))
         )}
       </View>
-      {view.doneCount > 0 ? (
+      {view.done.length > 0 ? (
         <DoneSection
           view={view}
           expanded={doneExpanded}
@@ -428,11 +442,53 @@ function ItemsTab({
           renderThread={renderThread}
         />
       ) : null}
+      {view.finished.length > 0 ? (
+        <FoldSection
+          title="Threads"
+          expanded={threadsExpanded}
+          onExpandedChange={onThreadsExpandedChange}
+        >
+          {view.finished.map(renderThread)}
+        </FoldSection>
+      ) : null}
     </>
   );
 }
 
-/** As on desktop: a bare fold title outside any card, then a light list with indented threads. */
+const FOLD_INSET = Platform.OS === "android" ? "px-4" : "px-2";
+
+/** As on desktop: a bare fold title outside any card, then a light card-free list. */
+function FoldSection(props: {
+  readonly title: string;
+  readonly expanded: boolean;
+  readonly onExpandedChange: (expanded: boolean) => void;
+  readonly error?: string | null;
+  readonly children: ReactNode;
+}) {
+  return (
+    <View className="gap-1">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: props.expanded }}
+        onPress={() => props.onExpandedChange(!props.expanded)}
+        className={cn("min-h-8 flex-row items-center gap-1.5 active:opacity-70", FOLD_INSET)}
+      >
+        <Chevron expanded={props.expanded} />
+        <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+          {props.title}
+        </Text>
+      </Pressable>
+      {props.error ? (
+        <View className={FOLD_INSET}>
+          <NotebookError message={props.error} />
+        </View>
+      ) : null}
+      {props.expanded ? <View className={FOLD_INSET}>{props.children}</View> : null}
+    </View>
+  );
+}
+
+/** Settled items, each with the threads it ran, set apart from the next. */
 function DoneSection({
   view,
   expanded,
@@ -450,57 +506,76 @@ function DoneSection({
   readonly onReopen: (itemId: number) => void;
   readonly renderThread: (thread: NotebookThread) => ReactNode;
 }) {
-  const inset = Platform.OS === "android" ? "px-4" : "px-2";
   return (
-    <View className="gap-1">
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        onPress={() => onExpandedChange(!expanded)}
-        className={cn("min-h-8 flex-row items-center gap-1.5 active:opacity-70", inset)}
-      >
-        <Chevron expanded={expanded} />
-        <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-          Done
-        </Text>
-      </Pressable>
-      {error ? (
-        <View className={inset}>
-          <NotebookError message={error} />
-        </View>
-      ) : null}
-      {expanded ? (
-        <View className={inset}>
-          {view.done.map(({ item, threads }) => (
-            <View key={item.id}>
-              <View className="min-h-9 flex-row items-center gap-2">
-                <Text numberOfLines={1} className="min-w-0 flex-1 text-sm text-foreground-muted">
-                  {item.title}
-                </Text>
-                {item.status === "done" ? (
-                  <Age at={item.updatedAt} />
-                ) : (
-                  <Text className="text-xs text-foreground-muted">Set aside</Text>
-                )}
-                {canReopenBotItem(item) ? (
-                  <Button
-                    label="Reopen"
-                    accessibilityLabel={`Reopen ${item.title}`}
-                    size="compact"
-                    disabled={disabled}
-                    onPress={() => onReopen(item.id)}
-                  />
-                ) : null}
-              </View>
-              {threads.length > 0 ? (
-                <View className="ps-5">{threads.map(renderThread)}</View>
+    <FoldSection title="Done" expanded={expanded} onExpandedChange={onExpandedChange} error={error}>
+      <View className="gap-2.5">
+        {view.done.map(({ item, threads }) => (
+          <View key={item.id}>
+            <View className="min-h-9 flex-row items-center gap-2">
+              <Text numberOfLines={1} className="min-w-0 flex-1 text-sm text-foreground-muted">
+                {item.title}
+              </Text>
+              {item.status === "done" ? (
+                <Age at={item.updatedAt} />
+              ) : (
+                <Text className="text-xs text-foreground-muted">Set aside</Text>
+              )}
+              {canReopenBotItem(item) ? (
+                <Button
+                  label="Reopen"
+                  accessibilityLabel={`Reopen ${item.title}`}
+                  size="compact"
+                  disabled={disabled}
+                  onPress={() => onReopen(item.id)}
+                />
               ) : null}
             </View>
-          ))}
-          {view.finished.map(renderThread)}
-        </View>
-      ) : null}
-    </View>
+            {threads.length > 0 ? <View className="ps-5">{threads.map(renderThread)}</View> : null}
+          </View>
+        ))}
+      </View>
+    </FoldSection>
+  );
+}
+
+/** Every file the bot keeps, newest first. */
+function LibraryTab({
+  notes,
+  onOpenFile,
+}: {
+  readonly notes: BotProfile["notes"];
+  readonly onOpenFile: (file: NotebookFile) => void;
+}) {
+  if (notes.length === 0) {
+    return <Text className="px-2 text-sm text-foreground-muted">No files yet.</Text>;
+  }
+  const sorted = [...notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return (
+    <SettingsSection>
+      {sorted.map((note, index) => {
+        const dot = note.name.lastIndexOf(".");
+        const extension = dot > 0 ? note.name.slice(dot + 1).toUpperCase() : null;
+        return (
+          <NotebookRow key={note.name} divided={index > 0}>
+            <FileRow
+              title={note.name}
+              wrapTitle
+              trailing={
+                <>
+                  {extension ? (
+                    <Text className="text-2xs font-t3-medium text-foreground-muted opacity-50">
+                      {extension}
+                    </Text>
+                  ) : null}
+                  <Age at={note.updatedAt} />
+                </>
+              }
+              onPress={() => onOpenFile({ kind: "note", name: note.name, title: note.name })}
+            />
+          </NotebookRow>
+        );
+      })}
+    </SettingsSection>
   );
 }
 
@@ -515,11 +590,19 @@ function ProfileTab({
   readonly profile: BotProfile;
   readonly onOpenFile: (file: NotebookFile) => void;
 }) {
-  const { notebook, notes, skills } = profile;
+  const { notebook, skills } = profile;
   const runError = sectionError("run");
   return (
     <>
-      {profile.role.trim() ? <RoleSection key={profile.role} role={profile.role} /> : null}
+      {profile.role.trim() ? (
+        <RoleSection key={profile.role} role={profile.role} />
+      ) : (
+        <SettingsSection title="Role">
+          <NotebookRow>
+            <Text className="text-sm text-foreground-muted">Not set. Set it on desktop.</Text>
+          </NotebookRow>
+        </SettingsSection>
+      )}
       {notebook.routines.length > 0 ? (
         <SettingsSection title="Routines">
           {runError ? (
@@ -586,9 +669,13 @@ function ProfileTab({
           ))}
         </SettingsSection>
       ) : null}
-      {view.connectors.length > 0 ? (
-        <SettingsSection title="Connectors">
-          {view.connectors.map((connector, index) => {
+      <SettingsSection title="Connectors">
+        {view.connectors.length === 0 ? (
+          <NotebookRow>
+            <Text className="text-sm text-foreground-muted">None yet. Add them on desktop.</Text>
+          </NotebookRow>
+        ) : (
+          view.connectors.map((connector, index) => {
             const status = CONNECTOR_STATUS[connector.status];
             return (
               <NotebookRow key={connector.id} divided={index > 0}>
@@ -600,15 +687,10 @@ function ProfileTab({
                 </View>
               </NotebookRow>
             );
-          })}
-        </SettingsSection>
-      ) : null}
+          })
+        )}
+      </SettingsSection>
       {notebook.memory.length > 0 ? <MemorySection memory={notebook.memory} /> : null}
-      {notes.length > 0 ? <NotesSection notes={notes} onOpenFile={onOpenFile} /> : null}
-      <Text textRole="footnote" className="px-2 text-foreground-muted">
-        {view.profileEmpty.length > 0 ? `${view.profileEmpty.join(" · ")}\n` : ""}
-        Edit the role, memory and settings on desktop.
-      </Text>
     </>
   );
 }
@@ -669,7 +751,6 @@ function ThreadRow({
 }
 
 const MEMORY_PREVIEW_COUNT = 6;
-const NOTES_PREVIEW_COUNT = 5;
 
 /** Two lines, as on desktop; a tap shows the rest. */
 function ClampedNote({ text }: { readonly text: string }) {
@@ -711,42 +792,10 @@ function MemorySection({ memory }: { readonly memory: BotNotebook["memory"] }) {
   );
 }
 
-function NotesSection({
-  notes,
-  onOpenFile,
-}: {
-  readonly notes: BotProfile["notes"];
-  readonly onOpenFile: (file: NotebookFile) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const sorted = [...notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const shown = expanded ? sorted : sorted.slice(0, NOTES_PREVIEW_COUNT);
-  return (
-    <SettingsSection title="Notes">
-      {shown.map((note, index) => (
-        <NotebookRow key={note.name} divided={index > 0}>
-          <FileRow
-            title={note.name}
-            trailing={<Age at={note.updatedAt} />}
-            onPress={() => onOpenFile({ kind: "note", name: note.name, title: note.name })}
-          />
-        </NotebookRow>
-      ))}
-      {sorted.length > NOTES_PREVIEW_COUNT ? (
-        <NotebookRow divided>
-          <FoldRow
-            expanded={expanded}
-            label={expanded ? "Show less" : "Show all"}
-            onPress={() => setExpanded(!expanded)}
-          />
-        </NotebookRow>
-      ) : null}
-    </SettingsSection>
-  );
-}
-
 function FileRow(props: {
   readonly title: string;
+  /** Shows the whole name instead of cutting it to one line. */
+  readonly wrapTitle?: boolean;
   readonly detail?: string;
   readonly trailing: ReactNode;
   readonly onPress: () => void;
@@ -759,7 +808,10 @@ function FileRow(props: {
     >
       <View className="flex-row items-center gap-2">
         <SymbolView name="doc.text" size={15} tintColorClassName="accent-icon-muted" />
-        <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
+        <Text
+          numberOfLines={props.wrapTitle ? undefined : 1}
+          className="min-w-0 flex-1 text-base text-foreground"
+        >
           {props.title}
         </Text>
         {props.trailing}

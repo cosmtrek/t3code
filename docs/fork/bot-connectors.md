@@ -176,9 +176,10 @@ belong to the outside system, such as a read-only token.
    commands renamed to the channel's id, and `t3bot chat` answers with the hint.
 2. Settings migrate to `connectors`; the packet and help are built from the instances a bot has
    on; the mention watcher becomes chat's background task.
-3. The Bots page: a Connectors group with one section per instance (switch, status, and one
-   allow-or-ask row per write operation, rendered from what the kind declares), plus chat's own
-   rows for signature and mentions.
+3. The Bots page: the Workspace Profile lists the instances a bot has on; + turns one on, and a
+   row opens its dialog (one allow-or-ask row per write operation, rendered from what the kind
+   declares, plus chat's own rows for signature and mentions, and Remove). Bot Settings has no
+   connector section.
 4. `bot.md` and `bot-architecture.md` point here for outside systems.
 
 Existing tests for chat, operations, and the packet should pass with commands renamed. New tests

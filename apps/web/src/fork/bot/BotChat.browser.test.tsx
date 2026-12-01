@@ -189,6 +189,7 @@ it.each(["split", "legacy"] as const)("loads %s bot profiles only when needed", 
   );
   expect(profileReads()).toHaveLength(0);
   await title.click();
+  await screen.getByRole("tab", { name: "Profile" }).click();
   await expect.element(screen.getByText(role)).toBeVisible();
   expect(profileReads()).toHaveLength(kind === "split" ? 1 : 0);
 });
@@ -440,7 +441,7 @@ it("collapses a user quote until its disclosure is clicked", async () => {
   await expect.element(screen.getByText("A second paragraph", { exact: true })).toBeVisible();
 });
 
-it("keeps Done open with its item's threads and one panel width across panel tabs", async () => {
+it("keeps Done open with its item's threads, loose threads under Threads, and one panel width", async () => {
   const botId = "done-bot";
   const base = botDetail(botId, []);
   setup(botId, {
@@ -466,6 +467,15 @@ it("keeps Done open with its item's threads and one panel width across panel tab
           createdAt,
           follow: "now",
         },
+        {
+          threadId: "loose-thread",
+          itemId: null,
+          status: "completed",
+          takenOver: false,
+          title: "Loose work",
+          createdAt,
+          follow: "now",
+        },
       ],
     },
   });
@@ -484,6 +494,9 @@ it("keeps Done open with its item's threads and one panel width across panel tab
   const width = panel();
   await screen.getByRole("button", { name: /Done/ }).click();
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
+  await expect.element(screen.getByText("Loose work")).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: /Threads/ }).click();
+  await expect.element(screen.getByText("Loose work")).toBeVisible();
 
   await screen.getByRole("tab", { name: "Profile" }).click();
   expect(panel()).toBe(width);
@@ -497,7 +510,7 @@ it("keeps Done open with its item's threads and one panel width across panel tab
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
 });
 
-it("lists the six newest notes until Show more, and folds Notes away from its title", async () => {
+it("lists every file newest first in Library and opens one as a tab", async () => {
   const botId = "notes-bot";
   setup(botId, {
     notes: Array.from({ length: 7 }, (_, index) => ({
@@ -516,16 +529,40 @@ it("lists the six newest notes until Show more, and folds Notes away from its ti
   if (!document.querySelector("aside")) {
     await screen.getByRole("button", { name: botId, exact: true }).click();
   }
-  await screen.getByRole("tab", { name: "Profile" }).click();
-  await expect.element(screen.getByText("note-6.md")).toBeVisible();
-  await expect.element(screen.getByText("note-1.md")).toBeVisible();
-  await expect.element(screen.getByText("note-0.md")).not.toBeInTheDocument();
-
-  await screen.getByRole("button", { name: "Show more" }).click();
+  await screen.getByRole("tab", { name: "Library" }).click();
   await expect.element(screen.getByText("note-0.md")).toBeVisible();
-  await screen.getByRole("button", { name: "Show less" }).click();
-  await expect.element(screen.getByText("note-0.md")).not.toBeInTheDocument();
+  const names = Array.from(document.querySelectorAll("aside li button")).map(
+    (row) => row.textContent,
+  );
+  expect(names.map((name) => name?.match(/note-\d/)?.[0])).toEqual(
+    [6, 5, 4, 3, 2, 1, 0].map((index) => `note-${index}`),
+  );
 
-  await screen.getByRole("button", { name: "Notes" }).click();
-  await expect.element(screen.getByText("note-6.md")).not.toBeInTheDocument();
+  await screen.getByText("note-6.md").click();
+  await expect
+    .element(screen.getByRole("tab", { name: "note-6.md" }))
+    .toHaveAttribute("aria-selected", "true");
+});
+
+it("keeps Profile to what it has, with Role and Connectors always shown", async () => {
+  const botId = "profile-bot";
+  setup(botId);
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await expect.element(screen.getByRole("button", { name: botId, exact: true })).toBeVisible();
+  if (!document.querySelector("aside")) {
+    await screen.getByRole("button", { name: botId, exact: true }).click();
+  }
+  await screen.getByRole("tab", { name: "Profile" }).click();
+  await expect.element(screen.getByRole("button", { name: "Edit role" })).toBeVisible();
+  await expect.element(screen.getByText("None yet.")).toBeVisible();
+  await expect.element(screen.getByText(/No routines|No memory/)).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Add connector" }).click();
+  await expect
+    .element(page.getByRole("menuitem", { name: /Chat channels you add in Settings/ }))
+    .toBeVisible();
 });
