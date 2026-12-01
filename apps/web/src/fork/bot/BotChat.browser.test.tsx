@@ -22,8 +22,10 @@ import {
 import { forkRequest } from "../forkApiAccess";
 import { makeThreadFixture } from "../../test-fixtures";
 import { useThreadShell } from "../../state/entities";
+import { useEnvironmentShellStatus } from "../../state/shell";
 import { BotChat } from "./BotsPage";
 import { botComposerDraftId } from "./useBotComposerAttachments";
+import { botWorkspaceKey, useBotWorkspaceStore } from "./botWorkspaceStore";
 
 const forkListeners = new Set<(event: ForkEvent) => void>();
 vi.mock("../forkApiAccess", () => ({
@@ -37,6 +39,11 @@ vi.mock("../forkApiAccess", () => ({
 vi.mock(import("../../state/entities"), async (original) => {
   const actual = await original();
   return { ...actual, useThreadShell: vi.fn(actual.useThreadShell) };
+});
+
+vi.mock(import("../../state/shell"), async (original) => {
+  const actual = await original();
+  return { ...actual, useEnvironmentShellStatus: vi.fn(actual.useEnvironmentShellStatus) };
 });
 
 vi.mock("../EmbeddedThreadChat", () => ({
@@ -419,6 +426,108 @@ it("replaces the embedded thread tab, and the bot title opens and closes Profile
   await vi.waitFor(() =>
     expect(screen.router?.state.location.pathname).toBe(`/${environmentId}/${first}`),
   );
+});
+
+it("keeps each bot's Workspace tabs, selection and Done across bot switches", async () => {
+  const botA = "switch-a";
+  const botB = "switch-b";
+  const work = ThreadId.make("switch-work");
+  const base = botDetail(botA, []);
+  const reply = {
+    id: "switch-reply",
+    role: "bot",
+    text: formatThreadLink({ environmentId, threadId: work }, "Switch work"),
+    createdAt,
+    turnRunId: null,
+  } satisfies BotChatMessage;
+  vi.mocked(forkRequest)
+    .mockReset()
+    .mockImplementation(async (_environment, path) => {
+      const id = path.includes(botA) ? botA : botB;
+      return {
+        ...botDetail(id, id === botA ? [reply] : []),
+        notebook: {
+          ...base.notebook,
+          items: [
+            {
+              id: 1,
+              status: "done",
+              setAside: false,
+              title: "Shipped",
+              note: "",
+              updatedAt: createdAt,
+            },
+          ],
+        },
+      };
+    });
+  const useShell = vi.mocked(useThreadShell);
+  using _shell = { [Symbol.dispose]: () => void useShell.mockReset() };
+  useShell.mockImplementation((ref) =>
+    ref?.threadId === work
+      ? makeThreadFixture({
+          id: work,
+          environmentId,
+          title: "Switch work",
+          modelSelection: base.bot.modelSelection,
+          runtime: null,
+        })
+      : null,
+  );
+  await page.viewport(1440, 900);
+  const chat = (id: string) => (
+    <div className="relative flex h-dvh">
+      <BotChat key={id} environmentId={environmentId} botId={id} />
+    </div>
+  );
+  await using screen = await render(chat(botA));
+  await screen.getByRole("button", { name: "Thread, Switch work" }).click();
+  await expect.element(screen.getByText("Embedded switch-work")).toBeVisible();
+
+  await screen.rerender(chat(botB));
+  await expect.element(screen.getByRole("button", { name: botB, exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("tab", { name: "Switch work" })).not.toBeInTheDocument();
+  await screen.getByRole("tab", { name: "Items" }).click();
+  await screen.getByRole("button", { name: /Done/ }).click();
+  await expect.element(screen.getByText("Shipped")).toBeVisible();
+
+  await screen.rerender(chat(botA));
+  await expect
+    .element(screen.getByRole("tab", { name: "Switch work" }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect.element(screen.getByText("Embedded switch-work")).toBeVisible();
+  await screen.getByRole("tab", { name: "Items" }).click();
+  await expect.element(screen.getByText("Shipped")).not.toBeInTheDocument();
+
+  await screen.rerender(chat(botB));
+  await expect
+    .element(screen.getByRole("tab", { name: "Items" }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect.element(screen.getByText("Shipped")).toBeVisible();
+});
+
+it("falls back to Items when a remembered thread tab's thread was deleted", async () => {
+  const botId = "deleted-thread-bot";
+  setup(botId);
+  useBotWorkspaceStore.getState().update(botWorkspaceKey(environmentId, botId), {
+    surface: "thread",
+    page: "profile",
+    threadTab: scopeThreadRef(environmentId, ThreadId.make("deleted-work")),
+  });
+  const status = vi.mocked(useEnvironmentShellStatus);
+  using _status = { [Symbol.dispose]: () => void status.mockReset() };
+  status.mockReturnValue("live");
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await expect
+    .element(screen.getByRole("tab", { name: "Items" }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect.element(screen.getByRole("tab", { name: "Thread" })).not.toBeInTheDocument();
+  await expect.element(screen.getByText("This thread is unavailable.")).not.toBeInTheDocument();
 });
 
 it("collapses a user quote until its disclosure is clicked", async () => {

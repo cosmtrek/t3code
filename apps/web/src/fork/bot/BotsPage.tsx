@@ -500,8 +500,6 @@ export function BotChat({
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [editingSettings, setEditingSettings] = useState(false);
-  // Lives here so Done stays open across panel tabs, which unmount the notebook.
-  const [doneShown, setDoneShown] = useState(false);
   // Wide screens remember the choice; narrow ones float it over the chat, closed until asked.
   const wide = useMediaQuery("xl");
   const [notebookHidden, setNotebookHidden] = useState(
@@ -851,8 +849,8 @@ export function BotChat({
               detail={profileData}
               onOpenThread={openThread}
               onOpenFile={(path) => files.open(path)}
-              doneShown={doneShown}
-              onDoneShownChange={setDoneShown}
+              doneShown={files.doneShown}
+              onDoneShownChange={files.setDoneShown}
             />
           ) : (
             <BotProfileStatus profile={profile} />
