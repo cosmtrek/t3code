@@ -508,7 +508,7 @@ function WorkCard({
   );
 }
 
-const LIBRARY_PREVIEW_COUNT = 6;
+const LIBRARY_PREVIEW_COUNT = 10;
 
 /** Every file the bot keeps, newest first; older ones wait behind "Show more". */
 function LibraryTab({

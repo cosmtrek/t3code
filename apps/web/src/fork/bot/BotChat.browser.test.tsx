@@ -512,13 +512,13 @@ it("counts Done, keeps it open with item and loose thread cards, and one panel w
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
 });
 
-it("lists the six newest files in Library until Show more, and opens one as a tab", async () => {
+it("lists the ten newest files in Library until Show more, and opens one as a tab", async () => {
   const botId = "notes-bot";
   setup(botId, {
-    notes: Array.from({ length: 7 }, (_, index) => ({
+    notes: Array.from({ length: 11 }, (_, index) => ({
       name: `note-${index}.md`,
       bytes: 10,
-      updatedAt: `2026-11-2${index}T10:00:00Z`,
+      updatedAt: `2026-11-${10 + index}T10:00:00Z`,
     })),
   });
   await page.viewport(1440, 900);
@@ -536,17 +536,17 @@ it("lists the six newest files in Library until Show more, and opens one as a ta
   const names = Array.from(document.querySelectorAll("aside li button")).map(
     (row) => row.textContent,
   );
-  expect(names.map((name) => name?.match(/note-\d/)?.[0])).toEqual(
-    [6, 5, 4, 3, 2, 1].map((index) => `note-${index}`),
+  expect(names.map((name) => name?.match(/note-\d+/)?.[0])).toEqual(
+    [10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((index) => `note-${index}`),
   );
   await screen.getByRole("button", { name: "Show more" }).click();
   await expect.element(screen.getByText("note-0.md")).toBeVisible();
   await screen.getByRole("button", { name: "Show less" }).click();
   await expect.element(screen.getByText("note-0.md")).not.toBeInTheDocument();
 
-  await screen.getByText("note-6.md").click();
+  await screen.getByText("note-10.md").click();
   await expect
-    .element(screen.getByRole("tab", { name: "note-6.md" }))
+    .element(screen.getByRole("tab", { name: "note-10.md" }))
     .toHaveAttribute("aria-selected", "true");
 });
 

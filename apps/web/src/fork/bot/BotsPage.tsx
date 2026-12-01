@@ -1220,7 +1220,7 @@ function NotebookSection({
             type="button"
             onClick={() => onCollapsedChange(!collapsed)}
             aria-expanded={!collapsed}
-            className="group/fold flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-0.5 text-left text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            className="group/fold -mx-2 flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-left text-xs font-medium text-muted-foreground outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <span className="flex min-w-0 flex-1">{heading}</span>
             {/* Both share one cell, so the title keeps its width when the arrow replaces the count. */}
@@ -1349,7 +1349,7 @@ function MemoryList({
   );
 }
 
-const LIBRARY_SHOWN = 6;
+const LIBRARY_SHOWN = 10;
 
 /** Every file the bot keeps, newest first, one per row; older ones wait behind "Show more". */
 function LibraryList({
