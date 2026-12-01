@@ -16,6 +16,7 @@ import {
   mentionMarkdownExtensions,
   mentionParts,
   nameOrUnknown,
+  nestChatListMarkdown,
   shortLink,
 } from "./inboxView";
 
@@ -159,7 +160,7 @@ export function MessageView({
         />
       ) : hasText && markdown ? (
         <ChatMarkdown
-          text={message.text}
+          text={nestChatListMarkdown(message.text)}
           cwd={undefined}
           headingLevelOffset={3}
           extensions={mentionMarkdownExtensions(message.mentions)}

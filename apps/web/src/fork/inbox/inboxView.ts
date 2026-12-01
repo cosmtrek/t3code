@@ -379,6 +379,99 @@ const MARKDOWN_SYNTAX =
 /** Plain text a person wrote in Markdown, which the chat app sends as text. */
 export const looksLikeMarkdown = (text: string) => MARKDOWN_SYNTAX.test(text);
 
+const LIST_MARKER = /^([ \t]*)([-*+]|\d{1,9}[.)]|[a-z][.)]|[ivx]{2,4}[.)])([ \t]+)(?=\S)/;
+const NESTED_MARKER = /^[ \t]+(?:[-*+]|\d{1,9}[.)]|[a-z][.)]|[ivx]{2,4}[.)])[ \t]+\S/m;
+const FENCE = /^[ \t]*(`{3,}|~{3,})/;
+const ROMAN: Readonly<Record<string, number>> = { i: 1, v: 5, x: 10 };
+
+const columns = (whitespace: string) =>
+  [...whitespace].reduce(
+    (column, char) => (char === "\t" ? column + 4 - (column % 4) : column + 1),
+    0,
+  );
+
+function romanValue(numeral: string): number {
+  let total = 0;
+  for (let index = 0; index < numeral.length; index++) {
+    const value = ROMAN[numeral[index]!]!;
+    const next = ROMAN[numeral[index + 1] ?? ""] ?? 0;
+    total += value < next ? -value : value;
+  }
+  return total;
+}
+
+/** A lettered or roman marker as the Markdown number that starts its list the same way. */
+function orderedMarker(marker: string, firstInList: boolean): string {
+  const label = marker.slice(0, -1);
+  const delimiter = marker.slice(-1);
+  if (!/^[a-z]/.test(label)) return marker;
+  const value =
+    label.length > 1 || (label === "i" && firstInList)
+      ? romanValue(label)
+      : label.charCodeAt(0) - 96;
+  return `${value}${delimiter}`;
+}
+
+/**
+ * Chat apps write a nested list the way they show it: `a.`/`i.` sub-markers, or indented two
+ * spaces under `1. `. CommonMark needs a number and the parent's content column, or the sub-items
+ * run into the parent's text or come out as top-level items. This rewrites only nested items.
+ */
+export function nestChatListMarkdown(markdown: string): string {
+  if (!NESTED_MARKER.test(markdown)) return markdown;
+  const open: Array<{ marker: number; content: number; normalized: number }> = [];
+  let fence: string | null = null;
+  let afterBlank = false;
+  return markdown
+    .split("\n")
+    .map((line) => {
+      const fenceMatch = FENCE.exec(line);
+      if (fence !== null) {
+        if (fenceMatch?.[1]?.startsWith(fence)) fence = null;
+        return line;
+      }
+      if (fenceMatch) fence = fenceMatch[1]!;
+      if (line.trim() === "") {
+        afterBlank = true;
+        return line;
+      }
+      const leading = /^[ \t]*/.exec(line)![0];
+      const indent = columns(leading);
+      const item = fenceMatch ? null : LIST_MARKER.exec(line);
+      const blankBefore = afterBlank;
+      afterBlank = false;
+      if (!item) {
+        if (blankBefore) while (open.length > 0 && indent < open.at(-1)!.content) open.pop();
+        const parent = open.at(-1);
+        if (!parent || indent < parent.content) return line;
+        return " ".repeat(parent.normalized + indent - parent.content) + line.slice(leading.length);
+      }
+      let firstInList = true;
+      while (open.length > 0 && indent <= open.at(-1)!.marker) {
+        if (open.pop()!.marker === indent) firstInList = false;
+      }
+      const parent = open.at(-1);
+      const marker = item[2]!;
+      const lettered = /^[a-z]/.test(marker);
+      if (!parent && lettered) return line;
+      // Five or more spaces after a marker start indented code, so the text begins after one.
+      const gap = columns(item[3]!);
+      const spacing = gap > 4 ? 1 : gap;
+      const normalizedMarker = orderedMarker(marker, firstInList);
+      const normalizedIndent = parent
+        ? parent.normalized + Math.max(0, indent - parent.content)
+        : indent;
+      open.push({
+        marker: indent,
+        content: indent + marker.length + spacing,
+        normalized: normalizedIndent + normalizedMarker.length + 1,
+      });
+      if (!parent) return line;
+      return `${" ".repeat(normalizedIndent)}${normalizedMarker} ${line.slice(item[0].length)}`;
+    })
+    .join("\n");
+}
+
 // Without the adapter's mentions, a name runs to the next space or punctuation, as the chat app ends it.
 const GUESSED_MENTION = /(?<![A-Za-z0-9_.+-])@[^\s@,，.。:：;；!！?？()（）[\]【】"“”'‘’]+/gu;
 

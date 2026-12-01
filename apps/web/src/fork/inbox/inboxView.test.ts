@@ -1,4 +1,7 @@
+import { toHtml } from "hast-util-to-html";
 import { describe, expect, it } from "vite-plus/test";
+
+import { wordsHast } from "../../markdown/wordsHast";
 
 import type { InboxConversation, InboxDelegation, InboxMessage } from "../types";
 import {
@@ -15,6 +18,7 @@ import {
   mentionSuggestions,
   mentionsIn,
   mergeConversationPages,
+  nestChatListMarkdown,
   needsYou,
   minuteToMs,
   matchesFilter,
@@ -469,5 +473,54 @@ describe("looksLikeMarkdown", () => {
     expect(looksLikeMarkdown("ok, ship it #123")).toBe(false);
     expect(looksLikeMarkdown("@Zhang San 看下 https://example.com/x?a=1")).toBe(false);
     expect(looksLikeMarkdown("3*4 = 12, a_b_c")).toBe(false);
+  });
+});
+
+describe("nestChatListMarkdown", () => {
+  const listHtml = (markdown: string) =>
+    toHtml(
+      wordsHast(nestChatListMarkdown(markdown), {
+        math: false,
+        breaks: true,
+        escapeHtml: false,
+        insights: false,
+        extensions: {},
+      }),
+    ).replaceAll(/\s*dir="ltr"|\n/g, "");
+  const nested =
+    "<ol><li>工具注册</li><li>应用生成<ol><li>工坊上：A</li><li>xagent上：B</li></ol></li><li>运行时</li></ol>";
+
+  it.each([
+    [
+      "lettered sub-items",
+      "1. 工具注册\n2. 应用生成\n   a. 工坊上：A\n   b. xagent上：B\n3. 运行时",
+    ],
+    [
+      "two-space sub-items",
+      "1. 工具注册\n2. 应用生成\n  1. 工坊上：A\n  2. xagent上：B\n3. 运行时",
+    ],
+    [
+      "tab-lettered sub-items",
+      "1. 工具注册\n2. 应用生成\n\ta. 工坊上：A\n\tb. xagent上：B\n3. 运行时",
+    ],
+  ])("keeps %s nested under their item", (_, markdown) => {
+    expect(listHtml(markdown)).toBe(nested);
+  });
+
+  it("nests a third level and keeps continuation lines with their item", () => {
+    expect(
+      nestChatListMarkdown("1. top\n  a. sub\n    i. deep\n    ii. deeper\n        more\n2. next"),
+    ).toBe("1. top\n   1. sub\n      1. deep\n      2. deeper\n         more\n2. next");
+  });
+
+  it("leaves valid lists, prose, and code alone", () => {
+    for (const text of [
+      "1. one\n   1. nested\n2. two",
+      "- a\n  - b",
+      "a. not a list\n  b. still prose",
+      "```\n1. x\n  a. y\n```",
+    ]) {
+      expect(nestChatListMarkdown(text)).toBe(text);
+    }
   });
 });
