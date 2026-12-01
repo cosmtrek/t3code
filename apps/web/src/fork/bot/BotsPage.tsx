@@ -1489,7 +1489,7 @@ function NotebookPanel({
 
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto py-4">
+      <div className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col gap-5 overflow-y-auto py-4">
         {error ? <p className="px-3 text-xs text-destructive-foreground">{error}</p> : null}
         {view === "items" ? (
           <>
