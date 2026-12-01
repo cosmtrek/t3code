@@ -16,7 +16,6 @@ import {
   QuoteIcon,
   EllipsisIcon,
   ExternalLinkIcon,
-  FileTextIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
@@ -1200,6 +1199,7 @@ function NotebookSection({
   action,
   collapsed,
   onCollapsedChange,
+  card = false,
   children,
 }: {
   readonly title: string;
@@ -1209,23 +1209,25 @@ function NotebookSection({
   /** With a change handler, the title folds the section away. */
   readonly collapsed?: boolean;
   readonly onCollapsedChange?: (collapsed: boolean) => void;
+  /** Sets the content on one soft surface under the title. */
+  readonly card?: boolean;
   readonly children?: ReactNode;
 }) {
   const heading = (
     <span className="flex min-w-0 items-baseline gap-1.5">
       {title}
-      {hint ? <span className="font-normal text-muted-foreground">{hint}</span> : null}
+      {hint ? <span className="text-muted-foreground/70">{hint}</span> : null}
     </span>
   );
   return (
-    <section className="flex flex-col gap-2 px-3">
+    <section className="flex flex-col gap-1.5 px-3">
       <div className="flex h-6 items-center gap-2">
         {onCollapsedChange ? (
           <button
             type="button"
             onClick={() => onCollapsedChange(!collapsed)}
             aria-expanded={!collapsed}
-            className="-mx-1 flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 text-left text-xs font-semibold hover:bg-accent"
+            className="-mx-1 flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 text-left text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             <ChevronDownIcon
               aria-hidden
@@ -1237,14 +1239,19 @@ function NotebookSection({
             {heading}
           </button>
         ) : (
-          <h3 className="flex min-w-0 flex-1 text-xs font-semibold">{heading}</h3>
+          <h3 className="flex min-w-0 flex-1 px-0.5 text-xs font-medium text-muted-foreground">
+            {heading}
+          </h3>
         )}
         {action}
       </div>
-      {collapsed ? null : children}
+      {collapsed ? null : card ? <div className={SURFACE}>{children}</div> : children}
     </section>
   );
 }
+
+/** A soft, borderless card; rows inside it are set apart by space, never by rules. */
+const SURFACE = "flex flex-col gap-2 rounded-xl bg-muted/50 px-3.5 py-3";
 
 /** A long list's first few rows, and the toggle that shows the rest. */
 function useShownRows<Row>(rows: ReadonlyArray<Row>, limit: number) {
@@ -1256,9 +1263,9 @@ function useShownRows<Row>(rows: ReadonlyArray<Row>, limit: number) {
         <button
           type="button"
           onClick={() => setAll(!all)}
-          className="cursor-pointer self-start text-xs text-muted-foreground hover:text-foreground"
+          className="cursor-pointer self-center text-xs text-muted-foreground hover:text-foreground"
         >
-          {all ? "Show less" : "Show all"}
+          {all ? "Show less" : "Show more"}
         </button>
       ) : null,
   };
@@ -1304,7 +1311,8 @@ function Collapsed({ children }: { readonly children: ReactNode }) {
 
 /** Memory past this many notes waits behind "Show all"; the bot keeps it short by design. */
 const MEMORY_SHOWN = 6;
-const NOTES_SHOWN = 5;
+/** Two columns of three. */
+const NOTES_SHOWN = 6;
 
 function MemoryList({
   memory,
@@ -1336,7 +1344,7 @@ function MemoryList({
   );
 }
 
-/** Newest notes first; older ones wait behind "Show all". */
+/** Newest notes first, as file tiles; older ones wait behind "Show more". */
 function NoteList({
   notes,
   onOpen,
@@ -1350,21 +1358,25 @@ function NoteList({
   );
   return (
     <>
-      <div className="flex flex-col">
-        {shown.map((note) => (
-          <button
-            key={note.name}
-            type="button"
-            onClick={() => onOpen(note.name)}
-            className={cn(PROFILE_ROW, "flex items-center gap-1.5 text-sm")}
-          >
-            <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate">{note.name}</span>
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {formatSince(note.updatedAt)}
-            </span>
-          </button>
-        ))}
+      <div className="grid grid-cols-2 gap-2">
+        {shown.map((note) => {
+          const dot = note.name.lastIndexOf(".");
+          const extension = dot > 0 ? note.name.slice(dot + 1).toUpperCase() : null;
+          return (
+            <button
+              key={note.name}
+              type="button"
+              onClick={() => onOpen(note.name)}
+              className="flex min-w-0 cursor-pointer flex-col gap-2 rounded-lg bg-muted/50 px-3 py-2.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              <span className="truncate text-xs font-medium">{note.name}</span>
+              <span className="flex items-center justify-between gap-2 text-muted-foreground">
+                <span className="text-3xs font-medium tracking-wide opacity-70">{extension}</span>
+                <span className="truncate text-xs">{formatSince(note.updatedAt)}</span>
+              </span>
+            </button>
+          );
+        })}
       </div>
       {toggle}
     </>
@@ -1513,13 +1525,13 @@ function NotebookPanel({
 
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto py-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto py-4">
         {error ? <p className="px-3 text-xs text-destructive-foreground">{error}</p> : null}
         {view === "items" ? (
           <>
             <NotebookSection title="In progress">
               {open.map(({ item, threads }) => (
-                <div key={item.id} className="flex flex-col gap-1">
+                <div key={item.id} className={cn(SURFACE, "gap-1")}>
                   <div className="flex min-w-0 items-center gap-2 text-sm">
                     <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>
                     {item.status === "waiting" ? (
@@ -1554,18 +1566,22 @@ function NotebookPanel({
                   ) : null}
                 </div>
               ))}
-              {unlinked.map((thread) => (
-                <ThreadLink
-                  key={thread.threadId}
-                  thread={thread}
-                  environmentId={environmentId}
-                  onOpen={onOpenThread}
-                  onHandBack={handBack}
-                  busy={pending !== null}
-                />
-              ))}
+              {unlinked.length > 0 ? (
+                <div className={cn(SURFACE, "gap-0")}>
+                  {unlinked.map((thread) => (
+                    <ThreadLink
+                      key={thread.threadId}
+                      thread={thread}
+                      environmentId={environmentId}
+                      onOpen={onOpenThread}
+                      onHandBack={handBack}
+                      busy={pending !== null}
+                    />
+                  ))}
+                </div>
+              ) : null}
               {open.length === 0 && unlinked.length === 0 ? (
-                <p className="text-xs text-muted-foreground">Nothing in progress.</p>
+                <p className="px-0.5 text-xs text-muted-foreground">Nothing in progress.</p>
               ) : null}
             </NotebookSection>
             {done.length > 0 || finished.length > 0 ? (
@@ -1586,7 +1602,7 @@ function NotebookPanel({
           <>
             <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
             {notebook.routines.length > 0 ? (
-              <NotebookSection title="Routines">
+              <NotebookSection title="Routines" card>
                 {notebook.routines.map((routine) => {
                   const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
                   return (
@@ -1611,7 +1627,7 @@ function NotebookPanel({
               </NotebookSection>
             ) : null}
             {detail.skills.length > 0 ? (
-              <NotebookSection title="Skills">
+              <NotebookSection title="Skills" card>
                 {detail.skills.map((skill) => (
                   <button
                     key={skill.path}
@@ -1643,6 +1659,7 @@ function NotebookPanel({
             {connectors.length > 0 ? (
               <NotebookSection
                 title="Connectors"
+                card
                 action={
                   <IconAction label="Connector settings" onClick={onOpenSettings}>
                     <SettingsIcon />
@@ -1660,7 +1677,7 @@ function NotebookPanel({
               </NotebookSection>
             ) : null}
             {notebook.memory.length > 0 ? (
-              <NotebookSection title="Memory" hint="· facts it found">
+              <NotebookSection title="Memory" hint="· facts it found" card>
                 <MemoryList
                   memory={notebook.memory}
                   busy={pending !== null}
@@ -2513,6 +2530,7 @@ function RoleEditor({
       <NotebookSection
         title="Role"
         hint="· set by you"
+        card
         action={
           <IconAction label="Edit role" onClick={() => setDraft(role)}>
             <PencilIcon />
@@ -2538,7 +2556,7 @@ function RoleEditor({
   }
 
   return (
-    <NotebookSection title="Role" hint="· set by you">
+    <NotebookSection title="Role" hint="· set by you" card>
       <Textarea
         autoFocus
         value={value}

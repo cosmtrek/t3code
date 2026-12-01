@@ -497,7 +497,7 @@ it("keeps Done open with its item's threads and one panel width across panel tab
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
 });
 
-it("lists the five newest notes until Show all, and folds Notes away from its title", async () => {
+it("lists the six newest notes until Show more, and folds Notes away from its title", async () => {
   const botId = "notes-bot";
   setup(botId, {
     notes: Array.from({ length: 7 }, (_, index) => ({
@@ -518,10 +518,10 @@ it("lists the five newest notes until Show all, and folds Notes away from its ti
   }
   await screen.getByRole("tab", { name: "Profile" }).click();
   await expect.element(screen.getByText("note-6.md")).toBeVisible();
-  await expect.element(screen.getByText("note-2.md")).toBeVisible();
-  await expect.element(screen.getByText("note-1.md")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("note-1.md")).toBeVisible();
+  await expect.element(screen.getByText("note-0.md")).not.toBeInTheDocument();
 
-  await screen.getByRole("button", { name: "Show all" }).click();
+  await screen.getByRole("button", { name: "Show more" }).click();
   await expect.element(screen.getByText("note-0.md")).toBeVisible();
   await screen.getByRole("button", { name: "Show less" }).click();
   await expect.element(screen.getByText("note-0.md")).not.toBeInTheDocument();

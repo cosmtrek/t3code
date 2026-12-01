@@ -365,45 +365,58 @@ function ItemsTab({
       onHandBack={(threadId) => onAction({ type: "handback", threadId })}
     />
   );
+  const errorRow = handbackError ? (
+    <NotebookRow>
+      <NotebookError message={handbackError} />
+    </NotebookRow>
+  ) : null;
+  const cards = [
+    ...view.open.map(({ item, threads }) => ({
+      key: `item:${item.id}`,
+      content: (
+        <>
+          <View className="flex-row items-center gap-2">
+            <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
+              {item.title}
+            </Text>
+            {item.status === "waiting" ? (
+              <Text className="rounded-md bg-warning px-1.5 py-0.5 font-t3-medium text-xs text-warning-foreground">
+                Waiting
+              </Text>
+            ) : null}
+            <Age at={item.updatedAt} />
+          </View>
+          {item.note ? <ClampedNote key={item.note} text={item.note} /> : null}
+          {threads.length > 0 ? <View className="ps-3">{threads.map(renderThread)}</View> : null}
+        </>
+      ),
+    })),
+    ...(view.unlinked.length > 0
+      ? [{ key: "unlinked", content: <>{view.unlinked.map(renderThread)}</> }]
+      : []),
+  ];
   return (
     <>
-      <SettingsSection title="In progress">
-        {handbackError ? (
-          <NotebookRow>
-            <NotebookError message={handbackError} />
-          </NotebookRow>
-        ) : null}
-        {view.open.map(({ item, threads }, index) => (
-          <NotebookRow key={item.id} divided={index > 0 || handbackError !== null}>
-            <View className="flex-row items-center gap-2">
-              <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
-                {item.title}
-              </Text>
-              {item.status === "waiting" ? (
-                <Text className="rounded-md bg-warning px-1.5 py-0.5 font-t3-medium text-xs text-warning-foreground">
-                  Waiting
-                </Text>
-              ) : null}
-              <Age at={item.updatedAt} />
-            </View>
-            {item.note ? <ClampedNote key={item.note} text={item.note} /> : null}
-            {threads.map(renderThread)}
-          </NotebookRow>
-        ))}
-        {view.unlinked.map((thread, index) => (
-          <NotebookRow
-            key={thread.threadId}
-            divided={view.open.length > 0 || index > 0 || handbackError !== null}
-          >
-            {renderThread(thread)}
-          </NotebookRow>
-        ))}
-        {view.inProgressCount === 0 ? (
-          <NotebookRow divided={handbackError !== null}>
-            <Text className="text-sm text-foreground-muted">Nothing in progress.</Text>
-          </NotebookRow>
-        ) : null}
-      </SettingsSection>
+      {/* Each piece of work gets its own card, so In progress reads as separate jobs. */}
+      <View className="gap-3">
+        {cards.length === 0 ? (
+          <SettingsSection title="In progress">
+            {errorRow}
+            <NotebookRow divided={handbackError !== null}>
+              <Text className="text-sm text-foreground-muted">Nothing in progress.</Text>
+            </NotebookRow>
+          </SettingsSection>
+        ) : (
+          cards.map((card, index) => (
+            <SettingsSection key={card.key} {...(index === 0 ? { title: "In progress" } : {})}>
+              {index === 0 ? errorRow : null}
+              <NotebookRow divided={index === 0 && handbackError !== null}>
+                {card.content}
+              </NotebookRow>
+            </SettingsSection>
+          ))
+        )}
+      </View>
       {view.doneCount > 0 ? (
         <SettingsSection>
           <NotebookRow>
