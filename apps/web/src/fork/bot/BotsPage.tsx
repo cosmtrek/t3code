@@ -1251,7 +1251,7 @@ function NotebookSection({
 }
 
 /** A soft, borderless card; rows inside it are set apart by space, never by rules. */
-const SURFACE = "flex flex-col gap-2 rounded-xl bg-muted/50 px-3.5 py-3";
+const SURFACE = "flex flex-col gap-2 rounded-xl bg-foreground/5 px-3.5 py-3";
 
 /** A long list's first few rows, and the toggle that shows the rest. */
 function useShownRows<Row>(rows: ReadonlyArray<Row>, limit: number) {
@@ -1367,7 +1367,7 @@ function NoteList({
               key={note.name}
               type="button"
               onClick={() => onOpen(note.name)}
-              className="flex min-w-0 cursor-pointer flex-col gap-2 rounded-lg bg-muted/50 px-3 py-2.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              className="flex min-w-0 cursor-pointer flex-col gap-2 rounded-lg bg-foreground/5 px-3 py-2.5 text-left outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             >
               <span className="truncate text-xs font-medium">{note.name}</span>
               <span className="flex items-center justify-between gap-2 text-muted-foreground">
