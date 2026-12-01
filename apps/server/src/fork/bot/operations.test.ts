@@ -58,7 +58,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Inbox from "../inbox/operations.ts";
 import { InboxRuntime } from "../inbox/InboxRuntime.ts";
 import * as InboxStore from "../inbox/store.ts";
-import { BotRuntime, makeMessageDelivery } from "./BotRuntime.ts";
+import { BotRuntime, makeMessageDelivery, type BotEvent } from "./BotRuntime.ts";
 import { followThreads, reconcileThreads } from "./events.ts";
 import * as Bots from "./operations.ts";
 import { MEMORY_BYTES, parseArgs } from "./tools.ts";
@@ -198,6 +198,7 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
     const drainDeliveries = Effect.suspend(() =>
       Effect.forEach(deliveries.splice(0), Fiber.join, { discard: true }),
     );
+    const listeners = new Set<(event: BotEvent) => void>();
     const runtime: BotRuntime["Service"] = {
       botsDir,
       files: yield* BotFiles.BotFiles.pipe(
@@ -222,9 +223,17 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
         ),
       ),
       activity: new Map(),
-      publish: () => undefined,
+      publish: (botId, scope) => {
+        const event = { type: "bots" as const, botId, ...(scope === undefined ? {} : { scope }) };
+        for (const listener of listeners) listener(event);
+      },
       publishActivity: (botId, activity) => runtime.activity.set(botId, activity),
-      subscribe: () => () => undefined,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
     };
     const packets: string[] = [];
     const attachmentsDir = NodePath.join(botsDir, "attachments");
@@ -2261,6 +2270,94 @@ describe("bot turns", () => {
       ),
   );
 
+  it.effect("refreshes Inbox handler status when the Bot changes its notebook item", () =>
+    withChat((h) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const inbox = yield* Inbox.InboxOperations;
+          const { store: inboxStore, hub } = yield* InboxRuntime;
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const target = {
+            channelId: "example",
+            conversationId: "c-platform",
+            anchorMessageId: "m-10",
+            scope: "chain" as const,
+          };
+          const delegationId = delegationIdFor(target);
+          const at = "2026-11-30T00:00:00.000Z";
+          yield* inboxStore.saveDelegation({
+            ...target,
+            id: delegationId,
+            createdAt: at,
+            untilAt: null,
+            preview: "Cache hit rate",
+            handler: { kind: "bot", id: botId, name: "Bot" },
+          });
+          const store = h.runtime.existingStore()!;
+          const followUp = {
+            ...target,
+            delegationId,
+            untilMessageId: null,
+            untilAt: null,
+            linkedThreadIds: [],
+          };
+          const { itemId: olderItem } = yield* store.assignFollowUp(
+            botId,
+            followUp,
+            "Old item",
+            "",
+            at,
+            () => "old",
+          );
+          yield* store.updateItem(botId, olderItem, { status: "done" }, at);
+          const { itemId } = yield* store.assignFollowUp(
+            botId,
+            followUp,
+            "Current item",
+            "",
+            at,
+            () => "current",
+          );
+          const readStatus = inbox
+            .listInbox(target.channelId)
+            .pipe(
+              Effect.map(({ delegations }) => delegations.find(({ id }) => id === delegationId)),
+            );
+          expect(yield* readStatus).toMatchObject({ handlerStatus: "open", settledAt: null });
+          yield* Inbox.followBotFollowUps();
+          const update = Effect.fnUntraced(function* (argv: string[]) {
+            const refreshed = yield* Deferred.make<void>();
+            yield* Effect.acquireRelease(
+              hub.subscribe((event) => {
+                if (event.type === "inbox" && event.channelId === target.channelId) {
+                  Deferred.doneUnsafe(refreshed, Effect.void);
+                }
+              }),
+              (unsubscribe) => unsubscribe,
+            ).pipe(Effect.asVoid);
+            yield* h.bot.runTool({ bot: botId, argv, stdin: "" });
+            yield* Deferred.await(refreshed);
+            return yield* readStatus;
+          }, Effect.scoped);
+          expect(
+            yield* update(["item", "edit", String(itemId), "--status", "waiting"]),
+          ).toMatchObject({ handlerStatus: "waiting", settledAt: null });
+          expect(yield* update(["item", "done", String(itemId)])).toMatchObject({
+            handlerStatus: "done",
+            settledAt: null,
+          });
+          const detail = yield* inbox.readDelegation(
+            new URLSearchParams({
+              channelId: target.channelId,
+              delegationId,
+            }),
+          );
+          expect(detail.delegation).toMatchObject({ handlerStatus: "done", settledAt: null });
+        }),
+      ),
+    ),
+  );
+
   it.effect(
     "forces approval for follow-up sends and keeps draft cards tied to the current draft",
     () =>
@@ -2688,7 +2785,7 @@ describe("bot turns", () => {
           delegationId: "del-1",
           conversationId: "conv-1",
           anchorMessageId: "msg-1",
-          scope: "conversation" as const,
+          scope: "chain" as const,
           untilMessageId: null,
           untilAt: null,
           linkedThreadIds: [],
@@ -2745,7 +2842,7 @@ describe("bot turns", () => {
             delegationId: "del-1",
             conversationId: "conv-1",
             anchorMessageId: "msg-1",
-            scope: "conversation",
+            scope: "chain",
             untilMessageId: null,
             untilAt: null,
             linkedThreadIds: [],

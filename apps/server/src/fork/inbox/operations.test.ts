@@ -9,8 +9,10 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -22,6 +24,8 @@ import * as DocumentText from "../../provider/DocumentText.ts";
 import * as Project from "../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as BotFiles from "../bot/BotFiles.ts";
+import * as BotRuntime from "../bot/BotRuntime.ts";
 import { adapt } from "../channels/channelTestkit.ts";
 import * as Hub from "../channels/hub.ts";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -291,9 +295,25 @@ const harnessWith = Effect.fn("Test.harnessWith")(function* (
   };
   const shells = new Map<string, OrchestrationV2ThreadShell | null>();
   const settledThreads: string[] = [];
+  const files = yield* BotFiles.BotFiles.pipe(Effect.provide(BotFiles.layer));
   const layer = Layer.mergeAll(
     Artifacts.layer.pipe(Layer.provide(NodeServices.layer)),
     Layer.succeed(InboxRuntime, runtime),
+    Layer.mock(BotRuntime.BotRuntime)({
+      files,
+      botsDir: NodePath.join(dir, "bots"),
+      cliPath: NodePath.join(dir, "bots", "bin", "t3bot"),
+      existingStore: () => null,
+      active: Latch.makeUnsafe(false),
+      turnLock: Semaphore.makeUnsafe(1),
+      threadStartLock: Semaphore.makeUnsafe(1),
+      workThreads: new Map(),
+      ownedThreads: new Map(),
+      activity: new Map(),
+      publish: () => undefined,
+      publishActivity: () => undefined,
+      subscribe: () => () => undefined,
+    }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
       getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
       getThreadRecords: () => Effect.succeed({ messages: [] } as never),

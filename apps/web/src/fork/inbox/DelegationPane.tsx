@@ -23,11 +23,17 @@ import { cn } from "../../lib/utils";
 import { useFormatTimestamp } from "../presentation";
 import { Collapsed } from "../ui/disclosure";
 import { CARD, CARD_ROW, PILL, SURFACE } from "../ui/styles";
-import { useQuietThreadShells, useThreadShell } from "../../state/entities";
+import { useQuietThreadShells, useThreadShell, useThreadStatus } from "../../state/entities";
 import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
 import { useForkResource } from "../useForkResource";
 import type { DelegationDetail, InboxMessage, LinkedThread } from "../types";
-import { gistOf, nameOrUnknown, skippedNotice, type FollowUpMarkerState } from "./inboxView";
+import {
+  botFollowUpWorkState,
+  gistOf,
+  nameOrUnknown,
+  skippedNotice,
+  type FollowUpMarkerState,
+} from "./inboxView";
 import { ReplyBox, useSendKey } from "./ReplyBox";
 
 /** The sidebar's words, for when the thread is not in this client's sidebar state. */
@@ -113,9 +119,6 @@ export function DelegationPane({
   readonly onDiscardDraft: () => void;
 }) {
   const thread = detail.delegation.thread;
-  const live = thread !== null && thread.status !== "deleted" ? thread : null;
-  const threadRef = live ? scopeThreadRef(environmentId, ThreadId.make(live.threadId)) : null;
-  const shell = useThreadShell(threadRef);
   const notices = [
     detail.complete
       ? null
@@ -158,16 +161,29 @@ export function DelegationPane({
               onDiscard={onDiscardDraft}
             />
           ) : null}
-          {threadRef !== null && shell !== null ? (
-            <EmbeddedThreadChat threadRef={threadRef} />
+          {thread?.status === "deleted" ? (
+            <DeletedThreadNotice />
           ) : thread !== null ? (
-            <p className={cn(LANE, "py-3 text-sm text-muted-foreground")}>
-              The thread was deleted.
-            </p>
+            <DelegationThreadChat
+              threadRef={scopeThreadRef(environmentId, ThreadId.make(thread.threadId))}
+            />
           ) : null}
         </>
       )}
     </div>
+  );
+}
+
+function DeletedThreadNotice() {
+  return <p className={cn(LANE, "py-3 text-sm text-muted-foreground")}>The thread was deleted.</p>;
+}
+
+function DelegationThreadChat({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const status = useThreadStatus(threadRef);
+  return status === "deleted" ? (
+    <DeletedThreadNotice />
+  ) : (
+    <EmbeddedThreadChat threadRef={threadRef} />
   );
 }
 
@@ -210,17 +226,10 @@ function BotFollowUp({
   const origin =
     detail.messages.find((message) => message.id === delegation.anchorMessageId) ??
     detail.messages[0];
-  // The draft card above says Needs you, so this says only how the bot's work stands.
-  const [state, label]: readonly [FollowUpMarkerState, string] =
-    delegation.settledAt !== null
-      ? ["done", "Done"]
-      : paused
-        ? ["delegated", "Paused"]
-        : item?.status === "done"
-          ? ["done", "Done"]
-          : item?.status === "waiting"
-            ? ["delegated", "Waiting"]
-            : ["working", "Working"];
+  const workState = botFollowUpWorkState(delegation);
+  const showPaused = paused && delegation.settledAt === null;
+  const state = showPaused ? "delegated" : workState;
+  const label = showPaused ? "Paused" : workState === "delegated" ? "Waiting" : undefined;
 
   return (
     <div className="min-h-0 flex-1 overflow-auto px-4 py-4">
@@ -641,7 +650,7 @@ export function FollowUpStateWord({
   label = FOLLOW_UP_STATE_WORDS[state],
 }: {
   readonly state: FollowUpMarkerState;
-  readonly label?: string;
+  readonly label?: string | undefined;
 }) {
   return (
     <span

@@ -24,8 +24,10 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import { resolveRuntimeMode } from "../../mcp/delegatedTaskModes.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
@@ -33,6 +35,8 @@ import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake
 import * as Project from "../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { BotRuntime } from "../bot/BotRuntime.ts";
+import type { ItemStatus } from "../bot/store.ts";
 import type { ChannelConfigEntry } from "../channels/config.ts";
 import { EXAMPLE_SIMULATIONS } from "../channels/example/exampleChannel.ts";
 import {
@@ -485,6 +489,7 @@ export interface InboxDelegation {
   readonly createdAt: string;
   readonly thread: LinkedThreadView | null;
   readonly handler: BotHandler | null;
+  readonly handlerStatus: ItemStatus | null;
   /** The thread finished a run after the user last looked. */
   readonly agentUnseen: boolean;
   readonly hasDraft: boolean;
@@ -579,6 +584,32 @@ const inspectDelegation = Effect.fn("ForkInbox.inspectDelegation")(function* (
   return { thread, artifacts, lastSentAt: sent[0]?.sentAt ?? null };
 });
 
+const handlerStatuses = Effect.fn("ForkInbox.handlerStatuses")(function* (
+  delegations: ReadonlyArray<Delegation>,
+) {
+  const statuses = new Map<string, Map<string, ItemStatus>>();
+  const bots = (yield* BotRuntime).existingStore();
+  if (bots === null) return statuses;
+  const ids = new Set(delegations.flatMap(({ handler }) => (handler ? [handler.id] : [])));
+  for (const id of ids) {
+    const items = yield* bots.listItems(id).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not read the bot's follow-up statuses.", {
+          botId: id,
+          cause,
+        }).pipe(Effect.as([])),
+      ),
+    );
+    const byDelegation = new Map<string, ItemStatus>();
+    // Items are ordered by ascending ID. The newest item for a delegation wins.
+    for (const item of items) {
+      if (item.followUp) byDelegation.set(item.followUp.delegationId, item.status);
+    }
+    statuses.set(id, byDelegation);
+  }
+  return statuses;
+});
+
 const computeChannel = Effect.fn("ForkInbox.computeChannel")(function* (channelId: string) {
   const runtime = yield* InboxRuntime;
   const { hub, store } = runtime;
@@ -625,10 +656,15 @@ const computeChannel = Effect.fn("ForkInbox.computeChannel")(function* (channelI
     linksByDelegation.set(link.delegationId, list);
   }
   const names = new Map(listed.items.map((conversation) => [conversation.id, conversation.name]));
+  const storedDelegations = yield* store.listDelegations(channelId);
+  const statuses = yield* handlerStatuses(storedDelegations);
   const delegations = yield* Effect.forEach(
-    yield* store.listDelegations(channelId),
+    storedDelegations,
     (delegation) =>
       Effect.gen(function* () {
+        const handlerStatus = delegation.handler
+          ? (statuses.get(delegation.handler.id)?.get(delegation.id) ?? null)
+          : null;
         // A settled delegation is history: it raises no signal, so its thread is not read here.
         if (delegation.settledAt !== null) {
           return {
@@ -642,6 +678,7 @@ const computeChannel = Effect.fn("ForkInbox.computeChannel")(function* (channelI
             createdAt: delegation.createdAt,
             thread: null,
             handler: delegation.handler,
+            handlerStatus,
             agentUnseen: false,
             hasDraft: false,
             lastSentAt: null,
@@ -666,6 +703,7 @@ const computeChannel = Effect.fn("ForkInbox.computeChannel")(function* (channelI
           createdAt: delegation.createdAt,
           thread,
           handler: delegation.handler,
+          handlerStatus,
           agentUnseen: agentUnseen({
             delegation,
             runCompletedAt: current?.runCompletedAt ?? null,
@@ -2074,14 +2112,51 @@ export const describeInboxError = (error: InboxOperationError | InboxRejection):
   return advice ? `${advice} ${message}` : message;
 };
 
+export const followBotFollowUps = Effect.fn("ForkInbox.followBotFollowUps")(function* () {
+  const runtime = yield* InboxRuntime;
+  const bots = yield* BotRuntime;
+  const changedBots = yield* Queue.unbounded<string>();
+  yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      bots.subscribe((event) => {
+        if (event.type === "bots" && (event.scope === undefined || event.scope === "profile")) {
+          Queue.offerUnsafe(changedBots, event.botId);
+        }
+      }),
+    ),
+    (unsubscribe) => Effect.sync(unsubscribe),
+  );
+  yield* Stream.fromQueue(changedBots).pipe(
+    Stream.runForEach((botId) =>
+      runtime.store.channelsForHandler(botId).pipe(
+        Effect.flatMap((channels) =>
+          Effect.forEach(
+            channels,
+            (channelId) => runtime.hub.publish({ type: "inbox", channelId }),
+            { discard: true },
+          ),
+        ),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not refresh the bot's Inbox follow-ups.", { botId, cause }),
+        ),
+      ),
+    ),
+    Effect.forkScoped,
+  );
+});
+
 const make = Effect.gen(function* () {
   const runtime = yield* InboxRuntime;
+  const bots = yield* BotRuntime;
   const bind =
     <Args extends ReadonlyArray<unknown>, A, E, R>(
       operation: (...args: Args) => Effect.Effect<A, E, R>,
     ) =>
     (...args: Args) =>
-      operation(...args).pipe(Effect.provideService(InboxRuntime, runtime));
+      operation(...args).pipe(
+        Effect.provideService(InboxRuntime, runtime),
+        Effect.provideService(BotRuntime, bots),
+      );
 
   return {
     listChannels: bind(listChannels),

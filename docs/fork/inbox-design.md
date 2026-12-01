@@ -109,16 +109,17 @@ the user never used them, and the Needs you group already says what is left.
   permanent: it opens with the conversation when a follow-up needs you and there is room for
   both, from the marker, or from the header, and the user can close it. Without room for both,
   the chat opens first and the panel takes its place when asked for.
-- Only an explicit "Show the message" in the panel (a Bot panel's From message card) scrolls the chat back to the follow-up's
-  messages. Each conversation keeps one reading position.
+- The Agent panel's **Jump to message** and the Bot panel's **From message** card scroll the chat
+  back to the follow-up's messages. Each conversation keeps one reading position.
 
 Replies to the chat app leave from one place: the reply box. An agent's draft lands in its
 follow-up's reply box, and the user sends it there.
 
 The same goes for menus: each one offers what fits the moment, not the same set everywhere. The
 open conversation's header menu acts on what is open (copy the chat ID, discard drafts). A
-follow-up's panel shows **Settle** as a button, since it is how a follow-up ends; its menu holds
-the rest (copy the messages, "Delegate again…" to rerun it with another agent or model).
+follow-up's panel shows **Settle** or **Reopen** beside its menu and close button. The menu has
+**Copy messages** and the link to open the thread or Bot. The Agent panel also offers
+**Jump to message** and **Hand to Bot** when an eligible Bot is available.
 
 Every reply the user edits, typed or drafted by the agent, goes through one reply box
 (`ReplyBox`), shaped like T3 Code's composer. Enter sends, as in the chat app, unless the user's

@@ -103,15 +103,16 @@ the channel ID and may carry a conversation ID from the adapter. The client wait
 refreshes the channel's conversation list. Open conversation and delegation details refresh if
 the signal names their conversation or omits the conversation ID.
 
-| Source                                                                   | Raised by                    |
-| ------------------------------------------------------------------------ | ---------------------------- |
-| Adapter `/events` (any event, or a reconnect)                            | `ChannelHub.onEvent`         |
-| Channel status or health changed                                         | `ChannelHub.check`           |
-| Only `lastSyncAt` moved (sent as `{ type: "sync" }`)                     | `ChannelHub.check`           |
-| A listing the overview stopped waiting for landed (`{ type: "counts" }`) | `Inbox.overview`             |
-| A thread wrote to its context folder (300 ms debounce)                   | `fs.watch` in `InboxRuntime` |
-| A linked thread's run status changed, or it was archived or deleted      | `linkedThreads.ts`           |
-| Save, remove, delegate, send, read, seen, or read all                    | the operation itself         |
+| Source                                                                   | Raised by                        |
+| ------------------------------------------------------------------------ | -------------------------------- |
+| Adapter `/events` (any event, or a reconnect)                            | `ChannelHub.onEvent`             |
+| Channel status or health changed                                         | `ChannelHub.check`               |
+| Only `lastSyncAt` moved (sent as `{ type: "sync" }`)                     | `ChannelHub.check`               |
+| A listing the overview stopped waiting for landed (`{ type: "counts" }`) | `Inbox.overview`                 |
+| A thread wrote to its context folder (300 ms debounce)                   | `fs.watch` in `InboxRuntime`     |
+| A linked thread's run status changed, or it was archived or deleted      | `linkedThreads.ts`               |
+| A Bot notebook changes                                                   | Inbox follows Bot profile events |
+| Save, remove, delegate, send, read, seen, or read all                    | the operation itself             |
 
 State is derived on fetch. Requests for one channel share a derivation until the hub's
 `revision` for it moves (any signal above except `sync` and `counts`) or it is 10 s old, so a missed signal is
