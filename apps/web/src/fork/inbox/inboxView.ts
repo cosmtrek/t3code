@@ -298,13 +298,39 @@ function attachmentLabel(message: InboxMessage): string {
 
 /** What a message says in one line: its summary, its text, or the file it carries. */
 export const gistOf = (message: InboxMessage) =>
-  (message.richSummary || message.text.trim() || attachmentLabel(message))
+  (message.richSummary || plainTextOf(message) || attachmentLabel(message))
     .replace(/\s+/g, " ")
     .trim();
 
-/** A reply as one line under a folded topic: who wrote it and what, whatever its length. */
-export function replyLine(message: InboxMessage): string {
-  return `${nameOrUnknown(message.author.name)}: ${gistOf(message)}`;
+function plainTextOf(message: InboxMessage): string {
+  const text = message.text.trim();
+  return message.format === "markdown" || looksLikeMarkdown(text) ? markdownWords(text) : text;
+}
+
+const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+const THEMATIC_BREAK = /^\s*(?:[-*_]\s*){3,}$/;
+
+/** Markdown as the words it shows, for a one-line preview where its syntax would read as noise. */
+export function markdownWords(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !FENCE.test(line) && !TABLE_RULE.test(line) && !THEMATIC_BREAK.test(line))
+    .map((line) =>
+      line
+        // A heading runs into the next line in one line, so it ends like a label.
+        .replace(/^\s*#{1,6}\s+(.*?)\s*$/, (_, title: string) =>
+          /[:.?!]$/.test(title) ? title : `${title}:`,
+        )
+        .replace(/^\s*(?:>\s?)+/, "")
+        .replace(/^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/, "")
+        .replace(/^\s*\|(.*)\|\s*$/, (_, cells: string) => cells.split("|").join(" ")),
+    )
+    .join("\n")
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, "$1")
+    .replace(/(`+)([^`\n]+?)\1/g, "$2")
+    .replace(/(\*\*|__)(?=\S)([^\n]+?)\1/g, "$2")
+    .replace(/~~(?=\S)([^\n]+?)~~/g, "$1")
+    .trim();
 }
 
 /**
