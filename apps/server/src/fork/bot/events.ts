@@ -3,7 +3,17 @@
  * its items and those of threads it follows `now` give the chat a live status line, and what happens in a thread a bot started is
  * queued for it. Every other event costs one map lookup.
  */
-import { ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import {
+  isOrchestrationV2WorkActive,
+  ThreadId,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
+import {
+  backgroundWorkHoldsCompletion,
+  monitorHoldsWakeCompletion,
+  turnItemUpdateCanEndBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
@@ -27,6 +37,35 @@ const stoppedEvent = (thread: string, status: string, reply: string | null) => {
   const cut = reply.length > REPLY_CHARS;
   const body = (cut ? `${reply.slice(0, REPLY_CHARS)}… (cut)` : reply).replace(/^/gm, "  > ");
   return `${head} Its last message:\n${body}${cut ? "\n  `thread read` has the rest." : ""}`;
+};
+
+/** `lastRunKey` suffix of a run that completed while work it awaits runs on: shown as running. */
+const HELD = ":held";
+
+const holdsCompletion = (shell: OrchestrationV2ThreadShell) =>
+  backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
+  monitorHoldsWakeCompletion(shell);
+
+const readShell = Effect.fnUntraced(function* (threadId: string) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  return yield* threads
+    .getThreadShell(ThreadId.make(threadId))
+    .pipe(Effect.orElseSucceed(() => null));
+});
+
+/** Events after which work holding a finished turn may have ended. */
+const mayEndBackgroundWork = (event: OrchestrationV2DomainEvent) => {
+  switch (event.type) {
+    case "run.background-work-cancelled":
+    case "provider-thread.updated":
+      return true;
+    case "subagent.updated":
+      return !isOrchestrationV2WorkActive(event.payload.status);
+    case "turn-item.updated":
+      return turnItemUpdateCanEndBackgroundWork(event.payload);
+    default:
+      return false;
+  }
 };
 
 const describe = (thread: OwnedThread) =>
@@ -98,6 +137,21 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
 
   const key = `${change.runId}:${change.status}`;
   if (owned.lastRunKey === key) return;
+  // It stays running until that work ends; the next run, or `releaseHeld`, reports the end.
+  if (change.status === "completed") {
+    const shell = yield* readShell(owned.threadId);
+    if (shell !== null && shell.latestRunId === change.runId && holdsCompletion(shell)) {
+      const held = `${change.runId}${HELD}`;
+      if (owned.lastRunKey === held) return;
+      yield* store.updateThread(
+        owned.threadId,
+        { status: "running", lastRunKey: held },
+        yield* nowIso,
+      );
+      runtime.publish(botId, owned.follow === "now" && !takenOver ? undefined : "profile");
+      return;
+    }
+  }
   if (takenOver) {
     yield* store.updateThread(
       owned.threadId,
@@ -126,6 +180,14 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
         }).pipe(Effect.orDie),
       ),
     );
+});
+
+/** Background work holding a finished turn ended without a new run, as when the user stops it. */
+const releaseHeld = Effect.fn("ForkBot.releaseHeld")(function* (owned: OwnedThread) {
+  if (owned.lastRunKey?.endsWith(HELD) !== true) return;
+  const shell = yield* readShell(owned.threadId);
+  if (shell === null || shell.latestRunId === null || !isTerminalRunStatus(shell.status)) return;
+  yield* observeThread(owned, { type: "run", runId: shell.latestRunId, status: shell.status });
 });
 
 export const followThreads = Effect.fn("ForkBot.followThreads")(function* <E, R>(
@@ -175,10 +237,19 @@ export const followThreads = Effect.fn("ForkBot.followThreads")(function* <E, R>
     // Most items are streamed text or a tool's repeated updates: skip the read for those.
     const shown = runtime.activity.get(runtime.ownedThreads.get(event.threadId) ?? "")?.key;
     const line = event.type === "turn-item.updated" ? activityLine(event.payload, shown) : null;
-    if (event.type === "turn-item.updated" && (line === null || line.key === shown)) return;
+    const mayRelease = mayEndBackgroundWork(event);
+    if (
+      event.type === "turn-item.updated" &&
+      (line === null || line.key === shown) &&
+      !mayRelease
+    ) {
+      return;
+    }
     const owned = yield* (yield* runtime.store).getThread(event.threadId);
     if (owned === null) return;
+    if (mayRelease) yield* releaseHeld(owned);
     if (event.type === "turn-item.updated") {
+      if (line === null || line.key === shown) return;
       if (owned.follow === "now" && !owned.takenOver)
         yield* showActivity(owned.botId, owned.threadId, line);
       return;
@@ -219,7 +290,8 @@ export const reconcileThreads = Effect.fn("ForkBot.reconcileThreads")(function* 
   const store = runtime.existingStore();
   if (store === null) return;
   for (const listed of yield* store.listThreads()) {
-    if (listed.takenOver) continue;
+    // A held thread is closed out even when the user took it over, or it would stay running.
+    if (listed.takenOver && listed.lastRunKey?.endsWith(HELD) !== true) continue;
     const shell = yield* threads
       .getThreadShell(ThreadId.make(listed.threadId))
       .pipe(Effect.orElseSucceed(() => null));

@@ -100,6 +100,17 @@ const httpFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 const MODEL = { instanceId: "claudeAgent", model: "claude-haiku-5-5" };
 const SCRATCH = ProjectId.make("scratch");
 
+interface Shell {
+  readonly latestRunId: string;
+  readonly status: string;
+  readonly pendingBackgroundTasks?: ReadonlyArray<{
+    readonly taskId: string;
+    readonly kind: string;
+    readonly awaited?: boolean;
+    readonly description?: string;
+  }>;
+}
+
 interface Harness {
   readonly runtime: BotRuntime["Service"];
   readonly bot: Bots.BotOperations["Service"];
@@ -125,7 +136,7 @@ interface Harness {
     Array<{ attachmentId: string; title: string; height: number } | string>
   >;
   /** Thread shells, as reconcile reads them after a restart. */
-  readonly shells: Map<string, { latestRunId: string; status: string }>;
+  readonly shells: Map<string, Shell>;
   /** Messages typed with the user role in a thread, for the takeover check. */
   readonly userMessages: Map<string, Array<UserMessage>>;
   /** The runtime mode of each launch, and each later switch of one, in order. */
@@ -224,7 +235,7 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
     const runStatus = new Map<string, OrchestrationV2RunStatus>();
     const replies = new Map<string, string>();
     const pages: Harness["pages"] = new Map();
-    const shells = new Map<string, { latestRunId: string; status: string }>();
+    const shells = new Map<string, Shell>();
     const userMessages = new Map<string, Array<UserMessage>>();
     const projects: Harness["projects"] = [];
     const ownedAtLaunch: boolean[] = [];
@@ -1405,6 +1416,127 @@ describe("bot turns", () => {
         expect(yield* store.queued(botId)).toEqual([]);
       }),
     ),
+  );
+
+  it.effect(
+    "keeps a thread running while awaited background work runs on, and finishes it once that work ends",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const store = h.runtime.existingStore()!;
+          for (const threadId of ["t-wait", "t-server"]) {
+            yield* store.addThread({
+              threadId,
+              botId,
+              projectId: "p",
+              itemId: null,
+              follow: "now",
+              createdAt: "t0",
+            });
+            h.runtime.ownedThreads.set(threadId, botId);
+          }
+          const run = (threadId: string, id: string, status: string) =>
+            ({ type: "run.updated", threadId, payload: { id, status } }) as never;
+          const deploy = {
+            taskId: "deploy",
+            kind: "command",
+            awaited: true,
+            description: "Wait for lane deployment of pushed commit",
+          };
+          const statusOf = (threadId: string) =>
+            store.getThread(threadId).pipe(Effect.map((thread) => thread?.status));
+
+          // The turn ends while the thread waits on its deploy: still running, nobody is told.
+          h.shells.set("t-wait", {
+            latestRunId: "r1",
+            status: "completed",
+            pendingBackgroundTasks: [deploy],
+          });
+          yield* followThreads(Stream.make(run("t-wait", "r1", "completed")));
+          yield* followThreads(
+            Stream.make({ type: "provider-thread.updated", threadId: "t-wait" } as never),
+          );
+          expect(yield* statusOf("t-wait")).toBe("running");
+          expect(h.runs).toHaveLength(0);
+          expect(yield* store.queued(botId)).toEqual([]);
+
+          // The deploy ends and wakes the thread: that run's end is the thread's end.
+          h.shells.set("t-wait", { latestRunId: "r2", status: "running" });
+          yield* followThreads(Stream.make(run("t-wait", "r2", "running")));
+          expect(yield* statusOf("t-wait")).toBe("running");
+          h.shells.set("t-wait", { latestRunId: "r2", status: "completed" });
+          h.replies.set("r2", "Deployed.");
+          yield* followThreads(Stream.make(run("t-wait", "r2", "completed")));
+          expect(yield* statusOf("t-wait")).toBe("completed");
+          expect(h.runs).toHaveLength(1);
+          expect(h.packets[0]).toContain(
+            "Thread t-wait completed. Its last message:\n  > Deployed.",
+          );
+
+          // A dev server left running does not hold the thread.
+          h.shells.set("t-server", {
+            latestRunId: "s1",
+            status: "completed",
+            pendingBackgroundTasks: [{ taskId: "dev", kind: "command" }],
+          });
+          yield* followThreads(Stream.make(run("t-server", "s1", "completed")));
+          expect(yield* statusOf("t-server")).toBe("completed");
+        }),
+      ),
+  );
+
+  it.effect(
+    "finishes a held thread when the user stops its background work, or after a restart",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const store = h.runtime.existingStore()!;
+          for (const threadId of ["t-stop", "t-down"]) {
+            yield* store.addThread({
+              threadId,
+              botId,
+              projectId: "p",
+              itemId: null,
+              follow: "attention",
+              createdAt: "t0",
+            });
+            h.runtime.ownedThreads.set(threadId, botId);
+            h.shells.set(threadId, {
+              latestRunId: `${threadId}-run`,
+              status: "completed",
+              pendingBackgroundTasks: [{ taskId: "child", kind: "subagent" }],
+            });
+            yield* followThreads(
+              Stream.make({
+                type: "run.updated",
+                threadId,
+                payload: { id: `${threadId}-run`, status: "completed" },
+              } as never),
+            );
+          }
+          const statusOf = (threadId: string) =>
+            store.getThread(threadId).pipe(Effect.map((thread) => thread?.status));
+          expect(yield* statusOf("t-stop")).toBe("running");
+          expect(yield* statusOf("t-down")).toBe("running");
+
+          // Stopped with no run to follow: the cancel event finishes it, once.
+          h.shells.set("t-stop", { latestRunId: "t-stop-run", status: "completed" });
+          const cancelled = { type: "run.background-work-cancelled", threadId: "t-stop" } as never;
+          yield* followThreads(Stream.make(cancelled, cancelled));
+          expect(yield* statusOf("t-stop")).toBe("completed");
+          expect((yield* store.queued(botId)).map((event) => event.text)).toEqual([
+            expect.stringContaining("Thread t-stop completed"),
+          ]);
+
+          // Its work ended while the server was down: catching up finishes it.
+          h.shells.set("t-down", { latestRunId: "t-down-run", status: "completed" });
+          yield* reconcileThreads();
+          expect(yield* statusOf("t-down")).toBe("completed");
+          expect(yield* store.queued(botId)).toHaveLength(2);
+        }),
+      ),
   );
 
   it.effect("posts what the bot says instead of its last message, and caps memory", () =>
