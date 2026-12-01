@@ -255,7 +255,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
         onBack={layout.usesSplitView ? undefined : returnToList}
         actions={[
           {
-            accessibilityLabel: "Notebook",
+            accessibilityLabel: "Workspace",
             icon: "sidebar.right",
             onPress: () => openNotebook({ environmentId, botId }, () => setNotebookInspector(true)),
           },

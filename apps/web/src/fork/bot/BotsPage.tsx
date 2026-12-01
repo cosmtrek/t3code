@@ -2620,7 +2620,7 @@ function DeleteBotDialog({
         </DialogHeader>
         <DialogPanel>
           <p className="text-sm text-muted-foreground">
-            Its chat, notebook, and role are deleted. Threads it started stay as ordinary threads.
+            Its chat, workspace, and role are deleted. Threads it started stay as ordinary threads.
           </p>
           {error ? <p className="mt-2 text-xs text-destructive-foreground">{error}</p> : null}
         </DialogPanel>

@@ -131,19 +131,21 @@ Citations and quotes:
   not on mobile yet.
 - A link to a thread opens the mobile thread screen.
 
-### Notebook
+### Workspace
 
-Open Notebook from the book button beside the bot chat's ⋯ menu. On iOS Duo, the toolbar groups
-both under More actions. Notebook opens alongside the chat when there is an inspector column.
-On phones it opens as a page, and Back returns to the chat.
+The bot's notebook appears in the UI as **Workspace**, on desktop and mobile. Open it from the
+panel button beside the bot chat's ⋯ menu. On iOS Duo, the toolbar groups both under More actions.
+Workspace opens alongside the chat when there is an inspector column. On phones it opens as a
+page, and Back returns to the chat.
 
-Notebook shows the bot's role, work in progress, set-aside items, routines, memory, notes, skills,
-and enabled connectors. Expand the role, finished threads, or the rest of the memory list in
-place. Notes and skills open in a read-only viewer. A footer lists the sections with nothing to
-show.
+Workspace has Items and Profile tabs. Items shows work in progress as cards and, below them, a
+folded Done title outside any card; expanded, Done is a light list like desktop's, with threads
+indented under their item. Profile shows the role, routines, skills, enabled connectors, memory,
+and notes. Notes and skills open in a read-only viewer. A footer lists the sections with nothing
+to show.
 
 You can open a work thread, hand a thread back to the bot, reopen a set-aside item, and run a
-routine now. Editing the role, memory, and settings is available on desktop. The Notebook follows
+routine now. Editing the role, memory, and settings is available on desktop. Workspace follows
 chat and profile events for the bot on the environment's existing event stream.
 
 ## Live updates

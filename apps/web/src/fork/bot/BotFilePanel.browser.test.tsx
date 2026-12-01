@@ -96,7 +96,7 @@ it.each([null, "work-thread"])(
     await page.getByRole("button", { name: "Second file", exact: true }).click();
     await page.getByRole("tab", { name: "Profile", exact: true }).click();
     await expect.element(page.getByText("Profile content")).toBeVisible();
-    await page.getByRole("button", { name: "Hide panel", exact: true }).click();
+    await page.getByRole("button", { name: "Hide workspace", exact: true }).click();
     await expect.element(page.getByRole("tablist")).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Reopen at line 12", exact: true }).click();
     const targetKind = threadId ? "thread" : "workspace";

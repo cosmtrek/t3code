@@ -174,11 +174,11 @@ export function BotFilePanel(props: {
       )}
       style={{ [RESIZABLE_WIDTH_PROPERTY]: `${width.width}px` } as CSSProperties}
     >
-      <RightPanelResizeHandle handlers={width.handlers} label={"Resize panel"} />
+      <RightPanelResizeHandle handlers={width.handlers} label={"Resize workspace"} />
       <PaneHeader edge="detail" className="pr-3">
         <div
           role="tablist"
-          aria-label="Bot panel"
+          aria-label="Workspace"
           onKeyDown={(event) => {
             if (
               !(event.target instanceof HTMLElement) ||
@@ -290,7 +290,7 @@ export function BotFilePanel(props: {
                 className="shrink-0 [-webkit-app-region:no-drag]"
                 pressed
                 onPressedChange={props.onHide}
-                aria-label={"Hide panel"}
+                aria-label={"Hide workspace"}
                 variant="ghost"
                 size="sm"
               />
@@ -298,7 +298,7 @@ export function BotFilePanel(props: {
           >
             <PanelRightIcon className="size-4" />
           </TooltipTrigger>
-          <TooltipPopup side="bottom">{"Hide panel"}</TooltipPopup>
+          <TooltipPopup side="bottom">{"Hide workspace"}</TooltipPopup>
         </Tooltip>
       </PaneHeader>
       {activeThread ? (

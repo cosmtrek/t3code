@@ -12,7 +12,7 @@ import {
 } from "@t3tools/fork-client/bots";
 import { invalidatesBot } from "@t3tools/fork-client/sse";
 import { useRef, useState, type ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -128,7 +128,7 @@ function BotNotebookScreen({
     navigation.dispatch(StackActions.push("BotNotebookNote", { environmentId, botId, ...file }));
 
   return (
-    <NotebookScreen title="Notebook" subtitle={botName} onBack={onBack}>
+    <NotebookScreen title="Workspace" subtitle={botName} onBack={onBack}>
       {profile.error ? (
         <NotebookLoadError message={profile.error.message} onRetry={profile.refresh} />
       ) : null}
@@ -418,58 +418,89 @@ function ItemsTab({
         )}
       </View>
       {view.doneCount > 0 ? (
-        <SettingsSection>
-          <NotebookRow>
-            <FoldRow
-              expanded={doneExpanded}
-              label="Done"
-              onPress={() => onDoneExpandedChange(!doneExpanded)}
-            />
-          </NotebookRow>
-          {reopenError ? (
-            <NotebookRow divided>
-              <NotebookError message={reopenError} />
-            </NotebookRow>
-          ) : null}
-          {doneExpanded ? (
-            <>
-              {view.done.map(({ item, threads }) => (
-                <NotebookRow key={item.id} divided>
-                  <View className="flex-row items-center gap-3">
-                    <Text
-                      numberOfLines={1}
-                      className="min-w-0 flex-1 text-sm text-foreground-muted"
-                    >
-                      {item.title}
-                    </Text>
-                    {item.status === "done" ? (
-                      <Age at={item.updatedAt} />
-                    ) : (
-                      <Text className="text-xs text-foreground-muted">Set aside</Text>
-                    )}
-                    {canReopenBotItem(item) ? (
-                      <Button
-                        label="Reopen"
-                        accessibilityLabel={`Reopen ${item.title}`}
-                        size="compact"
-                        disabled={disabled}
-                        onPress={() => onAction({ type: "reopen", itemId: item.id })}
-                      />
-                    ) : null}
-                  </View>
-                  {threads.length > 0 ? (
-                    <View className="ps-5">{threads.map(renderThread)}</View>
-                  ) : null}
-                </NotebookRow>
-              ))}
-              {view.finished.length > 0 ? (
-                <NotebookRow divided>{view.finished.map(renderThread)}</NotebookRow>
-              ) : null}
-            </>
-          ) : null}
-        </SettingsSection>
+        <DoneSection
+          view={view}
+          expanded={doneExpanded}
+          onExpandedChange={onDoneExpandedChange}
+          error={reopenError}
+          disabled={disabled}
+          onReopen={(itemId) => onAction({ type: "reopen", itemId })}
+          renderThread={renderThread}
+        />
       ) : null}
     </>
+  );
+}
+
+/** As on desktop: a bare fold title outside any card, then a light list with indented threads. */
+function DoneSection({
+  view,
+  expanded,
+  onExpandedChange,
+  error,
+  disabled,
+  onReopen,
+  renderThread,
+}: {
+  readonly view: TabProps["view"];
+  readonly expanded: boolean;
+  readonly onExpandedChange: (expanded: boolean) => void;
+  readonly error: string | null;
+  readonly disabled: boolean;
+  readonly onReopen: (itemId: number) => void;
+  readonly renderThread: (thread: NotebookThread) => ReactNode;
+}) {
+  const inset = Platform.OS === "android" ? "px-4" : "px-2";
+  return (
+    <View className="gap-1">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        onPress={() => onExpandedChange(!expanded)}
+        className={cn("min-h-8 flex-row items-center gap-1.5 active:opacity-70", inset)}
+      >
+        <Chevron expanded={expanded} />
+        <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+          Done
+        </Text>
+      </Pressable>
+      {error ? (
+        <View className={inset}>
+          <NotebookError message={error} />
+        </View>
+      ) : null}
+      {expanded ? (
+        <View className={inset}>
+          {view.done.map(({ item, threads }) => (
+            <View key={item.id}>
+              <View className="min-h-9 flex-row items-center gap-2">
+                <Text numberOfLines={1} className="min-w-0 flex-1 text-sm text-foreground-muted">
+                  {item.title}
+                </Text>
+                {item.status === "done" ? (
+                  <Age at={item.updatedAt} />
+                ) : (
+                  <Text className="text-xs text-foreground-muted">Set aside</Text>
+                )}
+                {canReopenBotItem(item) ? (
+                  <Button
+                    label="Reopen"
+                    accessibilityLabel={`Reopen ${item.title}`}
+                    size="compact"
+                    disabled={disabled}
+                    onPress={() => onReopen(item.id)}
+                  />
+                ) : null}
+              </View>
+              {threads.length > 0 ? (
+                <View className="ps-5">{threads.map(renderThread)}</View>
+              ) : null}
+            </View>
+          ))}
+          {view.finished.map(renderThread)}
+        </View>
+      ) : null}
+    </View>
   );
 }
 
