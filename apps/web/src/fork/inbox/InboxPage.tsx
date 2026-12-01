@@ -26,6 +26,7 @@ import {
 
 import { RightPanelResizeHandle } from "../../components/preview/RightPanelResizeHandle";
 import { toastManager } from "../../components/ui/toast";
+import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import {
   Empty,
@@ -59,7 +60,7 @@ import { RESIZABLE_WIDTH_PROPERTY, useResizableWidth } from "../../hooks/useResi
 import { cn } from "../../lib/utils";
 import { BotAvatar } from "../bot/BotAvatar";
 import { forkRequest } from "../forkApiAccess";
-import { ChannelStatusDot, formatSince } from "../presentation";
+import { CHANNEL_STATUS_LABELS, ChannelStatusDot, formatSince } from "../presentation";
 import type {
   DelegationDetail,
   InboxConversation,
@@ -569,14 +570,6 @@ function EnvironmentInboxView({
           <PaneHeader edge="list">
             <h1 className="shrink-0 px-1 text-sm font-medium">Inbox</h1>
             {environmentPicker}
-            <Tooltip>
-              <TooltipTrigger
-                render={<span className="flex shrink-0 p-1" aria-label={syncedLabel} />}
-              >
-                <ChannelStatusDot status={channel.status} />
-              </TooltipTrigger>
-              <TooltipPopup>{syncedLabel}</TooltipPopup>
-            </Tooltip>
             {inbox.channels.length > 1 ? (
               <Select value={channel.id} onValueChange={(value) => value && setChannelId(value)}>
                 <SelectTrigger aria-label="Channel" size="xs" className="w-auto min-w-0">
@@ -585,13 +578,31 @@ function EnvironmentInboxView({
                 <SelectPopup>
                   {inbox.channels.map((candidate) => (
                     <SelectItem key={candidate.id} value={candidate.id}>
-                      {candidate.name}
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="truncate">{candidate.name}</span>
+                        {candidate.status === "online" ? null : (
+                          <ChannelStatusDot status={candidate.status} />
+                        )}
+                      </span>
                     </SelectItem>
                   ))}
                 </SelectPopup>
               </Select>
-            ) : (
-              <span className="min-w-0 truncate text-xs text-muted-foreground">{channel.name}</span>
+            ) : null}
+            {banner === null ? null : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Badge role="status" variant={banner.tone === "error" ? "error" : "warning"} />
+                  }
+                >
+                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
+                  {CHANNEL_STATUS_LABELS[channel.status]}
+                </TooltipTrigger>
+                <TooltipPopup className="max-w-xs">
+                  {banner.text} · {syncedLabel}
+                </TooltipPopup>
+              </Tooltip>
             )}
             <Menu>
               <MenuTrigger
@@ -626,17 +637,6 @@ function EnvironmentInboxView({
               </MenuPopup>
             </Menu>
           </PaneHeader>
-          {banner === null ? null : (
-            <p
-              role="status"
-              className={cn(
-                "shrink-0 border-b px-3 py-1.5 text-xs",
-                banner.tone === "error" ? "text-destructive-foreground" : "text-warning",
-              )}
-            >
-              {banner.text}
-            </p>
-          )}
           {listing.data?.truncatedAtPages ? (
             <p className="shrink-0 px-3 pb-1.5 text-xs text-muted-foreground">
               Showing the first {listing.data.truncatedAtPages} pages.

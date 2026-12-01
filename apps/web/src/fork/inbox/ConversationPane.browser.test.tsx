@@ -174,7 +174,7 @@ describe("ConversationPane bot handoff", () => {
     await browserPage.getByRole("menuitem", { name: "Support (paused)" }).click();
     expect(onHandOff).toHaveBeenCalledWith(secondary);
     await screen.getByRole("button", { name: "Choose a bot" }).click();
-    await browserPage.getByRole("menuitem", { name: "Hand off with note…" }).click();
+    await browserPage.getByRole("menuitem", { name: "Add instructions…" }).click();
     expect(onAddNote).toHaveBeenCalledWith(primary);
     await screen.getByRole("button", { name: "Choose a bot" }).click();
     await browserPage.getByRole("menuitem", { name: "Delegate to thread…" }).click();
@@ -209,7 +209,7 @@ describe("ConversationPane bot handoff", () => {
     await browserPage.getByRole("menuitem", { name: "Ops" }).click();
     expect(onHandOff).toHaveBeenCalledWith(primary);
     await control.click();
-    await browserPage.getByRole("menuitem", { name: "Hand off with note…" }).click();
+    await browserPage.getByRole("menuitem", { name: "Add instructions…" }).click();
     expect(onAddNote).toHaveBeenCalledWith(null);
     await control.click();
     await browserPage.getByRole("menuitem", { name: "Delegate to thread…" }).click();

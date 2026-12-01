@@ -10,7 +10,15 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../../components/ui/dialog";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../../components/ui/menu";
 import {
   Select,
   SelectItem,
@@ -130,21 +138,24 @@ export function HandToBotItems({
 }) {
   return (
     <>
-      {handlers.bots.map((bot) => (
-        <MenuItem key={bot.id} onClick={() => onHandOff(bot)}>
-          <BotAvatar name={bot.name} size="sm" />
-          <span>
-            {bot.name}
-            {bot.paused ? " (paused)" : ""}
-          </span>
-        </MenuItem>
-      ))}
+      <MenuGroup>
+        <MenuGroupLabel>Hand to Bot</MenuGroupLabel>
+        {handlers.bots.map((bot) => (
+          <MenuItem key={bot.id} onClick={() => onHandOff(bot)}>
+            <BotAvatar name={bot.name} size="sm" />
+            <span>
+              {bot.name}
+              {bot.paused ? " (paused)" : ""}
+            </span>
+          </MenuItem>
+        ))}
+      </MenuGroup>
       <MenuSeparator />
       <MenuItem onClick={() => onAddNote(handlers.default)}>
         <span aria-hidden className="flex size-4 shrink-0 text-muted-foreground">
           <PencilLineIcon className="size-4" />
         </span>
-        <span>Hand off with note…</span>
+        <span>Add instructions…</span>
       </MenuItem>
       {onDelegate ? (
         <MenuItem onClick={onDelegate}>
@@ -193,7 +204,7 @@ export function HandOffNoteDialog({
           }}
         >
           <DialogHeader>
-            <DialogTitle>Hand off with note</DialogTitle>
+            <DialogTitle>Add instructions</DialogTitle>
           </DialogHeader>
           <DialogPanel>
             <div className="grid gap-3">

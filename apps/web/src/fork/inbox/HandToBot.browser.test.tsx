@@ -48,7 +48,8 @@ describe("HandToBot", () => {
     );
     await screen.getByRole("button", { name: "Choose a bot" }).click();
     const menu = browserPage.getByRole("menu");
-    const labels = ["Ops", "Support (paused)", "Hand off with note…", "Delegate to thread…"];
+    await expect.element(menu.getByText("Hand to Bot", { exact: true })).toBeVisible();
+    const labels = ["Ops", "Support (paused)", "Add instructions…", "Delegate to thread…"];
     const leftEdges = [];
     for (const label of labels) {
       const row = menu.getByRole("menuitem", { name: label, exact: true });
@@ -60,7 +61,7 @@ describe("HandToBot", () => {
     const separator = menu.getByRole("separator");
     await expect.element(separator).toBeVisible();
     expect(separator.element().previousElementSibling?.textContent).toContain("Support");
-    expect(separator.element().nextElementSibling?.textContent).toBe("Hand off with note…");
+    expect(separator.element().nextElementSibling?.textContent).toBe("Add instructions…");
   });
 });
 
@@ -69,7 +70,7 @@ describe("HandOffNoteDialog", () => {
     const onSubmit = vi.fn();
     const onClose = vi.fn();
     await using _screen = await render(<NoteDialog onSubmit={onSubmit} onClose={onClose} />);
-    const dialog = browserPage.getByRole("dialog", { name: "Hand off with note" });
+    const dialog = browserPage.getByRole("dialog", { name: "Add instructions" });
     const trigger = dialog.getByRole("combobox", { name: "Bot" });
     await expect.element(trigger.getByText("Ops", { exact: true })).toBeVisible();
     expect(trigger.element().textContent).not.toMatch(/bot_/);

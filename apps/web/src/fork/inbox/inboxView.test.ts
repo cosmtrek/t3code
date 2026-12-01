@@ -12,6 +12,7 @@ import {
   draftReplyMode,
   emptyListTitle,
   followUpMarkerState,
+  gistOf,
   lastMessageLine,
   looksLikeMarkdown,
   mentionablePeople,
@@ -25,7 +26,6 @@ import {
   matchesFilter,
   quoteOf,
   quoteOfMessage,
-  replyLine,
   replyModes,
   shortLink,
   topFollowUp,
@@ -345,22 +345,39 @@ describe("conversationRows", () => {
   });
 
   it("writes a folded reply as one line, naming an image or file when it has no text", () => {
-    expect(replyLine({ ...message("a"), text: "first\n  second" })).toBe("Sam: first second");
+    expect(gistOf({ ...message("a"), text: "first\n  second" })).toBe("first second");
     const image = {
       ...message("b"),
       text: "",
       richSummary: null,
       attachments: [{ key: "k", kind: "image" as const, name: "x.png" }],
     };
-    expect(replyLine(image)).toBe("Sam: [Image]");
+    expect(gistOf(image)).toBe("[Image]");
     expect(quoteOfMessage(image)).toBe("Sam: [Image]");
     const forward = {
       ...message("c"),
       text: "Jordan 12:20: the export failed",
       richSummary: "Forwarded · 2 messages",
     };
-    expect(replyLine(forward)).toBe("Sam: Forwarded · 2 messages");
+    expect(gistOf(forward)).toBe("Forwarded · 2 messages");
     expect(quoteOfMessage(forward)).toBe("Sam: Forwarded · 2 messages");
+  });
+
+  it("previews Markdown as the words it shows", () => {
+    const text = [
+      "##### Release notes",
+      "- Ran `vp test` on **main**",
+      "> See [the PR](https://example.com/pr/1)",
+      "```ts",
+      "const x = 1;",
+      "```",
+      "| a | b |",
+      "| --- | --- |",
+    ].join("\n");
+    expect(gistOf({ ...message("md"), text })).toBe(
+      "Release notes: Ran vp test on main See the PR const x = 1; a b",
+    );
+    expect(gistOf({ ...message("plain"), text: "a | b, 2 * 3 = 6" })).toBe("a | b, 2 * 3 = 6");
   });
 
   it("cuts a quote at 40 characters", () => {

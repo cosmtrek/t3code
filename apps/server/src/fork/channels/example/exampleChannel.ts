@@ -218,7 +218,14 @@ function seed(now: number): ExampleConversation[] {
           mentionsSelf: true,
           inThread: true,
         }),
-        message("m-53", "m-50", 0.8, SAM, "Infra is fine with Thursday too.", { inThread: true }),
+        message(
+          "m-53",
+          "m-50",
+          0.8,
+          SAM,
+          "##### Infra\nFine with **Thursday**; run `deploy check` per [the runbook](https://wiki.example.com/freeze).",
+          { inThread: true },
+        ),
         message("m-54", "m-50", 0.5, JORDAN, "Great, I'll post the new date in #releases.", {
           inThread: true,
         }),

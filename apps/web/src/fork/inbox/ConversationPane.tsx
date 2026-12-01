@@ -27,7 +27,7 @@ import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
-import { SURFACE } from "../ui/styles";
+import { INLINE_ACTION, SURFACE } from "../ui/styles";
 import { forkRequest } from "../forkApiAccess";
 import type {
   ConversationKind,
@@ -48,12 +48,12 @@ import {
   topFollowUp,
   conversationRows,
   delegationPreview,
+  gistOf,
   mentionsIn,
   mentionSuggestions,
   mergeConversationPages,
   nameOrUnknown,
   quoteOfMessage,
-  replyLine,
   replyModes,
   skippedNotice,
   topicsOf,
@@ -149,6 +149,10 @@ const nextReplyNonce = () => ++replyNonce;
 
 /** Replies a folded topic shows under its post, as the chat app does. */
 const FOLDED_REPLIES = 2;
+const REPLIES_TOGGLE = cn(
+  INLINE_ACTION,
+  "inline-flex items-center gap-1 rounded-sm text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+);
 
 /** Older messages load once the reader scrolls this close to the top. */
 const LOAD_OLDER_PX = 200;
@@ -723,55 +727,63 @@ function ConversationMessages({
           <p className="truncate text-xs text-muted-foreground">{heading ?? "An earlier topic"}</p>
         )}
         {replies.length > 0 ? (
-          <div className="flex min-w-0 flex-col gap-1 ps-3 py-2">
+          // Flush with the post's text, so the topic reads as one column.
+          <div className="flex min-w-0 flex-col items-start gap-1.5">
             {open ? (
               <>
-                <Button
-                  size="xs"
-                  variant="ghost-muted"
-                  className="self-start"
+                <button
+                  type="button"
+                  className={REPLIES_TOGGLE}
                   aria-expanded
                   onClick={() => toggle(id)}
                 >
-                  <span className="text-muted-foreground/70 tabular-nums">
+                  <span className="tabular-nums">
                     {earlier + folded.length} {earlier + folded.length === 1 ? "reply" : "replies"}
                   </span>
-                  <ChevronDownIcon className="rotate-180" />
-                </Button>
-                <div className="flex min-w-0 flex-col gap-3 pt-1">
+                  <ChevronDownIcon className="size-3.5 rotate-180" />
+                </button>
+                <div className="flex min-w-0 flex-col gap-3 self-stretch pt-1">
                   {replies.map((reply, at) => postBlock(reply, replies.slice(at + 1), id))}
                 </div>
               </>
             ) : (
               <>
                 {earlier > 0 ? (
-                  <Button
-                    size="xs"
-                    variant="ghost-muted"
-                    className="self-start"
+                  <button
+                    type="button"
+                    className={REPLIES_TOGGLE}
                     aria-expanded={false}
                     onClick={() => toggle(id)}
                   >
-                    <span className="text-muted-foreground/70 tabular-nums">
+                    <span className="tabular-nums">
                       {earlier} earlier {earlier === 1 ? "reply" : "replies"}
                     </span>
                     {replies.slice(0, earlier).some((reply) => reply.message.mentionsSelf) ? (
                       <Badge size="sm">@you</Badge>
                     ) : null}
-                    <ChevronDownIcon />
-                  </Button>
+                    <ChevronDownIcon className="size-3.5" />
+                  </button>
                 ) : null}
                 {folded.map((reply) => (
                   <button
                     key={reply.message.id}
                     type="button"
-                    className={cn(
-                      "min-w-0 truncate text-left text-sm text-foreground/90 hover:text-foreground",
-                      reply.message.mentionsSelf && "text-primary",
-                    )}
+                    className="group/reply flex w-full min-w-0 cursor-pointer items-baseline gap-1.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                     onClick={() => toggle(id)}
                   >
-                    {replyLine(reply.message)}
+                    <span className="max-w-1/3 shrink-0 truncate font-medium text-foreground">
+                      {nameOrUnknown(reply.message.author.name)}
+                    </span>
+                    <span
+                      className={cn(
+                        "min-w-0 truncate transition-colors duration-120",
+                        reply.message.mentionsSelf
+                          ? "text-primary"
+                          : "text-muted-foreground group-hover/reply:text-foreground",
+                      )}
+                    >
+                      {gistOf(reply.message)}
+                    </span>
                   </button>
                 ))}
               </>
@@ -833,7 +845,7 @@ function ConversationMessages({
           <p className="px-4 pt-3 text-xs text-warning">{skippedNotice(newest.data.skipped)}</p>
         ) : null}
         {conversation.kind === "topic_group" ? (
-          <ol className="flex flex-col gap-3 px-3 py-3">{topicsOf(rows).map(topic)}</ol>
+          <ol className="flex flex-col gap-4 px-4 py-4">{topicsOf(rows).map(topic)}</ol>
         ) : (
           <ol className="flex flex-col px-3 py-3">
             {rows.map((row, index) => {
