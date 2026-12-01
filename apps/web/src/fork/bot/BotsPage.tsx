@@ -1010,7 +1010,8 @@ function WorkingRow({
         <button
           type="button"
           {...trigger((intent) => onOpen(ref, intent))}
-          className="group flex w-fit max-w-full min-w-0 items-center gap-2 text-left text-xs enabled:hover:text-foreground"
+          // The negative margin keeps the icon in line with "Working for" while the hover has room.
+          className="group -mx-1.5 flex w-fit max-w-[calc(100%+--spacing(3))] min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left text-xs transition-colors duration-120 outline-none enabled:hover:bg-foreground/5 enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
           <WorkEntryIcon
             name={step?.icon ?? "message-circle"}
