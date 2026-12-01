@@ -1220,7 +1220,7 @@ function NotebookSection({
             type="button"
             onClick={() => onCollapsedChange(!collapsed)}
             aria-expanded={!collapsed}
-            className="group/fold -mx-2 flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-left text-xs font-medium text-muted-foreground outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            className="group/fold flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-3 py-1 text-left text-xs font-medium text-muted-foreground outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <span className="flex min-w-0 flex-1">{heading}</span>
             {/* Both share one cell, so the title keeps its width when the arrow replaces the count. */}
@@ -1238,7 +1238,7 @@ function NotebookSection({
             </span>
           </button>
         ) : (
-          <h3 className="flex min-w-0 flex-1 px-0.5 text-xs font-medium text-muted-foreground">
+          <h3 className="flex min-w-0 flex-1 px-3 text-xs font-medium text-muted-foreground">
             {heading}
           </h3>
         )}
@@ -1549,7 +1549,7 @@ function NotebookPanel({
           <>
             <NotebookSection title="Active">
               {active.length === 0 ? (
-                <p className="px-0.5 text-xs text-muted-foreground">Nothing active.</p>
+                <p className="px-3 text-xs text-muted-foreground">Nothing active.</p>
               ) : (
                 <div className="flex flex-col gap-2.5">
                   {active.map((card) => (
@@ -2482,7 +2482,7 @@ function NotebookCard({
         <ClampedLines
           text={item.note}
           collapseNewlines
-          className="-mt-1 px-2.5 pb-1.5 text-xs leading-relaxed text-muted-foreground"
+          className="-mt-1 mb-1.5 px-2.5 text-xs leading-relaxed text-muted-foreground"
         />
       ) : null}
       {threads.map((thread) => (
