@@ -256,7 +256,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
         actions={[
           {
             accessibilityLabel: "Notebook",
-            icon: "checklist",
+            icon: "sidebar.right",
             onPress: () => openNotebook({ environmentId, botId }, () => setNotebookInspector(true)),
           },
         ]}
@@ -270,8 +270,8 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                 : [
                     {
                       id: "work-thread",
-                      title: "Open work thread",
-                      icon: "bubble.left",
+                      title: "Work thread",
+                      icon: "arrow.up.right.square",
                       onPress: () => openThread(workThreadId),
                     },
                   ]),
@@ -281,13 +281,13 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                       ? {
                           id: "resume",
                           title: "Resume",
-                          icon: "arrow.clockwise",
+                          icon: "play",
                           onPress: () => setPaused(false),
                         }
                       : {
                           id: "pause",
                           title: "Pause",
-                          icon: "slash.circle",
+                          icon: "pause",
                           onPress: () => setPaused(true),
                         },
                   ]
