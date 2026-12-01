@@ -12,6 +12,10 @@ import {
   BotMessageSquareIcon,
   ArrowUpToLineIcon,
   ChevronDownIcon,
+  CircleAlertIcon,
+  CircleCheckIcon,
+  CircleDotIcon,
+  CircleUserRoundIcon,
   ClockIcon,
   QuoteIcon,
   EllipsisIcon,
@@ -132,6 +136,7 @@ import type {
   BotChatView,
   BotProfile,
   BotNotebook,
+  BotNotebookCard,
   BotNoteKind,
   BotPermission,
   BotQuestion,
@@ -497,7 +502,6 @@ export function BotChat({
   const [editingSettings, setEditingSettings] = useState(false);
   // Lives here so Done stays open across panel tabs, which unmount the notebook.
   const [doneShown, setDoneShown] = useState(false);
-  const [threadsShown, setThreadsShown] = useState(false);
   // Wide screens remember the choice; narrow ones float it over the chat, closed until asked.
   const wide = useMediaQuery("xl");
   const [notebookHidden, setNotebookHidden] = useState(
@@ -849,8 +853,6 @@ export function BotChat({
               onOpenFile={(path) => files.open(path)}
               doneShown={doneShown}
               onDoneShownChange={setDoneShown}
-              threadsShown={threadsShown}
-              onThreadsShownChange={setThreadsShown}
             />
           ) : (
             <BotProfileStatus profile={profile} />
@@ -1194,6 +1196,7 @@ function NotebookSection({
   action,
   collapsed,
   onCollapsedChange,
+  count,
   card = false,
   children,
 }: {
@@ -1202,6 +1205,8 @@ function NotebookSection({
   /** With a change handler, the title folds the section away. */
   readonly collapsed?: boolean;
   readonly onCollapsedChange?: (collapsed: boolean) => void;
+  /** Shown at the right of a folding title; hovering swaps it for the fold arrow. */
+  readonly count?: number;
   /** Sets the content on one soft surface under the title. */
   readonly card?: boolean;
   readonly children?: ReactNode;
@@ -1215,16 +1220,22 @@ function NotebookSection({
             type="button"
             onClick={() => onCollapsedChange(!collapsed)}
             aria-expanded={!collapsed}
-            className="-mx-1 flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 text-left text-xs font-medium text-muted-foreground hover:bg-foreground/5 hover:text-foreground"
+            className="group/fold flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-0.5 text-left text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
-            <ChevronDownIcon
-              aria-hidden
-              className={cn(
-                "size-3.5 shrink-0 text-muted-foreground transition-transform",
-                collapsed && "-rotate-90",
-              )}
-            />
-            {heading}
+            <span className="flex min-w-0 flex-1">{heading}</span>
+            {/* Both share one cell, so the title keeps its width when the arrow replaces the count. */}
+            <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end">
+              <span className="col-start-1 row-start-1 font-normal tabular-nums group-hover/fold:invisible group-focus-visible/fold:invisible pointer-coarse:invisible">
+                {count}
+              </span>
+              <ChevronDownIcon
+                aria-hidden
+                className={cn(
+                  "invisible col-start-1 row-start-1 size-3.5 group-hover/fold:visible group-focus-visible/fold:visible pointer-coarse:visible",
+                  collapsed && "-rotate-90",
+                )}
+              />
+            </span>
           </button>
         ) : (
           <h3 className="flex min-w-0 flex-1 px-0.5 text-xs font-medium text-muted-foreground">
@@ -1244,6 +1255,10 @@ const SURFACE = "flex flex-col gap-2 rounded-xl bg-foreground/5 px-3.5 py-3";
 /** A compact list row; the negative margin lets its hover reach past text aligned with titles. */
 const LIST_ROW =
   "-mx-1.5 flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-foreground/5";
+
+/** An Items card: a thin inset so each row's hover stays inside it, text 14px from its edge. */
+const CARD = "flex flex-col rounded-xl bg-foreground/5 p-1";
+const CARD_ROW = "flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5";
 
 /** A long list's first few rows, and the toggle that shows the rest. */
 function useShownRows<Row>(rows: ReadonlyArray<Row>, limit: number) {
@@ -1334,7 +1349,9 @@ function MemoryList({
   );
 }
 
-/** Every file the bot keeps, newest first, one per row. */
+const LIBRARY_SHOWN = 6;
+
+/** Every file the bot keeps, newest first, one per row; older ones wait behind "Show more". */
 function LibraryList({
   notes,
   onOpen,
@@ -1342,14 +1359,17 @@ function LibraryList({
   readonly notes: BotProfile["notes"];
   readonly onOpen: (name: string) => void;
 }) {
+  const { shown, toggle } = useShownRows(
+    notes.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    LIBRARY_SHOWN,
+  );
   if (notes.length === 0) {
     return <p className="px-3 text-xs text-muted-foreground">No files yet.</p>;
   }
   return (
-    <ul className="flex flex-col px-3">
-      {notes
-        .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        .map((note) => {
+    <div className="flex flex-col gap-2 px-3">
+      <ul className="flex flex-col">
+        {shown.map((note) => {
           const dot = note.name.lastIndexOf(".");
           const extension = dot > 0 ? note.name.slice(dot + 1).toUpperCase() : null;
           return (
@@ -1376,7 +1396,9 @@ function LibraryList({
             </li>
           );
         })}
-    </ul>
+      </ul>
+      {toggle}
+    </div>
   );
 }
 
@@ -1472,8 +1494,6 @@ function NotebookPanel({
   onOpenFile,
   doneShown,
   onDoneShownChange,
-  threadsShown,
-  onThreadsShownChange,
 }: {
   readonly view: BotPanelPage;
   readonly environmentId: EnvironmentId;
@@ -1484,8 +1504,6 @@ function NotebookPanel({
   readonly onOpenFile: (path: string) => void;
   readonly doneShown: boolean;
   readonly onDoneShownChange: (shown: boolean) => void;
-  readonly threadsShown: boolean;
-  readonly onThreadsShownChange: (shown: boolean) => void;
 }) {
   const { notebook, role } = detail;
   const [error, setError] = useState<string | null>(null);
@@ -1513,12 +1531,13 @@ function NotebookPanel({
       (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
     if (confirmed) await post(`memory:${memoryId}`, "/bots/memory/forget", { memoryId });
   };
-  const { open, unlinked, done, finished } = partitionBotNotebook(notebook);
+  const { active, done } = partitionBotNotebook(notebook);
   const reopen = (itemId: number) => void post(`item:${itemId}`, "/bots/item/reopen", { itemId });
-  const threadProps = {
+  const cardProps = {
     environmentId,
     onOpen: onOpenThread,
     onHandBack: handBack,
+    onReopen: reopen,
     busy: pending !== null,
   };
 
@@ -1528,65 +1547,27 @@ function NotebookPanel({
         {error ? <p className="px-3 text-xs text-destructive-foreground">{error}</p> : null}
         {view === "items" ? (
           <>
-            <NotebookSection title="In progress">
-              {open.map(({ item, threads }) => (
-                <div key={item.id} className={cn(SURFACE, "gap-1")}>
-                  <div className="flex min-w-0 items-center gap-2 text-sm">
-                    <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>
-                    {item.status === "waiting" ? (
-                      <Badge size="sm" variant="warning">
-                        Waiting
-                      </Badge>
-                    ) : null}
-                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                      {shortSince(item.updatedAt)}
-                    </span>
-                  </div>
-                  {item.note ? (
-                    <ClampedLines
-                      text={item.note}
-                      collapseNewlines
-                      className="text-xs leading-relaxed text-muted-foreground"
-                    />
-                  ) : null}
-                  {threads.length > 0 ? (
-                    <div className="mt-0.5 flex flex-col">
-                      {threads.map((thread) => (
-                        <ThreadLink key={thread.threadId} thread={thread} indent {...threadProps} />
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ))}
-              {unlinked.length > 0 ? (
-                <div className={cn(SURFACE, "gap-0")}>
-                  {unlinked.map((thread) => (
-                    <ThreadLink key={thread.threadId} thread={thread} {...threadProps} />
+            <NotebookSection title="Active">
+              {active.length === 0 ? (
+                <p className="px-0.5 text-xs text-muted-foreground">Nothing active.</p>
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  {active.map((card) => (
+                    <NotebookCard key={cardKey(card)} card={card} {...cardProps} />
                   ))}
                 </div>
-              ) : null}
-              {open.length === 0 && unlinked.length === 0 ? (
-                <p className="px-0.5 text-xs text-muted-foreground">Nothing in progress.</p>
-              ) : null}
+              )}
             </NotebookSection>
             {done.length > 0 ? (
-              <DoneSection
-                items={done}
-                onReopen={reopen}
-                shown={doneShown}
-                onShownChange={onDoneShownChange}
-                {...threadProps}
-              />
-            ) : null}
-            {finished.length > 0 ? (
               <NotebookSection
-                title="Threads"
-                collapsed={!threadsShown}
-                onCollapsedChange={(collapsed) => onThreadsShownChange(!collapsed)}
+                title="Done"
+                count={done.length}
+                collapsed={!doneShown}
+                onCollapsedChange={(collapsed) => onDoneShownChange(!collapsed)}
               >
-                <div className="flex flex-col">
-                  {finished.map((thread) => (
-                    <ThreadLink key={thread.threadId} thread={thread} {...threadProps} />
+                <div className="flex flex-col gap-2.5">
+                  {done.map((card) => (
+                    <NotebookCard key={cardKey(card)} card={card} {...cardProps} />
                   ))}
                 </div>
               </NotebookSection>
@@ -1652,7 +1633,6 @@ function NotebookPanel({
                 ))}
               </NotebookSection>
             ) : null}
-            <ConnectorsSection environmentId={environmentId} botId={botId} detail={detail} />
             {notebook.memory.length > 0 ? (
               <NotebookSection title="Memory" card>
                 <MemoryList
@@ -1665,6 +1645,7 @@ function NotebookPanel({
                 />
               </NotebookSection>
             ) : null}
+            <ConnectorsSection environmentId={environmentId} botId={botId} detail={detail} />
           </>
         )}
       </div>
@@ -2431,79 +2412,113 @@ const FOLLOW_LABELS = {
   routine: "only at its routines",
 } as const;
 
-/** Settled items with the threads each ran, folded away under In progress until asked for. */
-function DoneSection({
-  items,
-  onReopen,
-  shown,
-  onShownChange,
-  ...rest
-}: {
-  readonly items: ReturnType<typeof partitionBotNotebook>["done"];
-  readonly onReopen: (itemId: number) => void;
+const cardKey = (card: BotNotebookCard) =>
+  card.kind === "item" ? `item:${card.item.id}` : `thread:${card.thread.threadId}`;
+
+type CardActions = {
   readonly environmentId: EnvironmentId;
   readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
+  readonly onReopen: (itemId: number) => void;
   readonly busy: boolean;
-  readonly shown: boolean;
-  readonly onShownChange: (shown: boolean) => void;
-}) {
-  return (
-    <NotebookSection
-      title="Done"
-      collapsed={!shown}
-      onCollapsedChange={(collapsed) => onShownChange(!collapsed)}
-    >
-      <div className="flex flex-col gap-2.5">
-        {items.map(({ item, threads }) => (
-          <div key={item.id} className="flex flex-col">
-            <div className={cn(LIST_ROW, "group/done")}>
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">{item.title}</span>
-              {/* Both share one cell, so the row keeps its width when Reopen replaces the time. */}
-              <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end">
-                <span
-                  className={cn(
-                    "col-start-1 row-start-1 text-muted-foreground tabular-nums",
-                    canReopenBotItem(item) &&
-                      "group-focus-within/done:invisible group-hover/done:invisible pointer-coarse:invisible",
-                  )}
-                >
-                  {item.status === "done" ? shortSince(item.updatedAt) : "Set aside"}
-                </span>
-                {canReopenBotItem(item) ? (
-                  <button
-                    type="button"
-                    disabled={rest.busy}
-                    onClick={() => onReopen(item.id)}
-                    className="col-start-1 row-start-1 -my-0.5 cursor-pointer rounded-full bg-foreground/8 px-2 py-0.5 text-foreground opacity-0 outline-none group-hover/done:opacity-100 hover:bg-foreground/12 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:text-muted-foreground pointer-coarse:opacity-100"
-                  >
-                    Reopen
-                  </button>
-                ) : null}
-              </span>
-            </div>
-            {threads.map((thread) => (
-              <ThreadLink key={thread.threadId} thread={thread} indent {...rest} />
-            ))}
-          </div>
-        ))}
+};
+
+/** One piece of work: an item with the threads it ran, or a thread of no item on its own. */
+function NotebookCard({
+  card,
+  onReopen,
+  ...rest
+}: CardActions & { readonly card: BotNotebookCard }) {
+  if (card.kind === "thread") {
+    return (
+      <div className={CARD}>
+        <ThreadLink thread={card.thread} {...rest} />
       </div>
-    </NotebookSection>
+    );
+  }
+  const { item, threads } = card;
+  const settled = item.status === "done" || item.setAside;
+  const reopenable = settled && canReopenBotItem(item);
+  return (
+    <div className={CARD}>
+      <div className={cn(CARD_ROW, "group/item text-sm")}>
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate",
+            settled ? "text-muted-foreground" : "font-medium",
+          )}
+        >
+          {item.title}
+        </span>
+        {!settled && item.status === "waiting" ? (
+          <Badge size="sm" variant="warning">
+            Waiting
+          </Badge>
+        ) : null}
+        {/* Both share one cell, so the row keeps its width when Reopen replaces the time. */}
+        <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end text-xs">
+          <span
+            className={cn(
+              "col-start-1 row-start-1 text-muted-foreground tabular-nums",
+              reopenable &&
+                "group-focus-within/item:invisible group-hover/item:invisible pointer-coarse:invisible",
+            )}
+          >
+            {item.setAside && item.status !== "done" ? "Set aside" : shortSince(item.updatedAt)}
+          </span>
+          {reopenable ? (
+            <button
+              type="button"
+              disabled={rest.busy}
+              onClick={() => onReopen(item.id)}
+              className="col-start-1 row-start-1 -my-0.5 cursor-pointer rounded-full bg-foreground/8 px-2 py-0.5 text-foreground opacity-0 outline-none group-hover/item:opacity-100 hover:bg-foreground/12 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:text-muted-foreground pointer-coarse:opacity-100"
+            >
+              Reopen
+            </button>
+          ) : null}
+        </span>
+      </div>
+      {!settled && item.note ? (
+        <ClampedLines
+          text={item.note}
+          collapseNewlines
+          className="-mt-1 px-2.5 pb-1.5 text-xs leading-relaxed text-muted-foreground"
+        />
+      ) : null}
+      {threads.map((thread) => (
+        <ThreadLink key={thread.threadId} thread={thread} {...rest} />
+      ))}
+    </div>
   );
 }
 
-/** A thread: whether it still runs, and when it started; the right edge carries its state. */
+/** How a thread stands, as one icon on the row's left edge; the time sits on the right. */
+function ThreadStatusIcon({ thread }: { readonly thread: BotNotebook["threads"][number] }) {
+  const state = botNotebookThreadState(thread.status);
+  const [Icon, color, label] = thread.takenOver
+    ? ([CircleUserRoundIcon, "text-warning-foreground", "Yours until handed back"] as const)
+    : state === "active"
+      ? ([CircleDotIcon, "text-info-foreground", "Working"] as const)
+      : state === "stopped"
+        ? ([CircleAlertIcon, "text-destructive-foreground/80", "Stopped"] as const)
+        : ([CircleCheckIcon, "text-muted-foreground/50", "Finished"] as const);
+  return (
+    <>
+      <Icon aria-hidden className={cn("size-3.5 shrink-0", color)} />
+      <span className="sr-only">{label}</span>
+    </>
+  );
+}
+
+/** A thread: its state on the left, its title, and when it started. */
 function ThreadLink({
   thread,
-  indent = false,
   environmentId,
   onOpen,
   onHandBack,
   busy,
 }: {
   readonly thread: BotNotebook["threads"][number];
-  /** Under its item: the text steps in, the hover keeps the item row's edges. */
-  readonly indent?: boolean;
   readonly environmentId: EnvironmentId;
   readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
@@ -2511,11 +2526,10 @@ function ThreadLink({
 }) {
   const trigger = useSideThreadTrigger();
   const ref = scopeThreadRef(environmentId, ThreadId.make(thread.threadId));
-  const state = botNotebookThreadState(thread.status);
-  const active = state === "active";
-  const stopped = state === "stopped";
+  const active = botNotebookThreadState(thread.status) === "active";
   return (
-    <div className={cn(LIST_ROW, indent && "ps-6")}>
+    <div className={cn(CARD_ROW, "text-xs hover:bg-foreground/5")}>
+      <ThreadStatusIcon thread={thread} />
       <Tooltip>
         <TooltipTrigger
           render={
@@ -2537,15 +2551,12 @@ function ThreadLink({
         <Button
           size="xs"
           variant="outline"
+          className="-my-1"
           disabled={busy}
           onClick={() => onHandBack(thread.threadId)}
         >
           Hand back
         </Button>
-      ) : active ? (
-        <span className="shrink-0 text-info-foreground/80">Working</span>
-      ) : stopped ? (
-        <span className="shrink-0 text-destructive-foreground/80">Stopped</span>
       ) : (
         <span className="shrink-0 text-muted-foreground tabular-nums">
           {shortSince(thread.createdAt)}

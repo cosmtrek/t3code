@@ -441,7 +441,7 @@ it("collapses a user quote until its disclosure is clicked", async () => {
   await expect.element(screen.getByText("A second paragraph", { exact: true })).toBeVisible();
 });
 
-it("keeps Done open with its item's threads, loose threads under Threads, and one panel width", async () => {
+it("counts Done, keeps it open with item and loose thread cards, and one panel width", async () => {
   const botId = "done-bot";
   const base = botDetail(botId, []);
   setup(botId, {
@@ -492,11 +492,13 @@ it("keeps Done open with its item's threads, loose threads under Threads, and on
   const panel = () => document.querySelector("aside")!.getBoundingClientRect().width;
   await screen.getByRole("tab", { name: "Items" }).click();
   const width = panel();
-  await screen.getByRole("button", { name: /Done/ }).click();
-  await expect.element(screen.getByText("Shipping work")).toBeVisible();
+  const doneTitle = screen.getByRole("button", { name: /Done/ });
+  await expect.element(doneTitle).toHaveTextContent("Done2");
   await expect.element(screen.getByText("Loose work")).not.toBeInTheDocument();
-  await screen.getByRole("button", { name: /Threads/ }).click();
+  await doneTitle.click();
+  await expect.element(screen.getByText("Shipping work")).toBeVisible();
   await expect.element(screen.getByText("Loose work")).toBeVisible();
+  await expect.element(screen.getByText("Nothing active.")).toBeVisible();
 
   await screen.getByRole("tab", { name: "Profile" }).click();
   expect(panel()).toBe(width);
@@ -510,7 +512,7 @@ it("keeps Done open with its item's threads, loose threads under Threads, and on
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
 });
 
-it("lists every file newest first in Library and opens one as a tab", async () => {
+it("lists the six newest files in Library until Show more, and opens one as a tab", async () => {
   const botId = "notes-bot";
   setup(botId, {
     notes: Array.from({ length: 7 }, (_, index) => ({
@@ -530,13 +532,17 @@ it("lists every file newest first in Library and opens one as a tab", async () =
     await screen.getByRole("button", { name: botId, exact: true }).click();
   }
   await screen.getByRole("tab", { name: "Library" }).click();
-  await expect.element(screen.getByText("note-0.md")).toBeVisible();
+  await expect.element(screen.getByText("note-1.md")).toBeVisible();
   const names = Array.from(document.querySelectorAll("aside li button")).map(
     (row) => row.textContent,
   );
   expect(names.map((name) => name?.match(/note-\d/)?.[0])).toEqual(
-    [6, 5, 4, 3, 2, 1, 0].map((index) => `note-${index}`),
+    [6, 5, 4, 3, 2, 1].map((index) => `note-${index}`),
   );
+  await screen.getByRole("button", { name: "Show more" }).click();
+  await expect.element(screen.getByText("note-0.md")).toBeVisible();
+  await screen.getByRole("button", { name: "Show less" }).click();
+  await expect.element(screen.getByText("note-0.md")).not.toBeInTheDocument();
 
   await screen.getByText("note-6.md").click();
   await expect

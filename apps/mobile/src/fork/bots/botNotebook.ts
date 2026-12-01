@@ -11,7 +11,6 @@ export function botNotebookView(profile: BotProfile) {
   const work = partitionBotNotebook(profile.notebook);
   return {
     ...work,
-    inProgressCount: work.open.length + work.unlinked.length,
     routineCount: profile.notebook.routines.length,
     connectors: enabledBotConnectors(profile),
   };

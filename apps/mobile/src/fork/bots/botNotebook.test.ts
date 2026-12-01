@@ -57,11 +57,10 @@ const profile: BotProfile = {
   connectors: [connector("off"), connector("unknown"), connector("on")],
 };
 
-it("keeps finished loose threads apart from Done and lists only enabled connectors", () => {
+it("files a finished loose thread under Done and lists only enabled connectors", () => {
   const view = botNotebookView(profile);
-  expect(view.inProgressCount).toBe(0);
-  expect(view.done).toEqual([]);
-  expect(view.finished.map((thread) => thread.threadId)).toEqual(["finished"]);
+  expect(view.active).toEqual([]);
+  expect(view.done).toEqual([{ kind: "thread", thread: profile.notebook.threads[0] }]);
   expect(view.connectors.map((instance) => instance.id)).toEqual(["on"]);
 });
 

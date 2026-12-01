@@ -251,40 +251,44 @@ export function botNotebookThreadState(status: string) {
   return ACTIVE_RUN.has(status) ? "active" : STOPPED_RUN.has(status) ? "stopped" : "finished";
 }
 
+/** One card in Active or Done: an item with every thread it ran, or a thread of no item. */
+export type BotNotebookCard =
+  | {
+      readonly kind: "item";
+      readonly item: BotNotebook["items"][number];
+      /** Newest first. */
+      readonly threads: ReadonlyArray<NotebookThread>;
+    }
+  | { readonly kind: "thread"; readonly thread: NotebookThread };
+
+const cardTime = (card: BotNotebookCard) =>
+  card.kind === "item" ? card.item.updatedAt : card.thread.createdAt;
+
 /**
- * Splits the notebook into In progress (open items with their live threads, plus unlinked live
- * threads) and Done: settled items (done or set aside, newest first) and finished threads
- * (newest first).
+ * Splits the notebook into Active (open items, and threads of no item that still run or that the
+ * user took over) and Done (settled items, and the other threads of no item), newest first.
+ * Threads of an item the bot no longer lists are left out.
  */
 export function partitionBotNotebook(notebook: BotNotebook) {
-  const open = notebook.items.filter((item) => item.status !== "done" && !item.setAside);
-  const done = notebook.items
-    .filter((item) => item.status === "done" || item.setAside)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const threadsByItem = new Map(
-    [...open, ...done].map((item) => [item.id, [] as NotebookThread[]]),
-  );
-  const doneIds = new Set(done.map((item) => item.id));
-  const unlinked: NotebookThread[] = [];
-  const finished: NotebookThread[] = [];
-  for (const thread of notebook.threads) {
-    const threads = thread.itemId === null ? unlinked : threadsByItem.get(thread.itemId);
-    if (threads === undefined) continue;
-    if (
-      (thread.itemId !== null && doneIds.has(thread.itemId)) ||
-      thread.takenOver ||
-      botNotebookThreadState(thread.status) === "active"
-    )
-      threads.push(thread);
-    else finished.push(thread);
+  const threadsByItem = new Map(notebook.items.map((item) => [item.id, [] as NotebookThread[]]));
+  const loose: NotebookThread[] = [];
+  for (const thread of notebook.threads.toReversed()) {
+    if (thread.itemId === null) loose.push(thread);
+    else threadsByItem.get(thread.itemId)?.push(thread);
   }
-  return {
-    open: open.map((item) => ({ item, threads: threadsByItem.get(item.id) ?? [] })),
-    unlinked,
-    /** Done work keeps every thread it ran, newest first. */
-    done: done.map((item) => ({ item, threads: (threadsByItem.get(item.id) ?? []).reverse() })),
-    finished: finished.reverse(),
-  };
+  const active: BotNotebookCard[] = [];
+  const done: BotNotebookCard[] = [];
+  for (const item of notebook.items) {
+    const card = { kind: "item" as const, item, threads: threadsByItem.get(item.id) ?? [] };
+    (item.status === "done" || item.setAside ? done : active).push(card);
+  }
+  for (const thread of loose) {
+    const live = thread.takenOver || botNotebookThreadState(thread.status) === "active";
+    (live ? active : done).push({ kind: "thread", thread });
+  }
+  const newestFirst = (a: BotNotebookCard, b: BotNotebookCard) =>
+    cardTime(b).localeCompare(cardTime(a));
+  return { active: active.sort(newestFirst), done: done.sort(newestFirst) };
 }
 
 /** A settled inbox follow-up cannot reopen; anything else in Done can. */

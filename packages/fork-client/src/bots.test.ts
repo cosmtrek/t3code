@@ -347,12 +347,12 @@ it("includes a second date only when failures cross local midnight", () => {
 });
 
 describe("Notebook", () => {
-  it("keeps taken-over threads visible, folds finished threads newest first, and merges settled items into Done", () => {
+  it("cards open items and live loose threads as Active, the rest as Done, newest first", () => {
     const item = (
       id: number,
       status: BotNotebook["items"][number]["status"],
       setAside = false,
-      updatedAt = said.createdAt,
+      updatedAt: string = said.createdAt,
     ) => ({
       id,
       status,
@@ -405,15 +405,21 @@ describe("Notebook", () => {
         memory: [],
       }),
     ).toEqual({
-      open: [{ item: waiting, threads: [linked, owned] }],
-      unlinked: [unlinked],
-      done: [
-        { item: doneLater, threads: [thread("j", 5, "failed"), thread("i", 5, "completed")] },
-        { item: aside, threads: [thread("f", 2, "running")] },
-        { item: doneEarlier, threads: [thread("g", 3, "completed")] },
-        { item: doneAside, threads: [] },
+      active: [
+        { kind: "item", item: waiting, threads: [stopped, owned, linked] },
+        { kind: "thread", thread: unlinked },
       ],
-      finished: [finished, stopped],
+      done: [
+        {
+          kind: "item",
+          item: doneLater,
+          threads: [thread("j", 5, "failed"), thread("i", 5, "completed")],
+        },
+        { kind: "item", item: aside, threads: [thread("f", 2, "running")] },
+        { kind: "item", item: doneEarlier, threads: [thread("g", 3, "completed")] },
+        { kind: "item", item: doneAside, threads: [] },
+        { kind: "thread", thread: finished },
+      ],
     });
     expect(
       [doneLater, aside, followUp, { ...followUp, status: "open" as const }].map(canReopenBotItem),
