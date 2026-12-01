@@ -71,6 +71,7 @@ const pane = (
   shown: InboxConversation,
   delegations: ReadonlyArray<InboxDelegation> = [],
   handToBot?: ConversationPaneHandlers["handToBot"],
+  onDelegate: ConversationPaneHandlers["onDelegate"] = () => {},
 ) => (
   <ConversationPane
     environmentId={EnvironmentId.make("env")}
@@ -86,7 +87,7 @@ const pane = (
       onBack: () => {},
       onDiscardDrafts: () => {},
       onSelectDelegation: () => {},
-      onDelegate: () => {},
+      onDelegate,
       ...(handToBot ? { handToBot } : {}),
       onEngage: () => {},
     }}
@@ -141,19 +142,29 @@ describe("ConversationPane bot handoff", () => {
     settledAt: null,
   } satisfies InboxDelegation;
 
-  it("offers direct handoff and other handlers near Delegate", async () => {
+  it("folds Delegate into the default bot's control", async () => {
     const onHandOff = vi.fn();
     const onAddNote = vi.fn();
+    const onDelegate = vi.fn();
     await using screen = await render(
-      pane(conversation, [], () => (
-        <HandToBot
-          handlers={{ default: primary, bots: [primary, secondary] }}
-          pending={false}
-          onHandOff={onHandOff}
-          onAddNote={onAddNote}
-        />
-      )),
+      pane(
+        conversation,
+        [],
+        (_message, delegate) => (
+          <HandToBot
+            handlers={{ default: primary, bots: [primary, secondary] }}
+            pending={false}
+            onHandOff={onHandOff}
+            onAddNote={onAddNote}
+            onDelegate={delegate}
+          />
+        ),
+        onDelegate,
+      ),
     );
+    await expect
+      .element(screen.getByRole("button", { name: "Delegate", exact: true }))
+      .not.toBeInTheDocument();
     await screen.getByRole("button", { name: "Hand to Ops" }).click();
     expect(onHandOff).toHaveBeenCalledWith(primary);
     await screen.getByRole("button", { name: "Choose a bot" }).click();
@@ -162,27 +173,51 @@ describe("ConversationPane bot handoff", () => {
     await screen.getByRole("button", { name: "Choose a bot" }).click();
     await browserPage.getByRole("menuitem", { name: "Hand off with note…" }).click();
     expect(onAddNote).toHaveBeenCalledWith(primary);
+    await screen.getByRole("button", { name: "Choose a bot" }).click();
+    await browserPage.getByRole("menuitem", { name: "Delegate to thread…" }).click();
+    expect(onDelegate).toHaveBeenCalledWith(message, []);
   });
 
-  it("offers the bot picker when the channel has bots but no default", async () => {
+  it("offers one bot control holding the picker and Delegate when there is no default", async () => {
     const onHandOff = vi.fn();
     const onAddNote = vi.fn();
+    const onDelegate = vi.fn();
     await using screen = await render(
-      pane(conversation, [], () => (
-        <HandToBot
-          handlers={{ default: null, bots: [primary, secondary] }}
-          pending={false}
-          onHandOff={onHandOff}
-          onAddNote={onAddNote}
-        />
-      )),
+      pane(
+        conversation,
+        [],
+        (_message, delegate) => (
+          <HandToBot
+            handlers={{ default: null, bots: [primary, secondary] }}
+            pending={false}
+            onHandOff={onHandOff}
+            onAddNote={onAddNote}
+            onDelegate={delegate}
+          />
+        ),
+        onDelegate,
+      ),
     );
-    await screen.getByRole("button", { name: "Hand to Bot" }).click();
+    await expect
+      .element(screen.getByRole("button", { name: "Delegate", exact: true }))
+      .not.toBeInTheDocument();
+    const control = screen.getByRole("button", { name: "Delegate or hand to bot" });
+    await control.click();
     await browserPage.getByRole("menuitem", { name: "Ops" }).click();
     expect(onHandOff).toHaveBeenCalledWith(primary);
-    await screen.getByRole("button", { name: "Hand to Bot" }).click();
+    await control.click();
     await browserPage.getByRole("menuitem", { name: "Hand off with note…" }).click();
     expect(onAddNote).toHaveBeenCalledWith(null);
+    await control.click();
+    await browserPage.getByRole("menuitem", { name: "Delegate to thread…" }).click();
+    expect(onDelegate).toHaveBeenCalledWith(message, []);
+  });
+
+  it("keeps the plain Delegate button when the channel has no bots", async () => {
+    const onDelegate = vi.fn();
+    await using screen = await render(pane(conversation, [], () => null, onDelegate));
+    await screen.getByRole("button", { name: "Delegate", exact: true }).click();
+    expect(onDelegate).toHaveBeenCalledWith(message, []);
   });
 
   it("shows a bot-handled marker and disables handing it back to an Agent", async () => {

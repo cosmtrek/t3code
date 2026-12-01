@@ -487,29 +487,35 @@ function EnvironmentInboxView({
     }
   };
 
-  const handoffControl = (target: HandoffTarget, pickerOnly = false) => (
+  const handoffControl = (target: HandoffTarget, pickerOnly = false, onDelegate?: () => void) => (
     <HandToBot
       handlers={readOnly ? null : handlers.data}
       pending={handoffPending}
       pickerOnly={pickerOnly}
+      {...(onDelegate ? { onDelegate } : {})}
       onHandOff={(bot) => void handOff(target, bot.id)}
       onAddNote={(bot: BotHandlerChoice | null) =>
         setHandoffNote({ target, botId: bot?.id ?? "", text: "" })
       }
     />
   );
-  const handoffMessage = (message: InboxMessage) => {
-    if (!conversation) return null;
+  const handoffMessage = (message: InboxMessage, onDelegate: () => void) => {
+    // Without bots the toolbar keeps its plain Delegate button.
+    if (!conversation || readOnly || !handlers.data?.bots.length) return null;
     const anchorMessageId = anchorOf(message, "chain");
     const existing = delegationsByAnchor.get(anchorMessageId);
     if (existing?.handler) return null;
-    return handoffControl({
-      channelId: channel.id,
-      conversationId: conversation.id,
-      anchorMessageId,
-      pickedMessageId: message.id,
-      scope: existing?.scope ?? "chain",
-    });
+    return handoffControl(
+      {
+        channelId: channel.id,
+        conversationId: conversation.id,
+        anchorMessageId,
+        pickedMessageId: message.id,
+        scope: existing?.scope ?? "chain",
+      },
+      false,
+      onDelegate,
+    );
   };
   const onDiscardDrafts = async (target: InboxConversation) => {
     const drafted = delegations.filter(

@@ -1,7 +1,7 @@
 import { BotIcon, ChevronDownIcon } from "lucide-react";
 
 import { Button } from "../../components/ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { BotAvatar } from "../bot/BotAvatar";
 import { IconAction } from "./IconAction";
@@ -22,12 +22,15 @@ export function HandToBot({
   pickerOnly = false,
   onHandOff,
   onAddNote,
+  onDelegate,
 }: {
   readonly handlers: BotHandlers | null;
   readonly pending: boolean;
   readonly pickerOnly?: boolean;
   readonly onHandOff: (bot: BotHandlerChoice) => void;
   readonly onAddNote: (bot: BotHandlerChoice | null) => void;
+  /** Given, the menu also offers delegating to an agent thread, so one control does both. */
+  readonly onDelegate?: () => void;
 }) {
   if (!handlers || handlers.bots.length === 0) return null;
   const selected = handlers.default;
@@ -42,6 +45,12 @@ export function HandToBot({
         </MenuItem>
       ))}
       <MenuItem onClick={() => onAddNote(selected)}>Hand off with note…</MenuItem>
+      {onDelegate ? (
+        <>
+          <MenuSeparator />
+          <MenuItem onClick={onDelegate}>Delegate to thread…</MenuItem>
+        </>
+      ) : null}
     </MenuPopup>
   );
 
@@ -58,6 +67,7 @@ export function HandToBot({
   }
 
   if (!selected) {
+    const label = onDelegate ? "Delegate or hand to bot" : "Hand to Bot";
     return (
       <Menu>
         <Tooltip>
@@ -68,7 +78,7 @@ export function HandToBot({
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
-                    aria-label="Hand to Bot"
+                    aria-label={label}
                     disabled={pending}
                   />
                 }
@@ -77,7 +87,7 @@ export function HandToBot({
           >
             <BotIcon />
           </TooltipTrigger>
-          <TooltipPopup side="top">Hand to Bot</TooltipPopup>
+          <TooltipPopup side="top">{label}</TooltipPopup>
         </Tooltip>
         {picker}
       </Menu>

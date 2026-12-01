@@ -73,8 +73,12 @@ export interface ConversationPaneHandlers {
   readonly onBack: () => void;
   readonly onDiscardDrafts: (conversation: InboxConversation) => void;
   readonly onSelectDelegation: (delegation: InboxDelegation) => void;
+  /**
+   * The bot control for `message`, which also offers `onDelegate`; null leaves the plain Delegate
+   * button, such as when the channel has no bots.
+   */
+  readonly handToBot?: (message: InboxMessage, onDelegate: () => void) => ReactNode;
   /** Delegate starting at `message`; `later` is what the chat shows after it. */
-  readonly handToBot?: (message: InboxMessage) => ReactNode;
   readonly onDelegate: (message: InboxMessage, later: ReadonlyArray<InboxMessage>) => void;
   /** The user acts in the conversation, such as starting a reply: what arrived since is read. */
   readonly onEngage: () => void;
@@ -592,22 +596,24 @@ function ConversationMessages({
     const root = message.rootId ? botHandlersByAnchor.get(message.rootId) : undefined;
     return root?.scope === "chain" ? (root.handler?.name ?? null) : null;
   };
-  const toolbarFor = (row: ConversationRow, later: ReadonlyArray<ConversationRow>) => (
-    <MessageToolbar
-      message={row.message}
-      readOnly={readOnly}
-      handledBy={handlerFor(row.message)}
-      handToBot={handlers.handToBot?.(row.message)}
-      replyModes={replyModesOf(row.message)}
-      onReply={(mode) => onReply(row.message, mode)}
-      onDelegate={() =>
-        handlers.onDelegate(
-          row.message,
-          later.map((next) => next.message),
-        )
-      }
-    />
-  );
+  const toolbarFor = (row: ConversationRow, later: ReadonlyArray<ConversationRow>) => {
+    const onDelegate = () =>
+      handlers.onDelegate(
+        row.message,
+        later.map((next) => next.message),
+      );
+    return (
+      <MessageToolbar
+        message={row.message}
+        readOnly={readOnly}
+        handledBy={handlerFor(row.message)}
+        handToBot={handlers.handToBot?.(row.message, onDelegate) ?? null}
+        replyModes={replyModesOf(row.message)}
+        onReply={(mode) => onReply(row.message, mode)}
+        onDelegate={onDelegate}
+      />
+    );
+  };
   const chipsFor = (row: ConversationRow, post = false) =>
     row.delegations.length > 0 ? (
       <span
@@ -992,14 +998,17 @@ function MessageToolbar({
           <MessageSquareReplyIcon />
         </IconAction>
       ) : null}
-      <IconAction
-        label={handledBy ? `Handled by ${handledBy}` : "Delegate"}
-        disabled={readOnly || handledBy !== null}
-        onClick={onDelegate}
-      >
-        <BotIcon />
-      </IconAction>
-      {handledBy === null ? handToBot : null}
+      {handledBy === null && handToBot !== null ? (
+        handToBot
+      ) : (
+        <IconAction
+          label={handledBy ? `Handled by ${handledBy}` : "Delegate"}
+          disabled={readOnly || handledBy !== null}
+          onClick={onDelegate}
+        >
+          <BotIcon />
+        </IconAction>
+      )}
       {message.openUrl ? (
         <IconAction
           label="Open in app"
