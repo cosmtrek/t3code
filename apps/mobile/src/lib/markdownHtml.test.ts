@@ -194,6 +194,40 @@ describe("file embeds in native thread and file Markdown", () => {
     );
   });
 
+  it("gives list and quote images their own paragraph inside the same item", async () => {
+    expect(
+      markdownForNativeParsing(
+        "- 改造前：\n  ![Before](/tmp/before.png)\n- 改造后：\n![After](/tmp/after.png)\n- inline ![ci](./ci.svg) ok",
+      ),
+    ).toBe(
+      "- 改造前：\n\n  ![Before](/tmp/before.png)\n- 改造后：\n\n  ![After](/tmp/after.png)\n- inline ![ci](./ci.svg) ok",
+    );
+    expect(markdownForNativeParsing("1. Shot: ![a](./a.png)\n   - Dark\n     ![b](./b.png)")).toBe(
+      "1. Shot:\n\n   ![a](./a.png)\n   - Dark\n\n     ![b](./b.png)",
+    );
+    expect(markdownForNativeParsing("> - Shot\n>   ![a](./a.png)\n>   after")).toBe(
+      "> - Shot\n>\n>   ![a](./a.png)\n>\n>   after",
+    );
+
+    const list = (
+      await parseMarkdown(
+        markdownForNativeRendering(
+          "- 改造前：\n  ![Before](/tmp/before.png)\n- 改造后：\n![After](/tmp/after.png)",
+          ENRICHED_INLINE_FILE_LINK_REGEX,
+        ),
+      )
+    ).children;
+    expect(list).toHaveLength(1);
+    expect(
+      list?.[0]?.children?.map((item) =>
+        item.children?.map((block) => block.children?.map((child) => child.type).join(" ")),
+      ),
+    ).toEqual([
+      ["Text", "Image"],
+      ["Text", "Image"],
+    ]);
+  });
+
   it("retains standalone audio players and image/video embeds in threads", () => {
     const source =
       "![sound](./sound.mp3)\n\n![image](./image.png)\n\n![clip](./clip.mp4)\n\ninline ![photo](./photo.png)";
