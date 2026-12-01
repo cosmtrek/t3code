@@ -28,15 +28,6 @@ import {
 
 import { RightPanelResizeHandle } from "../../components/preview/RightPanelResizeHandle";
 import { toastManager } from "../../components/ui/toast";
-import {
-  Dialog,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "../../components/ui/dialog";
-import { Input } from "../../components/ui/input";
 import { Button } from "../../components/ui/button";
 import {
   Empty,
@@ -87,7 +78,7 @@ import {
 } from "./ConversationPane";
 import { DelegateDialog, type DelegateTarget } from "./DelegateDialog";
 import { DelegationPane, ThreadStatus, useBlockedThreadIds } from "./DelegationPane";
-import { HandToBot, type BotHandlerChoice, type BotHandlers } from "./HandToBot";
+import { HandOffNoteDialog, HandToBot, type BotHandlerChoice, type BotHandlers } from "./HandToBot";
 import { IconAction } from "./IconAction";
 import { PaneHeader } from "./PaneHeader";
 import { ConversationList, type ConversationListItem } from "./InboxList";
@@ -868,64 +859,17 @@ function EnvironmentInboxView({
       </div>
 
       {handoffNote ? (
-        <Dialog
-          open
-          onOpenChange={(open) => {
-            if (!open && !handoffPending) setHandoffNote(null);
-          }}
-        >
-          <DialogPopup>
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (handoffNote.botId)
-                  void handOff(handoffNote.target, handoffNote.botId, handoffNote.text.trim());
-              }}
-            >
-              <DialogHeader>
-                <DialogTitle>Hand off with note</DialogTitle>
-              </DialogHeader>
-              <DialogPanel>
-                <div className="grid gap-3">
-                  <Select
-                    value={handoffNote.botId}
-                    onValueChange={(botId) => {
-                      if (botId) setHandoffNote({ ...handoffNote, botId });
-                    }}
-                  >
-                    <SelectTrigger aria-label="Bot">
-                      <SelectValue placeholder="Choose a bot" />
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {handlers.data?.bots.map((bot) => (
-                        <SelectItem key={bot.id} value={bot.id}>
-                          {bot.name}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                  <Input
-                    aria-label="Note"
-                    placeholder="What should the bot do?"
-                    value={handoffNote.text}
-                    maxLength={1000}
-                    onChange={(event) =>
-                      setHandoffNote({ ...handoffNote, text: event.target.value })
-                    }
-                  />
-                </div>
-              </DialogPanel>
-              <DialogFooter>
-                <Button
-                  type="submit"
-                  disabled={handoffPending || !handoffNote.botId || !handoffNote.text.trim()}
-                >
-                  Hand to Bot
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogPopup>
-        </Dialog>
+        <HandOffNoteDialog
+          bots={handlers.data?.bots ?? []}
+          botId={handoffNote.botId}
+          text={handoffNote.text}
+          pending={handoffPending}
+          onChange={(change) => setHandoffNote({ ...handoffNote, ...change })}
+          onClose={() => setHandoffNote(null)}
+          onSubmit={() =>
+            void handOff(handoffNote.target, handoffNote.botId, handoffNote.text.trim())
+          }
+        />
       ) : null}
 
       {delegating ? (

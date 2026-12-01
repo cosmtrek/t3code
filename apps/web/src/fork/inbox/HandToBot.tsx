@@ -1,7 +1,24 @@
 import { BotIcon, ChevronDownIcon } from "lucide-react";
 
 import { Button } from "../../components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../../components/ui/dialog";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../../components/ui/select";
+import { Textarea } from "../../components/ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { BotAvatar } from "../bot/BotAvatar";
 import { IconAction } from "./IconAction";
@@ -118,6 +135,99 @@ export function HandToBot({
         </MenuTrigger>
         {picker}
       </Menu>
+    </span>
+  );
+}
+
+/** Hands a message to a chosen bot with a note saying what to do. */
+export function HandOffNoteDialog({
+  bots,
+  botId,
+  text,
+  pending,
+  onChange,
+  onClose,
+  onSubmit,
+}: {
+  readonly bots: BotHandlers["bots"];
+  readonly botId: string;
+  readonly text: string;
+  readonly pending: boolean;
+  readonly onChange: (change: { readonly botId?: string; readonly text?: string }) => void;
+  readonly onClose: () => void;
+  readonly onSubmit: () => void;
+}) {
+  const chosen = bots.find((bot) => bot.id === botId);
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !pending) onClose();
+      }}
+    >
+      <DialogPopup className="max-w-md">
+        <form
+          className="flex min-h-0 flex-col"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (chosen && text.trim()) onSubmit();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Hand off with note</DialogTitle>
+          </DialogHeader>
+          <DialogPanel>
+            <div className="grid gap-3">
+              <Select
+                value={botId}
+                onValueChange={(value) => {
+                  if (value) onChange({ botId: value });
+                }}
+              >
+                <SelectTrigger aria-label="Bot">
+                  {/* Without children the value would render the bot's id. */}
+                  <SelectValue placeholder="Choose a bot">
+                    {chosen ? <BotChoice name={chosen.name} /> : null}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {bots.map((bot) => (
+                    <SelectItem key={bot.id} value={bot.id}>
+                      <BotChoice name={bot.name} paused={bot.paused} />
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+              <Textarea
+                aria-label="Note"
+                placeholder="What should the bot do?"
+                rows={3}
+                value={text}
+                maxLength={1000}
+                onChange={(event) => onChange({ text: event.target.value })}
+              />
+            </div>
+          </DialogPanel>
+          <DialogFooter>
+            <DialogClose disabled={pending} render={<Button type="button" variant="outline" />}>
+              Cancel
+            </DialogClose>
+            <Button type="submit" disabled={pending || !chosen || !text.trim()}>
+              Hand to Bot
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function BotChoice({ name, paused = false }: { readonly name: string; readonly paused?: boolean }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <BotAvatar name={name} size="sm" />
+      <span className="truncate">{name}</span>
+      {paused ? <span className="shrink-0 text-muted-foreground">Paused</span> : null}
     </span>
   );
 }
