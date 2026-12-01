@@ -134,7 +134,7 @@ Citations and quotes:
 ### Workspace
 
 The bot's notebook appears in the UI as **Workspace**, on desktop and mobile. Open it from the
-panel button beside the bot chat's ⋯ menu. On iOS Duo, the toolbar groups both under More actions.
+grid button beside the bot chat's ⋯ menu. On iOS Duo, the toolbar groups both under More actions.
 Workspace opens alongside the chat when there is an inspector column. On phones it opens as a
 page, and Back returns to the chat.
 

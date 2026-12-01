@@ -250,7 +250,7 @@ function RoleSection({ role }: { readonly role: string }) {
   const canCollapse = height > collapsedHeight;
   const collapsed = canCollapse && !expanded;
   return (
-    <SettingsSection title="Role · set by you">
+    <SettingsSection title="Role">
       <NotebookRow>
         <View style={collapsed ? { maxHeight: collapsedHeight, overflow: "hidden" } : undefined}>
           <View
@@ -688,7 +688,7 @@ function MemorySection({ memory }: { readonly memory: BotNotebook["memory"] }) {
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   const shown = expanded ? memory : memory.slice(0, MEMORY_PREVIEW_COUNT);
   return (
-    <SettingsSection title="Memory · facts it found">
+    <SettingsSection title="Memory">
       {shown.map((entry, index) => (
         <NotebookRow key={entry.id} divided={index > 0}>
           <SelectableMarkdownText

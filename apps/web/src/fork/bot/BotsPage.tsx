@@ -912,7 +912,6 @@ function BotHeaderDetails({
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const entries = deriveProviderInstanceEntries(config?.providers ?? EMPTY_SERVER_PROVIDERS);
   const selection = data.bot.modelSelection;
-  const since = data.workingSince;
   const entry = entries.find((candidate) => candidate.instanceId === selection.instanceId);
   const badge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
   const model = entry?.models.find((candidate) => candidate.slug === selection.model);
@@ -941,14 +940,7 @@ function BotHeaderDetails({
       <span className="min-w-0 truncate">
         {badge && entry ? `${modelLabel} · ${entry.displayName}` : modelLabel}
       </span>
-      {since ? (
-        <span className="shrink-0 tabular-nums">
-          · Working{" "}
-          <span ref={tickTextContent(() => formatWorkingTimerNow(since, environmentId), true)} />
-        </span>
-      ) : data.bot.paused ? (
-        <span className="shrink-0">· Paused</span>
-      ) : null}
+      {data.bot.paused ? <span className="shrink-0">· Paused</span> : null}
     </div>
   );
 }
@@ -1195,7 +1187,6 @@ const PROFILE_ROW =
 
 function NotebookSection({
   title,
-  hint,
   action,
   collapsed,
   onCollapsedChange,
@@ -1203,8 +1194,6 @@ function NotebookSection({
   children,
 }: {
   readonly title: string;
-  /** Who writes this part, shown beside its title. */
-  readonly hint?: string;
   readonly action?: ReactNode;
   /** With a change handler, the title folds the section away. */
   readonly collapsed?: boolean;
@@ -1213,12 +1202,7 @@ function NotebookSection({
   readonly card?: boolean;
   readonly children?: ReactNode;
 }) {
-  const heading = (
-    <span className="flex min-w-0 items-baseline gap-1.5">
-      {title}
-      {hint ? <span className="text-muted-foreground/70">{hint}</span> : null}
-    </span>
-  );
+  const heading = <span className="min-w-0 truncate">{title}</span>;
   return (
     <section className="flex flex-col gap-1.5 px-3">
       <div className="flex h-6 items-center gap-2">
@@ -1677,7 +1661,7 @@ function NotebookPanel({
               </NotebookSection>
             ) : null}
             {notebook.memory.length > 0 ? (
-              <NotebookSection title="Memory" hint="· facts it found" card>
+              <NotebookSection title="Memory" card>
                 <MemoryList
                   memory={notebook.memory}
                   busy={pending !== null}
@@ -2529,7 +2513,6 @@ function RoleEditor({
     return (
       <NotebookSection
         title="Role"
-        hint="· set by you"
         card
         action={
           <IconAction label="Edit role" onClick={() => setDraft(role)}>
@@ -2556,7 +2539,7 @@ function RoleEditor({
   }
 
   return (
-    <NotebookSection title="Role" hint="· set by you" card>
+    <NotebookSection title="Role" card>
       <Textarea
         autoFocus
         value={value}

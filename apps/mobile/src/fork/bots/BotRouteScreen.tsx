@@ -216,13 +216,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   };
 
   const workThreadId = data?.bot.workThreadId ?? null;
-  const status = !data
-    ? null
-    : data.workingSince !== null
-      ? "Working"
-      : data.bot.paused
-        ? "Paused"
-        : null;
+  const status = data?.bot.paused ? "Paused" : null;
   const { environments } = useEnvironments();
   const environmentLabel = environments.find(
     (environment) => environment.environmentId === environmentId,
@@ -256,7 +250,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
         actions={[
           {
             accessibilityLabel: "Workspace",
-            icon: "sidebar.right",
+            icon: "square.grid.2x2",
             onPress: () => openNotebook({ environmentId, botId }, () => setNotebookInspector(true)),
           },
         ]}
