@@ -133,6 +133,9 @@ not call sites.
   action as the title's icon.
 - **Blocks the system fills** (done, memory, history, failures, threads): when empty, render
   nothing, title included. Never leave a "No items" line.
+- **A page's main block** (Items' Active): when it is empty and the archive below starts folded,
+  keep its title and one soft-surface card with a short secondary line ("Nothing active.") so the
+  page keeps an anchor instead of looking blank.
 - **Whole-page empty**: upstream `Empty` on web; on mobile a fork empty view on `bg-grouped-card`,
   not the bordered `EmptyState` card.
 

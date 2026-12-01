@@ -395,19 +395,23 @@ function ItemsTab({
   };
   return (
     <>
-      {view.active.length > 0 ? (
-        <View className="gap-2">
-          <SectionTitle title="Active" />
-          {handbackNotice}
+      <View className="gap-2">
+        <SectionTitle title="Active" />
+        {handbackNotice}
+        {view.active.length > 0 ? (
           <View className="gap-2.5">
             {view.active.map((card) => (
               <WorkCard key={cardKey(card)} card={card} {...cardProps} />
             ))}
           </View>
-        </View>
-      ) : (
-        handbackNotice
-      )}
+        ) : (
+          <SettingsSection>
+            <NotebookRow>
+              <Text className="text-sm text-foreground-muted">Nothing active.</Text>
+            </NotebookRow>
+          </SettingsSection>
+        )}
+      </View>
       {view.done.length > 0 ? (
         <View className="gap-2">
           <Pressable

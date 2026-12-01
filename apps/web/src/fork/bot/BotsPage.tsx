@@ -1500,7 +1500,11 @@ function NotebookPanel({
                   ))}
                 </div>
               </NotebookSection>
-            ) : null}
+            ) : (
+              <NotebookSection title="Active" card>
+                <p className="text-xs text-muted-foreground">Nothing active.</p>
+              </NotebookSection>
+            )}
             {done.length > 0 ? (
               <NotebookSection
                 title="Done"

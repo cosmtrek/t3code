@@ -607,9 +607,8 @@ it("counts Done, keeps it open with item and loose thread cards, and one panel w
   await doneTitle.click();
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
   await expect.element(screen.getByText("Loose work")).toBeVisible();
-  await expect
-    .element(screen.getByRole("heading", { name: "Active", exact: true }))
-    .not.toBeInTheDocument();
+  await expect.element(screen.getByRole("heading", { name: "Active", exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Nothing active.")).toBeVisible();
 
   await screen.getByRole("tab", { name: "Profile" }).click();
   expect(panel()).toBe(width);
