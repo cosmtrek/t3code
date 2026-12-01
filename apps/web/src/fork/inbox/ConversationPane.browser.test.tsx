@@ -164,6 +164,27 @@ describe("ConversationPane bot handoff", () => {
     expect(onAddNote).toHaveBeenCalledWith(primary);
   });
 
+  it("offers the bot picker when the channel has bots but no default", async () => {
+    const onHandOff = vi.fn();
+    const onAddNote = vi.fn();
+    await using screen = await render(
+      pane(conversation, [], () => (
+        <HandToBot
+          handlers={{ default: null, bots: [primary, secondary] }}
+          pending={false}
+          onHandOff={onHandOff}
+          onAddNote={onAddNote}
+        />
+      )),
+    );
+    await screen.getByRole("button", { name: "Hand to Bot" }).click();
+    await browserPage.getByRole("menuitem", { name: "Ops" }).click();
+    expect(onHandOff).toHaveBeenCalledWith(primary);
+    await screen.getByRole("button", { name: "Hand to Bot" }).click();
+    await browserPage.getByRole("menuitem", { name: "Hand off with note…" }).click();
+    expect(onAddNote).toHaveBeenCalledWith(null);
+  });
+
   it("shows a bot-handled marker and disables handing it back to an Agent", async () => {
     await using screen = await render(pane(conversation, [handoff]));
     await expect.element(screen.getByRole("button", { name: "Ops handling" })).toBeVisible();
