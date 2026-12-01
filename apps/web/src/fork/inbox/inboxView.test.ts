@@ -88,13 +88,21 @@ describe("followUpMarkerState", () => {
     expect(followUpMarkerState(detached, { blocked: true, working: true })).toBe("delegated");
   });
 
-  it("keeps a bot follow-up Working until it drafts or is settled", () => {
+  it("folds notebook status with draft and settlement precedence", () => {
     const bot = { ...base, thread: null, handler: { kind: "bot", id: "b", name: "Ops" } } as const;
     expect(followUpMarkerState(bot, quiet)).toBe("working");
-    expect(followUpMarkerState({ ...bot, hasDraft: true }, quiet)).toBe("needs-you");
-    expect(followUpMarkerState({ ...bot, settledAt: "2026-11-30T11:00:00.000Z" }, quiet)).toBe(
-      "done",
+    expect(followUpMarkerState({ ...bot, handlerStatus: "open" }, quiet)).toBe("working");
+    expect(followUpMarkerState({ ...bot, handlerStatus: "waiting" }, quiet)).toBe("delegated");
+    expect(followUpMarkerState({ ...bot, handlerStatus: "done" }, quiet)).toBe("done");
+    expect(followUpMarkerState({ ...bot, handlerStatus: "done", hasDraft: true }, quiet)).toBe(
+      "needs-you",
     );
+    expect(
+      followUpMarkerState(
+        { ...bot, handlerStatus: "waiting", hasDraft: true, settledAt: "2026-11-30T11:00:00.000Z" },
+        quiet,
+      ),
+    ).toBe("done");
   });
 });
 

@@ -76,6 +76,7 @@ const botsLayer = Layer.effectDiscard(
 export const layer = Layer.mergeAll(
   routesLayer,
   linkedThreadsLayer,
+  Layer.effectDiscard(Inbox.followBotFollowUps()),
   botsLayer.pipe(Layer.provide(Layer.merge(Inbox.layer, Bots.layer))),
 ).pipe(
   Layer.provide(Artifacts.layer),

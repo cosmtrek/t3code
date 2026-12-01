@@ -79,8 +79,6 @@ export interface DelegateTarget {
   readonly message: InboxMessage;
   /** What the chat shows after the message, for where a range ends. */
   readonly later: ReadonlyArray<InboxMessage>;
-  /** The scope it was delegated with before. */
-  readonly scope?: DelegationScope | null;
 }
 
 export function DelegateDialog({
@@ -96,9 +94,7 @@ export function DelegateDialog({
   readonly onDelegated: (delegationId: string) => void;
 }) {
   const navigate = useNavigate();
-  const [scope, setScope] = useState<DelegationScope>(
-    target.scope ?? defaultScope(target.conversation.kind),
-  );
+  const [scope, setScope] = useState<DelegationScope>(defaultScope(target.conversation.kind));
   const [untilMessageId, setUntilMessageId] = useState(LATEST);
   const anchorMessageId = anchorOf(target.message, scope);
   const query = new URLSearchParams({

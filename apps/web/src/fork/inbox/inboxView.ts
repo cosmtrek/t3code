@@ -64,6 +64,13 @@ export const followUpNeedsYou = (
 /** The one word a follow-up's marker on its message says. */
 export type FollowUpMarkerState = "needs-you" | "working" | "done" | "delegated";
 
+export function botFollowUpWorkState(
+  delegation: Pick<InboxDelegation, "handlerStatus" | "settledAt">,
+): Exclude<FollowUpMarkerState, "needs-you"> {
+  if (delegation.settledAt !== null || delegation.handlerStatus === "done") return "done";
+  return delegation.handlerStatus === "waiting" ? "delegated" : "working";
+}
+
 /**
  * Folds a follow-up into the marker's word. `threadBlocked` and `threadWorking` are its live
  * thread's sidebar status: blocked on the user, or running.
@@ -71,13 +78,13 @@ export type FollowUpMarkerState = "needs-you" | "working" | "done" | "delegated"
 export function followUpMarkerState(
   delegation: Pick<
     InboxDelegation,
-    "agentUnseen" | "hasDraft" | "thread" | "handler" | "lastSentAt" | "settledAt"
+    "agentUnseen" | "hasDraft" | "thread" | "handler" | "handlerStatus" | "lastSentAt" | "settledAt"
   >,
   thread: { readonly blocked: boolean; readonly working: boolean },
 ): FollowUpMarkerState {
   if (delegation.settledAt !== null) return "done";
   if (delegation.hasDraft) return "needs-you";
-  if (delegation.handler) return "working";
+  if (delegation.handler) return botFollowUpWorkState(delegation);
   const live = delegation.thread !== null && delegation.thread.detachedAt === null;
   if (delegation.agentUnseen || (live && thread.blocked)) return "needs-you";
   if (live && thread.working) return "working";

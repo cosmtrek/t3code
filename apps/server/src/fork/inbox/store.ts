@@ -221,6 +221,9 @@ export class InboxStore extends Context.Service<
     readonly listDelegations: (
       ...args: Parameters<InboxDatabase["listDelegations"]>
     ) => Effect.Effect<ReturnType<InboxDatabase["listDelegations"]>, InboxStoreError>;
+    readonly channelsForHandler: (
+      botId: string,
+    ) => Effect.Effect<ReadonlyArray<string>, InboxStoreError>;
     readonly getDelegation: (
       ...args: Parameters<InboxDatabase["getDelegation"]>
     ) => Effect.Effect<ReturnType<InboxDatabase["getDelegation"]>, InboxStoreError>;
@@ -359,6 +362,16 @@ class InboxDatabase {
         .prepare("SELECT * FROM delegations WHERE channel_id = ? ORDER BY created_at DESC")
         .all(channelId) as Row[]
     ).map(toDelegation);
+  }
+
+  channelsForHandler(botId: string): ReadonlyArray<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT channel_id FROM delegations
+         WHERE json_extract(CASE WHEN json_valid(handler) THEN handler END, '$.id') = ?`,
+      )
+      .all(botId) as Row[];
+    return rows.map((row) => text(row, "channel_id"));
   }
 
   getDelegation(id: string): Delegation | null {
@@ -555,6 +568,13 @@ export const make = Effect.fn("InboxStore.make")(function* (filePath: string) {
           catch: (cause) =>
             new InboxStoreError({ operation: "listDelegations", path: filePath, cause }),
         }),
+    ),
+    channelsForHandler: Effect.fn("InboxStore.channelsForHandler")((botId: string) =>
+      Effect.try({
+        try: () => database.channelsForHandler(botId),
+        catch: (cause) =>
+          new InboxStoreError({ operation: "channelsForHandler", path: filePath, cause }),
+      }),
     ),
     getDelegation: Effect.fn("InboxStore.getDelegation")(
       (...args: Parameters<InboxDatabase["getDelegation"]>) =>

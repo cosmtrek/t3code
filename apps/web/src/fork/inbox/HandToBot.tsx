@@ -1,4 +1,4 @@
-import { BotIcon, ChevronDownIcon } from "lucide-react";
+import { BotIcon, ChevronDownIcon, MessageSquarePlusIcon, PencilLineIcon } from "lucide-react";
 
 import { Button } from "../../components/ui/button";
 import {
@@ -36,52 +36,30 @@ export interface BotHandlers {
 export function HandToBot({
   handlers,
   pending,
-  pickerOnly = false,
   onHandOff,
   onAddNote,
   onDelegate,
 }: {
   readonly handlers: BotHandlers | null;
   readonly pending: boolean;
-  readonly pickerOnly?: boolean;
   readonly onHandOff: (bot: BotHandlerChoice) => void;
   readonly onAddNote: (bot: BotHandlerChoice | null) => void;
   /** Given, the menu also offers delegating to an agent thread, so one control does both. */
-  readonly onDelegate?: () => void;
+  readonly onDelegate?: (() => void) | undefined;
 }) {
   if (!handlers || handlers.bots.length === 0) return null;
   const selected = handlers.default;
 
   const picker = (
     <MenuPopup align="end">
-      {handlers.bots.map((bot) => (
-        <MenuItem key={bot.id} onClick={() => onHandOff(bot)}>
-          <BotAvatar name={bot.name} size="sm" />
-          {bot.name}
-          {bot.paused ? " (paused)" : ""}
-        </MenuItem>
-      ))}
-      <MenuItem onClick={() => onAddNote(selected)}>Hand off with note…</MenuItem>
-      {onDelegate ? (
-        <>
-          <MenuSeparator />
-          <MenuItem onClick={onDelegate}>Delegate to thread…</MenuItem>
-        </>
-      ) : null}
+      <HandToBotItems
+        handlers={handlers}
+        onHandOff={onHandOff}
+        onAddNote={onAddNote}
+        onDelegate={onDelegate}
+      />
     </MenuPopup>
   );
-
-  if (pickerOnly) {
-    return (
-      <Menu>
-        <MenuTrigger render={<Button size="xs" variant="ghost-muted" disabled={pending} />}>
-          Hand to Bot
-          <ChevronDownIcon />
-        </MenuTrigger>
-        {picker}
-      </Menu>
-    );
-  }
 
   if (!selected) {
     const label = onDelegate ? "Delegate or hand to bot" : "Hand to Bot";
@@ -136,6 +114,47 @@ export function HandToBot({
         {picker}
       </Menu>
     </span>
+  );
+}
+
+export function HandToBotItems({
+  handlers,
+  onHandOff,
+  onAddNote,
+  onDelegate,
+}: {
+  readonly handlers: BotHandlers;
+  readonly onHandOff: (bot: BotHandlerChoice) => void;
+  readonly onAddNote: (bot: BotHandlerChoice | null) => void;
+  readonly onDelegate?: (() => void) | undefined;
+}) {
+  return (
+    <>
+      {handlers.bots.map((bot) => (
+        <MenuItem key={bot.id} onClick={() => onHandOff(bot)}>
+          <BotAvatar name={bot.name} size="sm" />
+          <span>
+            {bot.name}
+            {bot.paused ? " (paused)" : ""}
+          </span>
+        </MenuItem>
+      ))}
+      <MenuSeparator />
+      <MenuItem onClick={() => onAddNote(handlers.default)}>
+        <span aria-hidden className="flex size-4 shrink-0 text-muted-foreground">
+          <PencilLineIcon className="size-4" />
+        </span>
+        <span>Hand off with note…</span>
+      </MenuItem>
+      {onDelegate ? (
+        <MenuItem onClick={onDelegate}>
+          <span aria-hidden className="flex size-4 shrink-0 text-muted-foreground">
+            <MessageSquarePlusIcon className="size-4" />
+          </span>
+          <span>Delegate to thread…</span>
+        </MenuItem>
+      ) : null}
+    </>
   );
 }
 

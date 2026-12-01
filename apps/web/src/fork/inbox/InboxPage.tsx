@@ -2,7 +2,6 @@ import { type EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { invalidatesInbox } from "@t3tools/fork-client/sse";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
-  ArrowLeftIcon,
   BotIcon,
   CableIcon,
   CircleCheckIcon,
@@ -13,7 +12,6 @@ import {
   LocateFixedIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
-  Undo2Icon,
   UnplugIcon,
   XIcon,
 } from "lucide-react";
@@ -43,6 +41,9 @@ import {
   MenuRadioGroup,
   MenuRadioItem,
   MenuRadioItemIndicator,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
   MenuTrigger,
 } from "../../components/ui/menu";
 import {
@@ -78,7 +79,13 @@ import {
 } from "./ConversationPane";
 import { DelegateDialog, type DelegateTarget } from "./DelegateDialog";
 import { DelegationPane, ThreadStatus, useBlockedThreadIds } from "./DelegationPane";
-import { HandOffNoteDialog, HandToBot, type BotHandlerChoice, type BotHandlers } from "./HandToBot";
+import {
+  HandOffNoteDialog,
+  HandToBot,
+  HandToBotItems,
+  type BotHandlerChoice,
+  type BotHandlers,
+} from "./HandToBot";
 import { IconAction } from "./IconAction";
 import { PaneHeader } from "./PaneHeader";
 import { ConversationList, type ConversationListItem } from "./InboxList";
@@ -478,34 +485,31 @@ function EnvironmentInboxView({
     }
   };
 
-  const handoffControl = (target: HandoffTarget, pickerOnly = false, onDelegate?: () => void) => (
-    <HandToBot
-      handlers={readOnly ? null : handlers.data}
-      pending={handoffPending}
-      pickerOnly={pickerOnly}
-      {...(onDelegate ? { onDelegate } : {})}
-      onHandOff={(bot) => void handOff(target, bot.id)}
-      onAddNote={(bot: BotHandlerChoice | null) =>
-        setHandoffNote({ target, botId: bot?.id ?? "", text: "" })
-      }
-    />
-  );
+  const handoffActions = (target: HandoffTarget) => ({
+    onHandOff: (bot: BotHandlerChoice) => void handOff(target, bot.id),
+    onAddNote: (bot: BotHandlerChoice | null) =>
+      setHandoffNote({ target, botId: bot?.id ?? "", text: "" }),
+  });
   const handoffMessage = (message: InboxMessage, onDelegate: () => void) => {
     // Without bots the toolbar keeps its plain Delegate button.
     if (!conversation || readOnly || !handlers.data?.bots.length) return null;
     const anchorMessageId = anchorOf(message, "chain");
     const existing = delegationsByAnchor.get(anchorMessageId);
     if (existing?.handler) return null;
-    return handoffControl(
-      {
-        channelId: channel.id,
-        conversationId: conversation.id,
-        anchorMessageId,
-        pickedMessageId: message.id,
-        scope: existing?.scope ?? "chain",
-      },
-      false,
-      onDelegate,
+    const target: HandoffTarget = {
+      channelId: channel.id,
+      conversationId: conversation.id,
+      anchorMessageId,
+      pickedMessageId: message.id,
+      scope: existing?.scope ?? "chain",
+    };
+    return (
+      <HandToBot
+        handlers={handlers.data}
+        pending={handoffPending}
+        onDelegate={onDelegate}
+        {...handoffActions(target)}
+      />
     );
   };
   const onDiscardDrafts = async (target: InboxConversation) => {
@@ -711,15 +715,6 @@ function EnvironmentInboxView({
               />
             ) : null}
             <PaneHeader edge="detail">
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label={conversation ? "Back to the conversation" : "Back to the list"}
-                className="@5xl/inbox:hidden"
-                onClick={closeDelegation}
-              >
-                <ArrowLeftIcon />
-              </Button>
               <span className="flex min-w-0 flex-1 items-center gap-2 px-1 text-sm font-medium">
                 {delegation.handler ? <BotAvatar name={delegation.handler.name} /> : null}
                 <span className="min-w-0 truncate">
@@ -733,64 +728,45 @@ function EnvironmentInboxView({
                     delegation.preview ??
                     "Delegation"}
                 </span>
+                {!delegation.handler &&
+                delegation.thread &&
+                delegation.thread.status !== "deleted" ? (
+                  <ThreadStatus environmentId={environmentId} thread={delegation.thread} />
+                ) : null}
               </span>
-              {delegation.handler ? (
-                <IconAction
-                  label={`Open in ${delegation.handler.name}`}
-                  render={
-                    <Link to="/bots" search={{ environmentId, botId: delegation.handler.id }} />
-                  }
-                >
-                  <ExternalLinkIcon />
-                </IconAction>
-              ) : null}
-              {!delegation.handler &&
-              delegation.thread &&
-              delegation.thread.status !== "deleted" ? (
-                <ThreadStatus environmentId={environmentId} thread={delegation.thread} />
-              ) : null}
-              {!delegation.handler && detail.data?.delegation.id === delegation.id
-                ? handoffControl(
-                    {
-                      channelId: delegation.channelId,
-                      conversationId: delegation.conversationId,
-                      anchorMessageId: delegation.anchorMessageId,
-                      scope:
-                        delegation.scope ??
-                        (detail.data.conversation.kind === "dm" ? "range" : "chain"),
-                      ...(delegation.scope === "range" && detail.data.messages.at(-1)
-                        ? { untilMessageId: detail.data.messages.at(-1)!.id }
-                        : {}),
-                    },
-                    true,
-                  )
-                : null}
-              {/* A Bot follow-up's From message card takes the chat back instead. */}
-              {conversation && !delegation.handler ? (
-                <IconAction label="Show the message" onClick={() => showMessage(delegation)}>
-                  <LocateFixedIcon />
-                </IconAction>
-              ) : null}
               {detail.data && detail.data.delegation.id === delegation.id ? (
                 <DelegationActions
+                  environmentId={environmentId}
                   detail={detail.data}
                   settled={delegation.settledAt !== null}
-                  readOnly={readOnly}
-                  onOpenThread={(threadId) =>
-                    void navigate({
-                      to: "/$environmentId/$threadId",
-                      params: { environmentId, threadId: ThreadId.make(threadId) },
-                    })
+                  onJumpToMessage={conversation ? () => showMessage(delegation) : undefined}
+                  handoff={
+                    !readOnly && handlers.data?.bots.length
+                      ? {
+                          handlers: handlers.data,
+                          pending: handoffPending,
+                          ...handoffActions({
+                            channelId: delegation.channelId,
+                            conversationId: delegation.conversationId,
+                            anchorMessageId: delegation.anchorMessageId,
+                            scope:
+                              delegation.scope ??
+                              (detail.data.conversation.kind === "dm" ? "range" : "chain"),
+                            ...(delegation.scope === "range" && detail.data.messages.at(-1)
+                              ? { untilMessageId: detail.data.messages.at(-1)!.id }
+                              : {}),
+                          }),
+                        }
+                      : undefined
                   }
-                  onDelegateAgain={(target) => setDelegating(target)}
                   onSettle={(settled) => void onSettle(delegation, settled)}
+                  onClose={closeDelegation}
                 />
-              ) : null}
-              <span className="hidden @5xl/inbox:inline-flex">
+              ) : (
                 <IconAction label="Close delegation" onClick={closeDelegation}>
                   <XIcon />
                 </IconAction>
-              </span>
+              )}
             </PaneHeader>
             {detail.data && detail.data.delegation.id === delegation.id ? (
               <DelegationPane
@@ -975,73 +951,97 @@ function draftReplyTarget(
   );
 }
 
-function DelegationActions({
+export function DelegationActions({
+  environmentId,
   detail,
   settled,
-  readOnly,
-  onOpenThread,
-  onDelegateAgain,
+  handoff,
+  onJumpToMessage,
   onSettle,
+  onClose,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly detail: DelegationDetail;
   readonly settled: boolean;
-  readonly readOnly: boolean;
-  readonly onOpenThread: (threadId: string) => void;
-  readonly onDelegateAgain: (target: DelegateTarget) => void;
+  readonly handoff?:
+    | (Pick<Parameters<typeof HandToBotItems>[0], "handlers" | "onHandOff" | "onAddNote"> & {
+        readonly pending: boolean;
+      })
+    | undefined;
+  readonly onJumpToMessage?: (() => void) | undefined;
   readonly onSettle: (settled: boolean) => void;
+  readonly onClose: () => void;
 }) {
-  const anchor = detail.messages.find(
-    (message) => message.id === detail.delegation.anchorMessageId,
-  );
-  const thread = detail.delegation.thread;
+  const navigate = useNavigate();
+  const { handler, thread } = detail.delegation;
+  const menuLabel = "Delegation actions";
   return (
     <>
-      {settled ? (
-        <IconAction label="Un-settle" onClick={() => onSettle(false)}>
-          <Undo2Icon />
-        </IconAction>
-      ) : (
-        <IconAction label="Settle" onClick={() => onSettle(true)}>
-          <CircleCheckIcon />
-        </IconAction>
-      )}
+      <IconAction label={settled ? "Reopen" : "Settle"} onClick={() => onSettle(!settled)}>
+        <CircleCheckIcon />
+      </IconAction>
       <Menu>
-        <MenuTrigger
-          render={<Button size="icon-xs" variant="ghost-muted" aria-label="Delegation actions" />}
-        >
-          <EllipsisIcon />
-        </MenuTrigger>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <MenuTrigger
+                render={<Button size="icon-xs" variant="ghost-muted" aria-label={menuLabel} />}
+              />
+            }
+          >
+            <EllipsisIcon />
+          </TooltipTrigger>
+          <TooltipPopup side="top">{menuLabel}</TooltipPopup>
+        </Tooltip>
         <MenuPopup align="end">
-          {thread && thread.status !== "deleted" ? (
-            <MenuItem onClick={() => onOpenThread(thread.threadId)}>
+          {handler ? (
+            <MenuItem
+              onClick={() =>
+                void navigate({ to: "/bots", search: { environmentId, botId: handler.id } })
+              }
+            >
+              <ExternalLinkIcon />
+              Open in Bot
+            </MenuItem>
+          ) : thread && thread.status !== "deleted" ? (
+            <MenuItem
+              onClick={() =>
+                void navigate({
+                  to: "/$environmentId/$threadId",
+                  params: { environmentId, threadId: ThreadId.make(thread.threadId) },
+                })
+              }
+            >
               <ExternalLinkIcon />
               Open thread
             </MenuItem>
           ) : null}
+          {!handler && onJumpToMessage ? (
+            <MenuItem onClick={onJumpToMessage}>
+              <LocateFixedIcon />
+              Jump to message
+            </MenuItem>
+          ) : null}
           <MenuItem onClick={() => void copyDelegationContext(detail)}>
             <CopyIcon />
-            Copy the messages
+            Copy messages
           </MenuItem>
-          {detail.delegation.handler ? null : (
-            <MenuItem
-              disabled={readOnly || anchor === undefined}
-              onClick={() =>
-                anchor &&
-                onDelegateAgain({
-                  channelId: detail.delegation.channelId,
-                  conversation: detail.conversation,
-                  message: anchor,
-                  later: detail.messages.filter((message) => message.id !== anchor.id),
-                  scope: detail.delegation.scope,
-                })
-              }
-            >
-              <BotIcon />
-              Delegate again…
-            </MenuItem>
-          )}
+          {!handler && handoff ? (
+            <MenuSub>
+              <MenuSubTrigger disabled={handoff.pending}>
+                <BotIcon />
+                Hand to Bot
+              </MenuSubTrigger>
+              <MenuSubPopup>
+                <HandToBotItems {...handoff} />
+              </MenuSubPopup>
+            </MenuSub>
+          ) : null}
         </MenuPopup>
       </Menu>
+      <IconAction label="Close delegation" onClick={onClose}>
+        <XIcon />
+      </IconAction>
     </>
   );
 }
