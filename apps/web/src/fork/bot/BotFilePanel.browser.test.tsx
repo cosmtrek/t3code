@@ -6,6 +6,7 @@ import { render } from "../../../test/render";
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { BotFilePanel, useBotFiles } from "./BotFilePanel";
+import { useBotWorkspaceStore } from "./botWorkspaceStore";
 
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
@@ -84,6 +85,7 @@ it.each([null, "work-thread"])(
       [Symbol.dispose]: () => useRightPanelStore.setState({ byThreadKey: previous }),
     };
     useRightPanelStore.setState({ byThreadKey: {} });
+    useBotWorkspaceStore.setState({ byBot: {} });
     await using _screen = await render(<Harness threadId={threadId} />);
     await expect.element(page.getByText("Items content")).toBeVisible();
     await expect

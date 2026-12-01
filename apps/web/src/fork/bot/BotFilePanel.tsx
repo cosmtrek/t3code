@@ -27,6 +27,15 @@ import { LinkedThread } from "../../components/chat/LinkedThreadPane";
 import { linkedThreadSurface, linkedThreadTitle } from "../../linkedThreadSurface";
 import { openFullBotThread, type BotThreadTarget } from "./botPanel";
 import { useThreadShell } from "../../state/entities";
+import { useEnvironmentShellStatus } from "../../state/shell";
+import {
+  DEFAULT_BOT_WORKSPACE_VIEW,
+  botWorkspaceKey,
+  useBotWorkspaceStore,
+  withoutMissingThread,
+  type BotPanelPage,
+  type BotWorkspaceView,
+} from "./botWorkspaceStore";
 import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
 import { useNavigate } from "@tanstack/react-router";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../../components/ui/tooltip";
@@ -40,7 +49,7 @@ const tabStateClass = (active: boolean) =>
     ? "bg-accent text-foreground"
     : "text-muted-foreground hover:bg-accent/60 hover:text-foreground";
 
-export type BotPanelPage = "items" | "library" | "profile";
+export type { BotPanelPage };
 
 const PAGES = [
   { id: "items", label: "Items", Icon: ListTodoIcon },
@@ -58,9 +67,21 @@ export function useBotFiles(
   const threadId = ThreadId.make(workThreadId ?? `bot-files:${botId}`);
   const ref = { environmentId, threadId };
   const panel = useRightPanelStore((state) => selectThreadRightPanelState(state.byThreadKey, ref));
-  const [surface, setSurface] = useState<"page" | "file" | "thread">("page");
-  const [page, setPage] = useState<BotPanelPage>("items");
-  const [threadTab, setThreadTab] = useState<BotThreadTarget | null>(null);
+  const key = botWorkspaceKey(environmentId, botId);
+  const saved = useBotWorkspaceStore((state) => state.byBot[key]) ?? DEFAULT_BOT_WORKSPACE_VIEW;
+  const update = (patch: Partial<BotWorkspaceView>) =>
+    useBotWorkspaceStore.getState().update(key, patch);
+  // Only a tab carried over from before this mount falls back when its thread is gone; one the
+  // user just opened says it is unavailable.
+  const [restored, setRestored] = useState(true);
+  const savedThread = saved.threadTab;
+  const localThread = savedThread && !("viaEnvironmentId" in savedThread) ? savedThread : null;
+  const threadShell = useThreadShell(localThread);
+  const shellStatus = useEnvironmentShellStatus(localThread?.environmentId ?? null);
+  const { surface, page, threadTab, doneShown } = withoutMissingThread(
+    saved,
+    restored && localThread !== null && shellStatus === "live" && threadShell === null,
+  );
   const previousRef = useRef(ref);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- transfer local tabs to the real thread store when the bot starts its first turn
   useEffect(() => {
@@ -97,30 +118,29 @@ export function useBotFiles(
     page,
     pageSelected: selected === null && activeThread === null,
     /** Shows the Items, Library or Profile page; without one, the page last shown. */
-    showPage: (next?: BotPanelPage) => {
-      if (next) setPage(next);
-      setSurface("page");
-    },
+    showPage: (next?: BotPanelPage) =>
+      update(next ? { surface: "page", page: next } : { surface: "page" }),
     threadTab,
+    threadShell,
     activeThread,
     openThread: (target: BotThreadTarget) => {
-      setThreadTab(target);
-      setSurface("thread");
+      setRestored(false);
+      update({ threadTab: target, surface: "thread" });
     },
-    selectThread: () => setSurface("thread"),
-    closeThread: () => {
-      setThreadTab(null);
-      if (surface === "thread") setSurface("page");
-    },
+    selectThread: () => update({ surface: "thread" }),
+    closeThread: () =>
+      update({ threadTab: null, ...(surface === "thread" ? { surface: "page" } : {}) }),
+    doneShown,
+    setDoneShown: (shown: boolean) => update({ doneShown: shown }),
     open: (path: string, line?: number) => {
       useRightPanelStore
         .getState()
         .openFile(ref, cwd ? resolvePathLinkTarget(path, cwd) : path, line);
-      setSurface("file");
+      update({ surface: "file" });
     },
     select: (id: string) => {
       useRightPanelStore.getState().activateSurface(ref, id);
-      setSurface("file");
+      update({ surface: "file" });
     },
     close: (id: string) => {
       const index = files.findIndex((file) => file.id === id);
@@ -129,7 +149,7 @@ export function useBotFiles(
       const next = remaining[Math.min(index, remaining.length - 1)];
       if (selected?.id === id) {
         if (next) useRightPanelStore.getState().activateSurface(ref, next.id);
-        setSurface(next ? "file" : "page");
+        update({ surface: next ? "file" : "page" });
       }
       return remaining.length;
     },
@@ -147,9 +167,9 @@ export function BotFilePanel(props: {
   readonly children: ReactNode;
 }) {
   const { files, selected, ref, threadTab, activeThread, page, pageSelected } = props.files;
+  const thread = props.files.threadShell;
   const linked =
     threadTab && "viaEnvironmentId" in threadTab ? linkedThreadSurface(threadTab) : null;
-  const thread = useThreadShell(linked ? null : threadTab);
   const navigate = useNavigate();
   const width = useResizableWidth({
     storageKey: "t3code:bots-panel-width",
