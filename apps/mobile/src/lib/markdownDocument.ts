@@ -558,23 +558,35 @@ const isSpace = (node: MarkdownNode) =>
   node.type === "break" || (node.type === "text" && node.value.trim() === "");
 
 /**
- * Native Markdown sizes an image as a block only when it starts its paragraph. These are the
- * images web puts on their own line: one alone on its source line, and the images that end a
- * paragraph after its text, like a screenshot after its caption. A row of those can't sit side
- * by side natively, so each gets its own paragraph.
+ * Native Markdown sizes an image as a block only when it starts its paragraph, even in a list.
+ * Images web puts on their own line (alone on a source line, or ending a paragraph after its
+ * caption) each get their own paragraph; inside a list item or quote it repeats the item's
+ * prefix, or it would fall out of the item.
  */
 function markdownWithImageParagraphs(markdown: string): string {
   if (!markdown.includes("![")) return markdown;
   const [, source] = splitLeadingBom(markdown);
   const edits = new Map<number, MarkdownEdit>();
-  const split = (start: number, gap: string) => {
+  const split = (start: number, gap: string, prefix: string) => {
     const ending = /\r\n?|\n/.exec(gap)?.[0] ?? "\n";
-    edits.set(start, { start, end: start + gap.length, content: ending.repeat(2) });
+    edits.set(start, {
+      start,
+      end: start + gap.length,
+      content: `${ending}${prefix.trimEnd()}${ending}${prefix}`,
+    });
   };
-  for (const block of parse(markdown).children) {
+  const visitParagraph = (block: MarkdownNode & { type: "paragraph" }) => {
     const blockStart = block.position?.start.offset;
     const blockEnd = block.position?.end.offset;
-    if (block.type !== "paragraph" || blockStart === undefined || blockEnd === undefined) continue;
+    if (blockStart === undefined || blockEnd === undefined) return;
+    const lineStart = Math.max(
+      source.lastIndexOf("\n", blockStart - 1),
+      source.lastIndexOf("\r", blockStart - 1),
+    );
+    // "> - text" continues as ">   ": quote markers stay, list markers become indentation.
+    const prefix = source
+      .slice(lineStart + 1, blockStart)
+      .replace(/(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/g, (marker) => " ".repeat(marker.length));
     let trailingStart: number | undefined;
     for (let index = block.children.length - 1; index >= 0; index--) {
       const child = block.children[index]!;
@@ -587,14 +599,26 @@ function markdownWithImageParagraphs(markdown: string): string {
       if (!isImage(child) || start === undefined || end === undefined) return;
       const before = source.slice(blockStart, start);
       const after = source.slice(end, blockEnd);
-      const ownsLine = /(?:^|\r|\n)[ \t]*$/.test(before) && /^[ \t]*\\?(?:\r\n?|\n|$)/.test(after);
+      const ownsLine = /(?:^|\r|\n)[ \t>]*$/.test(before) && /^[ \t]*\\?(?:\r\n?|\n|$)/.test(after);
       if (before.trim() && (ownsLine || (trailingStart !== undefined && index >= trailingStart))) {
-        const gap = /[ \t]*(?:\\?(?:\r\n?|\n)[ \t]*)?$/.exec(before)![0];
-        split(start - gap.length, gap);
+        const gap = /[ \t]*(?:\\?(?:\r\n?|\n)[ \t>]*)?$/.exec(before)![0];
+        split(start - gap.length, gap, prefix);
       }
-      if (ownsLine && after.trim()) split(end, /^[ \t]*\\?(?:\r\n?|\n)[ \t]*/.exec(after)![0]);
+      if (ownsLine && after.trim())
+        split(end, /^[ \t]*\\?(?:\r\n?|\n)[ \t>]*/.exec(after)![0], prefix);
     });
-  }
+  };
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "paragraph") visitParagraph(node);
+    else if (
+      node.type === "root" ||
+      node.type === "list" ||
+      node.type === "listItem" ||
+      node.type === "blockquote"
+    )
+      node.children.forEach(visit);
+  };
+  visit(parse(markdown));
   return applyMarkdownEdits(
     markdown,
     [...edits.values()].sort((a, b) => a.start - b.start),
