@@ -93,7 +93,8 @@ from a copy per client. The desktop sidebar moves to the same function.
 
 ## The bot screen
 
-The screen is the desktop bot page's chat, which already reads like a thread. It follows
+The screen is the desktop bot page's chat, which already reads like a thread. Its look follows
+the [fork design system](./design-system.md). It follows
 [Mobile layout](../internals/11_mobile-layout.md) and
 [Mobile navigation](../internals/12_mobile-navigation.md), the same as upstream screens:
 

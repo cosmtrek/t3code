@@ -124,7 +124,8 @@ Every reply the user edits, typed or drafted by the agent, goes through one repl
 ## Before building a control
 
 1. Find how T3 Code already does this kind of control: a `components/ui` primitive and its variant,
-   or an existing pattern elsewhere in `apps/web`. Follow [Web UI](../internals/web-ui.md).
+   or an existing pattern elsewhere in `apps/web`. Follow [Web UI](../internals/10_web-ui.md), and
+   for the inbox's own canvas, the [fork design system](./design-system.md).
 2. Find how Feishu does it: what it shows, where it is, and what clicking it does.
 3. Build (2)'s behavior with (1)'s parts. When they disagree on how something looks, T3 Code wins.
    When they disagree on how something behaves, the chat app wins unless it breaks a T3 Code rule
