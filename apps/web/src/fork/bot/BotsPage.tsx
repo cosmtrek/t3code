@@ -21,6 +21,8 @@ import {
   EllipsisIcon,
   ExternalLinkIcon,
   FileTextIcon,
+  InfoIcon,
+  MessageSquareWarningIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
@@ -49,6 +51,7 @@ import { MarkdownQuoteContext } from "../../components/chat/AssistantCitationChi
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../components/ui/collapsible";
 import { MarkdownThreadChipContext } from "../../components/chat/MarkdownThreadLink";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { BotCard } from "./BotCard";
 import { BotThreadLink, type OpenBotThread } from "./BotThreadLink";
 import { MessageCopyButton } from "../../components/chat/MessageCopyButton";
 import { MESSAGE_HEADING_LEVEL } from "../../components/chat/TimelineRowParts";
@@ -126,7 +129,7 @@ import { forkRequest } from "../forkApiAccess";
 import { DelegateModelPicker } from "../inbox/DelegateDialog";
 import { IconAction } from "../inbox/IconAction";
 import { Collapsed, useShownRows } from "../ui/disclosure";
-import { CARD, CARD_ROW, INLINE_ACTION, LIST_ROW, PILL, SURFACE } from "../ui/styles";
+import { CARD, CARD_ROW, LIST_ROW, PILL, SURFACE } from "../ui/styles";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { PaneHeader } from "../inbox/PaneHeader";
 import { formatSpan, useFormatTimestamp } from "../presentation";
@@ -148,6 +151,7 @@ import type {
 } from "@t3tools/fork-client/bots";
 import {
   embeddedBotProfile,
+  botFailureLabel,
   botFailureTime,
   botNotebookThreadState,
   botNotePath,
@@ -458,26 +462,55 @@ export function CreateBotDialog({
   );
 }
 
-function BotRoutineLine({
-  row,
-}: {
-  readonly row: Extract<BotChatRow, { readonly kind: "routine" }>;
-}) {
-  const note = botRoutineNote(row);
-  const time = botFailureTime(
-    row.start,
-    row.end,
+function botCardTime(start: string, end: string) {
+  return botFailureTime(
+    start,
+    end,
     (iso) => formatDayAwareTimestamp(iso, "24-hour"),
     (iso) => formatShortTimestamp(iso, "24-hour"),
   );
+}
+
+function BotRoutineCard({
+  row,
+  viewThread,
+  ...replyProps
+}: Omit<BotReplyProps, "message" | "showMeta"> & {
+  readonly row: Extract<BotChatRow, { readonly kind: "routine" }>;
+  readonly viewThread: ReactNode;
+}) {
+  const hasReports = row.reports.length > 0;
   return (
-    <div className="-my-1 flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
-      <ClockIcon aria-hidden className="size-3 shrink-0" />
-      <span className="min-w-0 truncate font-medium">{row.title}</span>
-      <span className="shrink-0 tabular-nums opacity-70">
-        {note === null ? "" : `· ${note} `}· {time}
-      </span>
-    </div>
+    <BotCard
+      icon={<ClockIcon className="size-3.5" />}
+      title={row.title}
+      note={botRoutineNote(row)}
+      time={botCardTime(row.start, row.end)}
+      actions={
+        hasReports ? (
+          <>
+            <MessageCopyButton
+              text={row.reports
+                .map((report) => report.text)
+                .filter(Boolean)
+                .join("\n\n")}
+              label="Copy report"
+              size="icon-xs"
+              variant="ghost"
+            />
+            {viewThread}
+          </>
+        ) : null
+      }
+    >
+      {hasReports ? (
+        <div className="flex min-w-0 flex-col gap-3">
+          {row.reports.map((report) => (
+            <BotReply key={report.id} {...replyProps} message={report} />
+          ))}
+        </div>
+      ) : null}
+    </BotCard>
   );
 }
 
@@ -634,6 +667,16 @@ export function BotChat({
   const workThreadRef =
     workThreadId === null ? null : scopeThreadRef(environmentId, ThreadId.make(workThreadId));
 
+  const viewThread = workThreadRef ? (
+    <button
+      type="button"
+      className={cn(PILL, "shrink-0")}
+      {...trigger((intent) => openThread(workThreadRef, intent))}
+    >
+      View thread
+    </button>
+  ) : null;
+
   return (
     <>
       <section className="flex min-w-72 flex-1 flex-col">
@@ -729,36 +772,30 @@ export function BotChat({
             <MarkdownThreadChipContext value={{ Chip: BotThreadLink, onOpen: openChatThread }}>
               {groupBotChat(chat, "last").map((row) =>
                 row.kind === "event" ? (
-                  <TimelineSystemDivider
+                  <BotCard
                     key={row.id}
-                    label={row.text}
-                    detail={formatTimestamp(row.createdAt)}
+                    icon={<InfoIcon className="size-3.5" />}
+                    title={row.text}
+                    time={formatTimestamp(row.createdAt)}
                   />
                 ) : row.kind === "routine" ? (
-                  <BotRoutineLine key={row.id} row={row} />
-                ) : row.kind === "failure" ? (
-                  <TimelineSystemDivider
+                  <BotRoutineCard
                     key={row.id}
-                    label={row.count === 1 ? "Failed" : `Failed ${row.count}×`}
-                    detail={
-                      <>
-                        {botFailureTime(
-                          row.start,
-                          row.end,
-                          (iso) => formatDayAwareTimestamp(iso, "24-hour"),
-                          (iso) => formatShortTimestamp(iso, "24-hour"),
-                        )}
-                        {workThreadRef ? (
-                          <button
-                            type="button"
-                            className={cn(INLINE_ACTION, "ms-2")}
-                            {...trigger((intent) => openThread(workThreadRef, intent))}
-                          >
-                            View thread
-                          </button>
-                        ) : null}
-                      </>
-                    }
+                    row={row}
+                    viewThread={viewThread}
+                    environmentId={environmentId}
+                    botId={botId}
+                    workThreadId={workThreadId}
+                    cwd={cwd}
+                    onOpenFileInPanel={openChatFile}
+                  />
+                ) : row.kind === "failure" ? (
+                  <BotCard
+                    key={row.id}
+                    icon={<span className="block size-1.5 rounded-full bg-destructive" />}
+                    title={botFailureLabel(row.text, row.count)}
+                    time={botCardTime(row.start, row.end)}
+                    headerAction={viewThread}
                   />
                 ) : (
                   <Fragment key={row.message.id}>
@@ -803,17 +840,21 @@ export function BotChat({
           onClickCapture={revealOnCitationClick}
         >
           {data?.bot.paused ? (
-            <Alert variant="warning" className="mb-2">
-              <PauseIcon />
-              <AlertDescription>
-                Paused. New messages and routines wait until you resume.
-              </AlertDescription>
-              <AlertAction>
-                <Button size="xs" variant="outline" onClick={() => void setPaused(false)}>
-                  Resume
-                </Button>
-              </AlertAction>
-            </Alert>
+            <div className="mb-2">
+              <BotCard
+                icon={<PauseIcon className="size-3.5" />}
+                title="Paused. New messages and routines wait until you resume."
+                headerAction={
+                  <button
+                    type="button"
+                    className={cn(PILL, "shrink-0")}
+                    onClick={() => void setPaused(false)}
+                  >
+                    Resume
+                  </button>
+                }
+              />
+            </div>
           ) : null}
           <BotComposer
             ref={composerRef}
@@ -1036,16 +1077,7 @@ function WorkingRow({
   );
 }
 
-/** Drawn as a thread's timeline draws its messages, so the two read the same. */
-function ChatLine({
-  message,
-  environmentId,
-  botId,
-  workThreadId,
-  cwd,
-  onOpenFileInPanel,
-  onRetry,
-}: {
+type BotReplyProps = {
   readonly message: ShownBotMessage;
   readonly environmentId: EnvironmentId;
   readonly botId: string;
@@ -1053,8 +1085,17 @@ function ChatLine({
   readonly workThreadId: string | null;
   readonly cwd: string | undefined;
   readonly onOpenFileInPanel: (path: string, line?: number) => void;
+  readonly showMeta?: boolean;
+};
+
+/** Drawn as a thread's timeline draws its messages, so the two read the same. */
+function ChatLine({
+  onRetry,
+  ...props
+}: Omit<BotReplyProps, "showMeta"> & {
   readonly onRetry: (entry: PendingBotMessage) => void;
 }) {
+  const { message, environmentId, cwd, onOpenFileInPanel } = props;
   if (message.role === "user") {
     const pending = message.pending;
     const waiting = message.turnRunId === null;
@@ -1105,9 +1146,18 @@ function ChatLine({
       </div>
     );
   }
-  if (message.role === "error") {
-    return <p className="px-1 text-sm text-destructive-foreground">{message.text}</p>;
-  }
+  return <BotReply {...props} showMeta />;
+}
+
+function BotReply({
+  message,
+  environmentId,
+  botId,
+  workThreadId,
+  cwd,
+  onOpenFileInPanel,
+  showMeta,
+}: BotReplyProps) {
   return (
     <div className="group flex min-w-0 flex-col gap-3 px-1">
       {message.renders?.map((render) => (
@@ -1140,7 +1190,7 @@ function ChatLine({
               className={BOT_MARKDOWN_RULE}
             />
           </div>
-          <MessageMeta text={message.text} createdAt={message.createdAt} />
+          {showMeta ? <MessageMeta text={message.text} createdAt={message.createdAt} /> : null}
         </div>
       )}
     </div>
@@ -1936,10 +1986,28 @@ function QuestionCard({
     }
   };
   return (
-    <div className={SURFACE}>
-      <p className="text-2xs text-muted-foreground/70">Needs you</p>
+    <BotCard
+      icon={<MessageSquareWarningIcon className="size-3.5" />}
+      title="Needs you"
+      time={`Lapses ${new Date(question.expiresAt).toLocaleString()}`}
+      actions={
+        <>
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            disabled={busy}
+            onClick={() => void answer(false)}
+          >
+            Decline
+          </Button>
+          <Button size="xs" disabled={busy} onClick={() => void answer(true)}>
+            Approve
+          </Button>
+        </>
+      }
+    >
       <p className="text-sm">
-        Wants to <span className="font-medium">{what}</span>
+        Wants to <strong className="font-medium">{what}</strong>
       </p>
       {details ? (
         <pre className="max-h-48 overflow-y-auto text-xs whitespace-pre-wrap wrap-anywhere text-muted-foreground">
@@ -1947,18 +2015,7 @@ function QuestionCard({
         </pre>
       ) : null}
       {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
-      <div className="flex items-center gap-1.5">
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground/70 tabular-nums">
-          Lapses {new Date(question.expiresAt).toLocaleString()}
-        </span>
-        <Button size="xs" variant="ghost-muted" disabled={busy} onClick={() => void answer(false)}>
-          Decline
-        </Button>
-        <Button size="xs" disabled={busy} onClick={() => void answer(true)}>
-          Approve
-        </Button>
-      </div>
-    </div>
+    </BotCard>
   );
 }
 

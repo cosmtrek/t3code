@@ -5,7 +5,12 @@ import { useResolveClassNames } from "uniwind";
 import { themeColorWithContrast } from "../../lib/mobileTheme";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  EnvironmentId,
+  ThreadId,
+  type AssistantCitation,
+} from "@t3tools/contracts";
 import type {
   BotActivity,
   BotChatMessage,
@@ -16,6 +21,7 @@ import type {
   ShownBotMessage,
 } from "@t3tools/fork-client/bots";
 import {
+  botFailureLabel,
   botFailureTime,
   botRoutineNote,
   groupBotChat,
@@ -47,7 +53,7 @@ import { useAdaptiveWorkspaceLayout } from "../../features/layout/AdaptiveWorksp
 import { useAndroidWorkspaceBack } from "../../features/layout/workspace/useAndroidWorkspaceNavigation";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { useVisibleSecondClock } from "../../features/threads/use-visible-second-clock";
-import { MOBILE_SHAPE } from "../../lib/designTokens";
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { ANDROID_READING_MAX_WIDTH, CHAT_CONTENT_MAX_WIDTH } from "../../lib/layout";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { deriveBottomControlInsets, type NativeLayoutMetrics } from "../../lib/reserved-regions";
@@ -57,6 +63,8 @@ import { useDeviceType, useNativeColumnLayoutMetrics } from "../../native/native
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { getComposerDraftSnapshot, setComposerDraftText } from "../../state/use-composer-drafts";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
 import { useEnvironments } from "../../state/environments";
 import { asForkError, forkRequest, subscribeToForkEvents } from "../forkApi";
 import { useStableCallback } from "../../lib/useStableCallback";
@@ -67,6 +75,8 @@ import { BotUserMarkdown } from "./BotUserMarkdown";
 import { BotAssistantMarkdown } from "./BotAssistantMarkdown";
 import { appendBotCitation } from "./botCitation";
 import { botDraftKey } from "./botDraftKey";
+import { BotCard, BotCardPill, GROUP_RADIUS } from "./BotCard";
+import { failPendingBotSend, sendPendingBotMessage } from "./botComposerSend";
 import { BotComposer } from "./BotComposer";
 import { botFileLink } from "./botFileLink";
 import { BotMessageAttachments } from "./BotMessageAttachments";
@@ -78,8 +88,6 @@ import {
   THREAD_FEED_MAINTAIN_SCROLL_AT_END,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD,
 } from "../../features/threads/threadFeedEndFollow";
-
-const GROUP_RADIUS = MOBILE_SHAPE.group[Platform.OS === "android" ? "android" : "ios"];
 
 export type BotParams = {
   readonly environmentId: string;
@@ -136,6 +144,9 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const [composerFocused, setComposerFocused] = useState(false);
   const [dockHeight, setDockHeight] = useState(0);
   const [pending, setPending] = useState<ReadonlyArray<PendingBotMessage>>([]);
+  const retries = useRef(new Set<string>());
+  const connected = useRemoteEnvironmentRuntime(environmentId)?.connectionState === "connected";
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
   const listRef = useRef<LegendListRef>(null);
@@ -206,10 +217,31 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
     );
   };
   const reportSendError = (message: string | null, pendingKey?: string) => {
-    if (pendingKey !== undefined)
-      setPending((current) => current.filter((entry) => entry.key !== pendingKey));
+    if (pendingKey !== undefined) {
+      setPending((current) => failPendingBotSend(current, pendingKey));
+    }
     setError(message);
   };
+  const retry = useStableCallback(async (entry: PendingBotMessage) => {
+    if (
+      retries.current.has(entry.key) ||
+      !connected ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    )
+      return;
+    retries.current.add(entry.key);
+    setError(null);
+    setPending((current) =>
+      current.map((other) => (other.key === entry.key ? { ...other, failed: false } : other)),
+    );
+    try {
+      confirmSent(entry.key, await sendPendingBotMessage(environmentId, botId, entry));
+    } catch (cause) {
+      reportSendError(asForkError(cause).message, entry.key);
+    } finally {
+      retries.current.delete(entry.key);
+    }
+  });
   const setPaused = (paused: boolean) => {
     setError(null);
     void forkRequest(environmentId, "/bots/pause", {
@@ -372,6 +404,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                   workThreadId={workThreadId}
                   workspacePath={workspacePath}
                   openThread={openThread}
+                  onRetry={connected && canOperate ? retry : undefined}
                   onCite={cite}
                   onLinkPress={onLinkPress}
                   onPressPreview={setPreview}
@@ -527,7 +560,7 @@ function useMarkSeen(
   }, [environmentId, botId, lastPostId, focused]);
 }
 
-type ChatLineProps = {
+type BotReplyProps = {
   readonly message: ShownBotMessage;
   readonly environmentId: EnvironmentId;
   readonly botId: string;
@@ -536,6 +569,10 @@ type ChatLineProps = {
   readonly onCite: (citation: AssistantCitation) => void;
   readonly onLinkPress: (href: string) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
+};
+
+type ChatLineProps = BotReplyProps & {
+  readonly onRetry: ((entry: PendingBotMessage) => void) | undefined;
 };
 
 function ChatRow({
@@ -549,52 +586,65 @@ function ChatRow({
   const { workThreadId } = lineProps;
   if (row.kind === "event") {
     return (
-      <ChatDivider>
-        <Text className="min-w-0 shrink text-center font-t3-medium text-xs text-foreground-muted tabular-nums">
-          {row.text}
-          {" · "}
-          <Text className="text-foreground-muted tabular-nums opacity-70">
-            {chatTime(row.createdAt)}
-          </Text>
-        </Text>
-      </ChatDivider>
+      <BotCard
+        icon={<SymbolView name="info.circle" size={13} tintColorClassName="accent-icon-muted" />}
+        title={row.text}
+        time={chatTime(row.createdAt)}
+      />
     );
   }
+  const viewThread =
+    workThreadId === null ? null : (
+      <BotCardPill label="View thread" onPress={() => openThread(workThreadId)} />
+    );
   if (row.kind === "routine") {
-    const note = botRoutineNote(row);
+    const hasReports = row.reports.length > 0;
     return (
-      <View className="flex-row items-center gap-1.5 px-1">
-        <SymbolView name="clock" size={11} tintColorClassName="accent-icon-muted" />
-        <Text
-          numberOfLines={1}
-          className="min-w-0 shrink font-t3-medium text-xs text-foreground-muted"
-        >
-          {row.title}
-        </Text>
-        <Text className="text-xs text-foreground-muted tabular-nums opacity-70">
-          {note === null ? "" : `· ${note} `}
-          {"· "}
-          {botFailureTime(row.start, row.end, chatTime, minuteTime)}
-        </Text>
-      </View>
+      <BotCard
+        icon={<SymbolView name="clock" size={13} tintColorClassName="accent-icon-muted" />}
+        title={row.title}
+        note={botRoutineNote(row)}
+        time={botFailureTime(row.start, row.end, chatTime, minuteTime)}
+        actions={
+          hasReports ? (
+            <>
+              <Button
+                size="compact"
+                tone="text"
+                label="Copy"
+                accessibilityLabel="Copy report"
+                onPress={() =>
+                  copyTextWithHaptic(
+                    row.reports
+                      .map((report) => report.text)
+                      .filter(Boolean)
+                      .join("\n\n"),
+                  )
+                }
+              />
+              {viewThread}
+            </>
+          ) : null
+        }
+      >
+        {hasReports ? (
+          <View className="gap-3">
+            {row.reports.map((report) => (
+              <BotReply key={report.id} {...lineProps} message={report} />
+            ))}
+          </View>
+        ) : null}
+      </BotCard>
     );
   }
   if (row.kind === "failure") {
     return (
-      <ChatDivider>
-        <Text className="min-w-0 shrink text-center font-t3-medium text-xs text-foreground-muted tabular-nums">
-          {row.count === 1 ? "Failed" : `Failed ${row.count}×`}
-          {" · "}
-          <Text className="text-foreground-muted tabular-nums opacity-70">
-            {botFailureTime(row.start, row.end, chatTime, minuteTime)}
-          </Text>
-        </Text>
-        {workThreadId !== null ? (
-          <Pressable accessibilityRole="button" onPress={() => openThread(workThreadId)}>
-            <Text className="text-xs text-foreground-muted">View thread</Text>
-          </Pressable>
-        ) : null}
-      </ChatDivider>
+      <BotCard
+        icon={<View className="size-1.5 rounded-full bg-danger" />}
+        title={botFailureLabel(row.text, row.count)}
+        time={botFailureTime(row.start, row.end, chatTime, minuteTime)}
+        headerAction={viewThread}
+      />
     );
   }
   return (
@@ -612,7 +662,11 @@ function ChatRow({
 }
 
 function ChatLine(props: ChatLineProps) {
-  const { message } = props;
+  return props.message.role === "user" ? <UserChatLine {...props} /> : <BotReply {...props} />;
+}
+
+function UserChatLine(props: ChatLineProps) {
+  const { message, onRetry } = props;
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   const linkCustomization = useBotThreadLinkStatus(message.text, props.environmentId);
   const userStyle = useResolveClassNames("text-sm text-user-bubble-foreground bg-user-bubble");
@@ -621,59 +675,69 @@ function ChatLine(props: ChatLineProps) {
   const userInlineCodeStyle = useResolveClassNames("text-user-bubble-foreground-muted");
   const userLinkStyle = useResolveClassNames("text-md-link");
   const userColor = String(userStyle.color);
-  if (message.role === "user") {
-    return (
-      <View className="max-w-[88%] gap-1 self-end">
-        {message.attachments?.length ? (
-          <BotMessageAttachments
-            messageId={message.id}
-            environmentId={props.environmentId}
-            attachments={message.attachments}
-            pending={message.pending !== undefined}
-            onPressPreview={props.onPressPreview}
+  return (
+    <View className="max-w-[88%] gap-1 self-end">
+      {message.attachments?.length ? (
+        <BotMessageAttachments
+          messageId={message.id}
+          environmentId={props.environmentId}
+          attachments={message.attachments}
+          pending={message.pending !== undefined}
+          onPressPreview={props.onPressPreview}
+        />
+      ) : null}
+      {message.text !== "" ? (
+        <View className="self-end rounded-2xl bg-user-bubble px-3.5 py-2.5">
+          <BotUserMarkdown
+            markdown={message.text}
+            textStyle={{
+              ...nativeTextStyle,
+              color: userColor,
+              strongColor: userColor,
+              mutedColor: userColor,
+              fileTextColor: userColor,
+              quoteMarkerColor: userColor,
+              dividerColor: userColor,
+              linkColor: themeColorWithContrast(
+                String(userLinkStyle.color),
+                String(userStyle.backgroundColor),
+              ),
+              inlineCodeColor: String(userInlineCodeStyle.color),
+              codeColor: String(userCodeStyle.color),
+              codeBackgroundColor: String(userCodeStyle.backgroundColor),
+              codeBlockBackgroundColor: String(userFenceStyle.backgroundColor),
+              fontSize: Number(userStyle.fontSize),
+              lineHeight: Number(userStyle.lineHeight),
+            }}
+            onLinkPress={props.onLinkPress}
+            linkCustomization={linkCustomization}
           />
-        ) : null}
-        {message.text !== "" ? (
-          <View className="self-end rounded-2xl bg-user-bubble px-3.5 py-2.5">
-            <BotUserMarkdown
-              markdown={message.text}
-              textStyle={{
-                ...nativeTextStyle,
-                color: userColor,
-                strongColor: userColor,
-                mutedColor: userColor,
-                fileTextColor: userColor,
-                quoteMarkerColor: userColor,
-                dividerColor: userColor,
-                linkColor: themeColorWithContrast(
-                  String(userLinkStyle.color),
-                  String(userStyle.backgroundColor),
-                ),
-                inlineCodeColor: String(userInlineCodeStyle.color),
-                codeColor: String(userCodeStyle.color),
-                codeBackgroundColor: String(userCodeStyle.backgroundColor),
-                codeBlockBackgroundColor: String(userFenceStyle.backgroundColor),
-                fontSize: Number(userStyle.fontSize),
-                lineHeight: Number(userStyle.lineHeight),
-              }}
-              onLinkPress={props.onLinkPress}
-              linkCustomization={linkCustomization}
-            />
-          </View>
-        ) : null}
-        {message.turnRunId === null ? (
-          <Text className="self-end pe-1 text-xs text-foreground-muted">Waiting for the bot</Text>
-        ) : null}
-      </View>
-    );
-  }
-  if (message.role === "error") {
-    return (
-      <Text selectable className="px-1 text-sm text-danger-foreground">
-        {message.text}
-      </Text>
-    );
-  }
+        </View>
+      ) : null}
+      {message.pending?.failed ? (
+        <View className="flex-row items-center gap-1 self-end pe-1">
+          <Text className="text-xs text-danger-foreground">Not sent ·</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !onRetry }}
+            disabled={!onRetry}
+            onPress={() => {
+              if (message.pending) onRetry?.(message.pending);
+            }}
+            className="active:opacity-70 disabled:opacity-50"
+          >
+            <Text className="text-xs text-foreground">Retry</Text>
+          </Pressable>
+        </View>
+      ) : message.turnRunId === null ? (
+        <Text className="self-end pe-1 text-xs text-foreground-muted">Waiting for the bot</Text>
+      ) : null}
+    </View>
+  );
+}
+
+function BotReply(props: BotReplyProps) {
+  const { message } = props;
   const renders = message.renders ?? [];
   if (message.text === "" && renders.length === 0) return null;
   return (
@@ -804,18 +868,8 @@ function QuestionCard(props: {
     });
   };
   return (
-    <View
-      className="gap-2 border-continuous bg-grouped-card px-3.5 py-3"
-      style={{ borderRadius: GROUP_RADIUS }}
-    >
-      <Text className="text-2xs text-foreground-muted opacity-70">Needs you</Text>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        className="flex-row items-start gap-2"
-        disabled={details === ""}
-        onPress={() => setOpen(!open)}
-      >
+    <BotCard
+      icon={
         <SymbolView
           name="questionmark.bubble"
           size={15}
@@ -823,6 +877,35 @@ function QuestionCard(props: {
           type="monochrome"
           weight="semibold"
         />
+      }
+      title="Needs you"
+      time={`Lapses ${new Date(props.question.expiresAt).toLocaleString()}`}
+      actions={
+        <>
+          <Button
+            size="compact"
+            tone="text"
+            label="Decline"
+            disabled={busy}
+            onPress={() => void answer(false)}
+          />
+          <Button
+            size="compact"
+            tone="primary"
+            label="Approve"
+            disabled={busy}
+            onPress={() => void answer(true)}
+          />
+        </>
+      }
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        className="flex-row items-start gap-2"
+        disabled={details === ""}
+        onPress={() => setOpen(!open)}
+      >
         <Text className="flex-1 text-sm text-foreground">
           Wants to <Text className="font-t3-medium">{what}</Text>
         </Text>
@@ -844,22 +927,6 @@ function QuestionCard(props: {
         </ScrollView>
       ) : null}
       {error ? <Text className="text-xs text-danger-foreground">{error}</Text> : null}
-      <View className="flex-row justify-end gap-2">
-        <Button
-          size="compact"
-          tone="text"
-          label="Decline"
-          disabled={busy}
-          onPress={() => void answer(false)}
-        />
-        <Button
-          size="compact"
-          tone="primary"
-          label="Approve"
-          disabled={busy}
-          onPress={() => void answer(true)}
-        />
-      </View>
-    </View>
+    </BotCard>
   );
 }

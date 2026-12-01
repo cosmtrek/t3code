@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   botAttention,
+  botFailureLabel,
   botFailureTime,
   botNotebookThreadState,
   botNotePath,
@@ -233,10 +234,11 @@ describe("withPendingMessages", () => {
   });
 });
 
-it("groups only consecutive turn failures and keeps other errors in order", () => {
+it("groups all errors and folds only consecutive errors with the same text", () => {
   const messages: BotChatMessage[] = [
     "The turn ended: failed.",
     "The turn ended: failed.",
+    "Could not start the turn.",
     "Could not start the turn.",
     "The turn ended: failed.",
     "The turn ended without a reply.",
@@ -245,28 +247,35 @@ it("groups only consecutive turn failures and keeps other errors in order", () =
     id: String(index),
     role: "error",
     text,
-    createdAt: `2026-11-29T20:${String(index * 10).padStart(2, "0")}:00Z`,
+    createdAt: `2026-11-29T20:0${index}:00.000Z`,
     turnRunId: null,
   }));
-  expect(groupBotChat(messages)).toEqual([
-    {
+  const rows = groupBotChat(messages);
+  expect(rows).toEqual(
+    [
+      [0, 1],
+      [2, 3],
+      [4, 4],
+      [5, 5],
+      [6, 6],
+    ].map(([first, last]) => ({
       kind: "failure",
-      id: "0",
-      start: messages[0]!.createdAt,
-      end: messages[1]!.createdAt,
-      count: 2,
-    },
-    { kind: "message", message: messages[2], timeBreak: true },
-    {
-      kind: "failure",
-      id: "3",
-      start: messages[3]!.createdAt,
-      end: messages[3]!.createdAt,
-      count: 1,
-    },
-    { kind: "message", message: messages[4], timeBreak: true },
-    { kind: "message", message: messages[5], timeBreak: true },
-  ]);
+      id: messages[first!]!.id,
+      text: messages[first!]!.text,
+      start: messages[first!]!.createdAt,
+      end: messages[last!]!.createdAt,
+      count: last! - first! + 1,
+    })),
+  );
+  expect(rows.map((row) => row.kind === "failure" && botFailureLabel(row.text, row.count))).toEqual(
+    [
+      "Turn failed ×2",
+      "Could not start the turn. ×2",
+      "Turn failed",
+      "The turn ended without a reply.",
+      "The turn ended: interrupted.",
+    ],
+  );
 });
 
 it("shows a routine run as one row and folds back-to-back quiet runs", () => {
@@ -282,7 +291,13 @@ it("shows a routine run as one row and folds back-to-back quiet runs", () => {
     line(id, "event", `Routine "Check "PRs"" ${how}`, hour);
   const quiet = (id: string, hour: number) => line(id, "event", "Nothing new to report", hour);
   const reply = line("b1", "bot", "Two PRs wait.", 4);
-  const other = line("o1", "event", "Paused", 5);
+  const secondReply = line("b2", "bot", "One is blocked.", 5);
+  const other = line("o1", "event", "Paused", 6);
+  const standalone = line("b3", "bot", "I am ready.", 6);
+  const user = line("u1", "user", "Thanks", 7);
+  const laterReply = line("b4", "bot", "Anytime.", 7);
+  const failed = line("err", "error", "Could not start the turn.", 7);
+  const afterError = line("b5", "bot", "Recovered.", 8);
   const messages = [
     fired("r1", 0),
     quiet("q1", 0),
@@ -292,7 +307,15 @@ it("shows a routine run as one row and folds back-to-back quiet runs", () => {
     quiet("q3", 2),
     fired("r4", 4),
     reply,
+    secondReply,
     other,
+    standalone,
+    fired("r5", 6),
+    user,
+    laterReply,
+    fired("r6", 7),
+    failed,
+    afterError,
   ];
   const routine = { kind: "routine", title: 'Check "PRs"' };
   expect(groupBotChat(messages, "last")).toEqual([
@@ -304,10 +327,12 @@ it("shows a routine run as one row and folds back-to-back quiet runs", () => {
       start: messages[0]!.createdAt,
       end: messages[2]!.createdAt,
       count: 2,
+      reports: [],
     },
     {
       ...routine,
       id: "r3",
+      reports: [],
       manual: true,
       quiet: true,
       start: messages[4]!.createdAt,
@@ -317,14 +342,51 @@ it("shows a routine run as one row and folds back-to-back quiet runs", () => {
     {
       ...routine,
       id: "r4",
+      reports: [reply, secondReply],
       manual: false,
       quiet: false,
       start: messages[6]!.createdAt,
       end: messages[6]!.createdAt,
       count: 1,
     },
-    { kind: "message", message: reply, timeBreak: false },
     { kind: "event", id: "o1", text: "Paused", createdAt: other.createdAt },
+    { kind: "message", message: standalone, timeBreak: false },
+    {
+      ...routine,
+      id: "r5",
+      manual: false,
+      quiet: false,
+      count: 1,
+      reports: [],
+      start: standalone.createdAt,
+      end: standalone.createdAt,
+    },
+    { kind: "message", message: user, timeBreak: true },
+    { kind: "message", message: laterReply, timeBreak: false },
+    {
+      ...routine,
+      id: "r6",
+      manual: false,
+      quiet: false,
+      count: 1,
+      reports: [],
+      start: failed.createdAt,
+      end: failed.createdAt,
+    },
+    {
+      kind: "failure",
+      id: failed.id,
+      text: failed.text,
+      count: 1,
+      start: failed.createdAt,
+      end: failed.createdAt,
+    },
+    { kind: "message", message: afterError, timeBreak: true },
+  ]);
+  expect(groupBotChat(messages.slice(2, 9), "last")).toMatchObject([
+    { kind: "routine", id: "r2", count: 1 },
+    { kind: "routine", id: "r3" },
+    { kind: "routine", id: "r4", reports: [reply, secondReply] },
   ]);
   const [folded, byHand, answered] = groupBotChat(messages);
   expect([folded, byHand, answered].map((row) => row && botRoutineNote(row))).toEqual([

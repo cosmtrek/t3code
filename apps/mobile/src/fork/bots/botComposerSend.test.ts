@@ -1,10 +1,16 @@
 import { EnvironmentId, type ServerConfig } from "@t3tools/contracts";
+import { pendingBotMessage, type PendingBotMessage } from "@t3tools/fork-client/bots";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 
 import { uploadComposerAttachmentShared } from "../../state/composer-attachment-uploads";
 import { forkRequest } from "../forkApi";
-import { canSendBotDraft, sendBotDraft } from "./botComposerSend";
+import {
+  canSendBotDraft,
+  failPendingBotSend,
+  sendBotDraft,
+  sendPendingBotMessage,
+} from "./botComposerSend";
 
 vi.mock("../../state/composer-attachment-uploads", () => ({
   uploadComposerAttachmentShared: vi.fn(),
@@ -81,4 +87,42 @@ it("sends the verified pending attachment ID with an empty text and returns the 
     expect.objectContaining({ text: "", attachments: [uploadedAttachment] }),
   );
   expect(result).toBe("sent-id");
+});
+
+it("keeps a failed text send retryable with the same text and removes a failed attachment send", async () => {
+  const withAttachment = pendingBotMessage("", [
+    {
+      type: "image",
+      id: "photo",
+      name: photo.name,
+      mimeType: photo.mimeType,
+      sizeBytes: photo.sizeBytes,
+    },
+  ]);
+  vi.mocked(forkRequest).mockRejectedValueOnce(new Error("Connection lost"));
+  let entry: PendingBotMessage | undefined;
+  await expect(
+    sendBotDraft({
+      environmentId,
+      botId: "bot-id",
+      draft: { text: "  Hello  ", attachments: [] },
+      onPending: (pending) => {
+        entry = pending;
+      },
+    }),
+  ).rejects.toThrow("Connection lost");
+
+  const failed = { ...entry!, failed: true };
+  expect(failPendingBotSend([entry!, withAttachment], entry!.key)).toEqual([
+    failed,
+    withAttachment,
+  ]);
+  expect(failPendingBotSend([failed, withAttachment], withAttachment.key)).toEqual([failed]);
+
+  vi.mocked(forkRequest).mockResolvedValueOnce({ messageId: "retried-id" });
+  await expect(sendPendingBotMessage(environmentId, "bot-id", failed)).resolves.toBe("retried-id");
+  expect(forkRequest).toHaveBeenLastCalledWith(environmentId, "/bots/send", {
+    method: "POST",
+    body: { botId: "bot-id", text: "Hello" },
+  });
 });
