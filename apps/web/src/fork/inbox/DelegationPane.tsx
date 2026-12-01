@@ -143,11 +143,9 @@ export function DelegationPane({
         <BotFollowUp environmentId={environmentId} detail={detail} paused={botPaused} />
       ) : threadRef !== null && shell !== null ? (
         <EmbeddedThreadChat threadRef={threadRef} />
-      ) : (
-        <p className={cn(LANE, "py-3 text-sm text-muted-foreground")}>
-          {thread === null ? "No thread yet." : "The thread was deleted."}
-        </p>
-      )}
+      ) : thread !== null ? (
+        <p className={cn(LANE, "py-3 text-sm text-muted-foreground")}>The thread was deleted.</p>
+      ) : null}
     </div>
   );
 }
@@ -298,9 +296,11 @@ function DraftReply({
           }
         }}
         above={
-          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-            <h3 className="shrink-0 font-medium">Draft reply</h3>
-            {target !== null ? <p className="min-w-0 truncate">{target}</p> : null}
+          <div className="flex min-w-0 flex-col gap-1">
+            <h3 className="text-2xs text-muted-foreground/70">Needs you</h3>
+            {target !== null ? (
+              <p className="truncate text-xs text-muted-foreground">{target}</p>
+            ) : null}
           </div>
         }
         status={

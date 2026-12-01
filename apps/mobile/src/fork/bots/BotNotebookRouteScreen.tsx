@@ -203,7 +203,7 @@ function NotebookScreen(props: {
             className="flex-1"
             contentInsetAdjustmentBehavior="automatic"
             showsVerticalScrollIndicator={false}
-            contentContainerClassName="gap-5 px-5 pt-4"
+            contentContainerClassName="gap-6 px-5 pt-4"
             contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
           >
             {props.children}
@@ -231,12 +231,39 @@ function NotebookError({ message }: { readonly message: string }) {
   );
 }
 
-function NotebookRow(props: { readonly divided?: boolean; readonly children: ReactNode }) {
+function NotebookRow({ children }: { readonly children: ReactNode }) {
+  return <View className="gap-1 px-4 py-3">{children}</View>;
+}
+
+function ShowMoreButton({
+  expanded,
+  onPress,
+  className,
+}: {
+  readonly expanded: boolean;
+  readonly onPress: () => void;
+  readonly className?: string;
+}) {
   return (
-    <View className={cn("gap-1 px-4 py-3", props.divided && "border-t border-border-subtle")}>
-      {props.children}
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded }}
+      onPress={onPress}
+      className={cn("min-h-9 items-center justify-center active:opacity-70", className)}
+    >
+      <Text className="text-xs text-foreground-muted">{expanded ? "Show less" : "Show more"}</Text>
+    </Pressable>
   );
+}
+
+function useShownRows<Row>(rows: ReadonlyArray<Row>, limit: number) {
+  const [expanded, setExpanded] = useState(false);
+  return {
+    shown: expanded ? rows : rows.slice(0, limit),
+    expanded,
+    canExpand: rows.length > limit,
+    toggle: () => setExpanded(!expanded),
+  };
 }
 
 function openWebLink(href: string) {
@@ -268,16 +295,11 @@ function RoleSection({ role }: { readonly role: string }) {
           </View>
         </View>
         {canCollapse ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded }}
+          <ShowMoreButton
+            expanded={expanded}
             onPress={() => setExpanded(!expanded)}
-            className="min-h-9 justify-center self-start active:opacity-70"
-          >
-            <Text className="font-t3-medium text-sm text-primary-text">
-              {expanded ? "Show less" : "Show all"}
-            </Text>
-          </Pressable>
+            className="self-center"
+          />
         ) : null}
       </NotebookRow>
     </SettingsSection>
@@ -359,6 +381,11 @@ function ItemsTab({
   readonly onDoneExpandedChange: (expanded: boolean) => void;
 }) {
   const handbackError = sectionError("handback");
+  const handbackNotice = handbackError ? (
+    <View className={SECTION_INSET}>
+      <NotebookError message={handbackError} />
+    </View>
+  ) : null;
   const reopenError = sectionError("reopen");
   const cardProps = {
     disabled,
@@ -368,27 +395,21 @@ function ItemsTab({
   };
   return (
     <>
-      <View className="gap-1">
-        <SectionTitle title="Active" />
-        {handbackError ? (
-          <View className={SECTION_INSET}>
-            <NotebookError message={handbackError} />
-          </View>
-        ) : null}
-        {view.active.length === 0 ? (
-          <Text className={cn("text-sm text-foreground-muted", SECTION_INSET)}>
-            Nothing active.
-          </Text>
-        ) : (
+      {view.active.length > 0 ? (
+        <View className="gap-2">
+          <SectionTitle title="Active" />
+          {handbackNotice}
           <View className="gap-2.5">
             {view.active.map((card) => (
               <WorkCard key={cardKey(card)} card={card} {...cardProps} />
             ))}
           </View>
-        )}
-      </View>
+        </View>
+      ) : (
+        handbackNotice
+      )}
       {view.done.length > 0 ? (
-        <View className="gap-1">
+        <View className="gap-2">
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: doneExpanded }}
@@ -425,7 +446,7 @@ function SectionTitle({ title, count }: { readonly title: string; readonly count
         {title}
       </Text>
       {count === undefined ? null : (
-        <Text textRole="footnote" className="text-foreground-muted tabular-nums">
+        <Text textRole="footnote" className="text-foreground-muted tabular-nums opacity-70">
           {count}
         </Text>
       )}
@@ -518,27 +539,28 @@ function LibraryTab({
   readonly notes: BotProfile["notes"];
   readonly onOpenFile: (file: NotebookFile) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  if (notes.length === 0) {
-    return <Text className="px-2 text-sm text-foreground-muted">No files yet.</Text>;
-  }
   const sorted = [...notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const shown = expanded ? sorted : sorted.slice(0, LIBRARY_PREVIEW_COUNT);
+  const { shown, expanded, canExpand, toggle } = useShownRows(sorted, LIBRARY_PREVIEW_COUNT);
   return (
     <View className="gap-2">
       <SettingsSection>
-        {shown.map((note, index) => {
+        {notes.length === 0 ? (
+          <NotebookRow>
+            <Text className="text-sm text-foreground-muted">Ask in chat to save a file here.</Text>
+          </NotebookRow>
+        ) : null}
+        {shown.map((note) => {
           const dot = note.name.lastIndexOf(".");
           const extension = dot > 0 ? note.name.slice(dot + 1).toUpperCase() : null;
           return (
-            <NotebookRow key={note.name} divided={index > 0}>
+            <NotebookRow key={note.name}>
               <FileRow
                 title={note.name}
                 wrapTitle
                 trailing={
                   <>
                     {extension ? (
-                      <Text className="text-2xs font-t3-medium text-foreground-muted opacity-50">
+                      <Text className="text-2xs font-t3-medium text-foreground-muted opacity-70">
                         {extension}
                       </Text>
                     ) : null}
@@ -551,18 +573,7 @@ function LibraryTab({
           );
         })}
       </SettingsSection>
-      {sorted.length > LIBRARY_PREVIEW_COUNT ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          onPress={() => setExpanded(!expanded)}
-          className="min-h-9 items-center justify-center active:opacity-70"
-        >
-          <Text className="text-sm text-foreground-muted">
-            {expanded ? "Show less" : "Show more"}
-          </Text>
-        </Pressable>
-      ) : null}
+      {canExpand ? <ShowMoreButton expanded={expanded} onPress={toggle} /> : null}
     </View>
   );
 }
@@ -587,62 +598,65 @@ function ProfileTab({
       ) : (
         <SettingsSection title="Role">
           <NotebookRow>
-            <Text className="text-sm text-foreground-muted">Not set. Set it on desktop.</Text>
+            <Text className="text-sm text-foreground-muted">Tell this bot its role in chat.</Text>
           </NotebookRow>
         </SettingsSection>
       )}
-      {notebook.routines.length > 0 ? (
-        <SettingsSection title="Routines">
-          {runError ? (
-            <NotebookRow>
-              <NotebookError message={runError} />
-            </NotebookRow>
-          ) : null}
-          {notebook.routines.map((routine, index) => {
-            const next = routine.nextDueAt ? botNotebookNextTime(routine.nextDueAt) : "";
-            return (
-              <NotebookRow key={routine.id} divided={index > 0 || runError !== null}>
-                <View className="flex-row items-center gap-1">
-                  <View className="min-w-0 flex-1 gap-1">
-                    <Text numberOfLines={1} className="text-base text-foreground">
-                      {routine.title}
-                    </Text>
-                    <Text numberOfLines={2} className="text-sm text-foreground-muted">
-                      {botScheduleLabel(routine.schedule)}
-                      {next ? ` · next ${next}` : ""}
-                    </Text>
-                  </View>
-                  <Menu
-                    actions={[{ id: "run", title: "Run now", attributes: { disabled } }]}
-                    onPressAction={({ nativeEvent }) => {
-                      if (nativeEvent.event === "run")
-                        onAction({ type: "run", routineId: routine.id });
-                    }}
-                  >
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Actions for ${routine.title}`}
-                      className="h-11 w-11 items-center justify-center"
-                    >
-                      <SymbolView name="ellipsis" size={18} tintColorClassName="accent-icon" />
-                    </Pressable>
-                  </Menu>
+      <SettingsSection title="Routines">
+        {notebook.routines.length === 0 ? (
+          <NotebookRow>
+            <Text className="text-sm text-foreground-muted">Ask in chat to set a routine.</Text>
+          </NotebookRow>
+        ) : null}
+        {runError ? (
+          <NotebookRow>
+            <NotebookError message={runError} />
+          </NotebookRow>
+        ) : null}
+        {notebook.routines.map((routine) => {
+          const next = routine.nextDueAt ? botNotebookNextTime(routine.nextDueAt) : "";
+          return (
+            <NotebookRow key={routine.id}>
+              <View className="flex-row items-center gap-1">
+                <View className="min-w-0 flex-1 gap-1">
+                  <Text numberOfLines={1} className="text-base text-foreground">
+                    {routine.title}
+                  </Text>
+                  <Text numberOfLines={2} className="text-sm text-foreground-muted">
+                    {botScheduleLabel(routine.schedule)}
+                    {next ? ` · next ${next}` : ""}
+                  </Text>
                 </View>
-              </NotebookRow>
-            );
-          })}
-        </SettingsSection>
-      ) : null}
+                <Menu
+                  actions={[{ id: "run", title: "Run now", attributes: { disabled } }]}
+                  onPressAction={({ nativeEvent }) => {
+                    if (nativeEvent.event === "run")
+                      onAction({ type: "run", routineId: routine.id });
+                  }}
+                >
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Actions for ${routine.title}`}
+                    className="h-11 w-11 items-center justify-center"
+                  >
+                    <SymbolView name="ellipsis" size={18} tintColorClassName="accent-icon" />
+                  </Pressable>
+                </Menu>
+              </View>
+            </NotebookRow>
+          );
+        })}
+      </SettingsSection>
       {skills.length > 0 ? (
         <SettingsSection title="Skills">
-          {skills.map((skill, index) => (
-            <NotebookRow key={skill.path} divided={index > 0}>
+          {skills.map((skill) => (
+            <NotebookRow key={skill.path}>
               <FileRow
                 title={skill.name}
                 detail={skill.description}
                 trailing={
                   skill.shared ? (
-                    <Text className="text-xs text-foreground-muted">shared</Text>
+                    <Text className="text-xs text-foreground-muted opacity-70">shared</Text>
                   ) : null
                 }
                 onPress={() =>
@@ -661,13 +675,13 @@ function ProfileTab({
       <SettingsSection title="Connectors">
         {view.connectors.length === 0 ? (
           <NotebookRow>
-            <Text className="text-sm text-foreground-muted">None yet. Add them on desktop.</Text>
+            <Text className="text-sm text-foreground-muted">Ask in chat to connect a service.</Text>
           </NotebookRow>
         ) : (
-          view.connectors.map((connector, index) => {
+          view.connectors.map((connector) => {
             const status = CONNECTOR_STATUS[connector.status];
             return (
-              <NotebookRow key={connector.id} divided={index > 0}>
+              <NotebookRow key={connector.id}>
                 <View className="flex-row items-center gap-2">
                   <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
                     {connector.name}
@@ -684,7 +698,11 @@ function ProfileTab({
 }
 
 function Age({ at }: { readonly at: string }) {
-  return <Text className="text-xs text-foreground-muted tabular-nums">{relativeTime(at)}</Text>;
+  return (
+    <Text className="text-xs text-foreground-muted tabular-nums opacity-70">
+      {relativeTime(at)}
+    </Text>
+  );
 }
 
 const THREAD_STATUS = {
@@ -757,13 +775,12 @@ function ClampedNote({ text }: { readonly text: string }) {
 }
 
 function MemorySection({ memory }: { readonly memory: BotNotebook["memory"] }) {
-  const [expanded, setExpanded] = useState(false);
   const { nativeTextStyle } = useMarkdownPreviewStyles();
-  const shown = expanded ? memory : memory.slice(0, MEMORY_PREVIEW_COUNT);
+  const { shown, expanded, canExpand, toggle } = useShownRows(memory, MEMORY_PREVIEW_COUNT);
   return (
     <SettingsSection title="Memory">
-      {shown.map((entry, index) => (
-        <NotebookRow key={entry.id} divided={index > 0}>
+      {shown.map((entry) => (
+        <NotebookRow key={entry.id}>
           <SelectableMarkdownText
             markdown={entry.text}
             textStyle={nativeTextStyle}
@@ -771,13 +788,9 @@ function MemorySection({ memory }: { readonly memory: BotNotebook["memory"] }) {
           />
         </NotebookRow>
       ))}
-      {memory.length > MEMORY_PREVIEW_COUNT ? (
-        <NotebookRow divided>
-          <FoldRow
-            expanded={expanded}
-            label={expanded ? "Show less" : "Show all"}
-            onPress={() => setExpanded(!expanded)}
-          />
+      {canExpand ? (
+        <NotebookRow>
+          <ShowMoreButton expanded={expanded} onPress={toggle} className="min-h-8" />
         </NotebookRow>
       ) : null}
     </SettingsSection>
@@ -818,30 +831,6 @@ function FileRow(props: {
   );
 }
 
-function FoldRow(props: {
-  readonly expanded: boolean;
-  readonly label: string;
-  readonly onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ expanded: props.expanded }}
-      onPress={props.onPress}
-      className="min-h-8 flex-row items-center gap-2 active:opacity-70"
-    >
-      <Text className="flex-1 text-sm text-foreground-muted">{props.label}</Text>
-      <Chevron expanded={props.expanded} />
-    </Pressable>
-  );
-}
-
-function Chevron({ expanded = false }: { readonly expanded?: boolean }) {
-  return (
-    <SymbolView
-      name={expanded ? "chevron.down" : "chevron.right"}
-      size={12}
-      tintColorClassName="accent-icon-muted"
-    />
-  );
+function Chevron() {
+  return <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />;
 }

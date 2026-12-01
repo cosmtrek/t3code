@@ -27,6 +27,7 @@ import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
+import { SURFACE } from "../ui/styles";
 import { forkRequest } from "../forkApiAccess";
 import type {
   ConversationKind,
@@ -334,7 +335,7 @@ function FollowUpsControl({
         onlyNeedsYou
       />
       {delegations.length > 1 ? (
-        <span className="text-muted-foreground tabular-nums">· {delegations.length}</span>
+        <span className="text-muted-foreground/70 tabular-nums">· {delegations.length}</span>
       ) : null}
     </>
   );
@@ -718,14 +719,14 @@ function ConversationMessages({
     // The adapter's count includes replies older than the pages read.
     const earlier = Math.max(post?.message.replyCount ?? 0, replies.length) - folded.length;
     return (
-      <li key={id} className="flex min-w-0 flex-col gap-2 rounded-lg border border-border/60 p-3">
+      <li key={id} className={cn(SURFACE, "min-w-0")}>
         {post ? (
           postBlock(post, replies, null)
         ) : (
           <p className="truncate text-xs text-muted-foreground">{heading ?? "An earlier topic"}</p>
         )}
         {replies.length > 0 ? (
-          <div className="flex min-w-0 flex-col gap-1 rounded-md bg-muted px-3 py-2">
+          <div className="flex min-w-0 flex-col gap-1 ps-3 py-2">
             {open ? (
               <>
                 <Button
@@ -735,7 +736,9 @@ function ConversationMessages({
                   aria-expanded
                   onClick={() => toggle(id)}
                 >
-                  {earlier + folded.length} {earlier + folded.length === 1 ? "reply" : "replies"}
+                  <span className="text-muted-foreground/70 tabular-nums">
+                    {earlier + folded.length} {earlier + folded.length === 1 ? "reply" : "replies"}
+                  </span>
                   <ChevronDownIcon className="rotate-180" />
                 </Button>
                 <div className="flex min-w-0 flex-col gap-3 pt-1">
@@ -752,7 +755,9 @@ function ConversationMessages({
                     aria-expanded={false}
                     onClick={() => toggle(id)}
                   >
-                    {earlier} earlier {earlier === 1 ? "reply" : "replies"}
+                    <span className="text-muted-foreground/70 tabular-nums">
+                      {earlier} earlier {earlier === 1 ? "reply" : "replies"}
+                    </span>
                     {replies.slice(0, earlier).some((reply) => reply.message.mentionsSelf) ? (
                       <Badge size="sm">@you</Badge>
                     ) : null}
@@ -845,7 +850,10 @@ function ConversationMessages({
               return (
                 <Fragment key={row.message.id}>
                   {timeBreak ? (
-                    <li role="separator" className="mt-4 self-center text-xs text-muted-foreground">
+                    <li
+                      role="separator"
+                      className="mt-4 self-center text-xs text-muted-foreground/70 tabular-nums"
+                    >
                       {formatTimestamp(row.message.createdAt)}
                     </li>
                   ) : null}
@@ -876,7 +884,9 @@ function ConversationMessages({
                           aria-expanded={open}
                           onClick={() => toggle(row.message.id)}
                         >
-                          {replies} {replies === 1 ? "reply" : "replies"}
+                          <span className="text-muted-foreground/70 tabular-nums">
+                            {replies} {replies === 1 ? "reply" : "replies"}
+                          </span>
                           {!open && row.thread.some((reply) => reply.message.mentionsSelf) ? (
                             <Badge size="sm">@you</Badge>
                           ) : null}

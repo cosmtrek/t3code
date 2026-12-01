@@ -125,6 +125,8 @@ import { ForkApiError } from "@t3tools/fork-client/http";
 import { forkRequest } from "../forkApiAccess";
 import { DelegateModelPicker } from "../inbox/DelegateDialog";
 import { IconAction } from "../inbox/IconAction";
+import { Collapsed, useShownRows } from "../ui/disclosure";
+import { CARD, CARD_ROW, INLINE_ACTION, LIST_ROW, PILL, SURFACE } from "../ui/styles";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { PaneHeader } from "../inbox/PaneHeader";
 import { formatSpan, useFormatTimestamp } from "../presentation";
@@ -651,7 +653,7 @@ export function BotChat({
                       setFileOpenedOverlay(false);
                       setNotebookOpen(open);
                     }}
-                    className="flex max-w-full cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    className="flex max-w-full cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-sm font-medium transition-colors duration-120 hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   >
                     <BotAvatar name={data.bot.name} />
                     <span className="truncate">{data.bot.name}</span>
@@ -751,7 +753,7 @@ export function BotChat({
                         {workThreadRef ? (
                           <button
                             type="button"
-                            className="ms-2 cursor-pointer underline hover:text-foreground"
+                            className={cn(INLINE_ACTION, "ms-2")}
                             {...trigger((intent) => openThread(workThreadRef, intent))}
                           >
                             View thread
@@ -1022,7 +1024,7 @@ function WorkingRow({
               const label = event.currentTarget;
               label.title = label.scrollWidth > label.clientWidth ? (label.textContent ?? "") : "";
             }}
-            className="min-w-0 truncate text-foreground/75 group-enabled:group-hover:text-foreground"
+            className="min-w-0 truncate text-muted-foreground group-enabled:group-hover:text-foreground"
           >
             {step?.label ?? activity.text}
           </span>
@@ -1152,7 +1154,7 @@ function MessageMeta({ text, createdAt }: { readonly text: string; readonly crea
   return (
     <div className="flex items-center gap-2 pe-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
       <MessageCopyButton text={text} variant="ghost" />
-      <span className="text-xs text-muted-foreground tabular-nums">
+      <span className="text-xs text-muted-foreground/70 tabular-nums">
         {formatTimestamp(createdAt)}
       </span>
     </div>
@@ -1214,18 +1216,18 @@ function NotebookSection({
   const heading = <span className="min-w-0 truncate">{title}</span>;
   return (
     <section className="flex flex-col gap-1.5 px-3">
-      <div className="flex h-6 items-center gap-2">
+      <div className={cn("flex items-center gap-2", onCollapsedChange ? "h-7" : "h-6")}>
         {onCollapsedChange ? (
           <button
             type="button"
             onClick={() => onCollapsedChange(!collapsed)}
             aria-expanded={!collapsed}
-            className="group/fold flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-3 py-1 text-left text-xs font-medium text-muted-foreground outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            className="group/fold flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-3 text-left text-xs font-medium text-muted-foreground outline-none transition-colors duration-120 hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <span className="flex min-w-0 flex-1">{heading}</span>
             {/* Both share one cell, so the title keeps its width when the arrow replaces the count. */}
             <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end">
-              <span className="col-start-1 row-start-1 font-normal tabular-nums group-hover/fold:invisible group-focus-visible/fold:invisible pointer-coarse:invisible">
+              <span className="col-start-1 row-start-1 font-normal text-muted-foreground/70 tabular-nums group-hover/fold:invisible group-focus-visible/fold:invisible pointer-coarse:invisible">
                 {count}
               </span>
               <ChevronDownIcon
@@ -1249,35 +1251,6 @@ function NotebookSection({
   );
 }
 
-/** A soft, borderless card; rows inside it are set apart by space, never by rules. */
-const SURFACE = "flex flex-col gap-2 rounded-xl bg-foreground/5 px-3.5 py-3";
-
-/** A compact list row; the negative margin lets its hover reach past text aligned with titles. */
-const LIST_ROW =
-  "-mx-1.5 flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-foreground/5";
-
-/** An Items card: a thin inset so each row's hover stays inside it, text 14px from its edge. */
-const CARD = "flex flex-col rounded-xl bg-foreground/5 p-1";
-const CARD_ROW = "flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5";
-
-/** A long list's first few rows, and the toggle that shows the rest. */
-function useShownRows<Row>(rows: ReadonlyArray<Row>, limit: number) {
-  const [all, setAll] = useState(false);
-  return {
-    shown: all ? rows : rows.slice(0, limit),
-    toggle:
-      rows.length > limit ? (
-        <button
-          type="button"
-          onClick={() => setAll(!all)}
-          className="cursor-pointer self-center text-xs text-muted-foreground hover:text-foreground"
-        >
-          {all ? "Show less" : "Show more"}
-        </button>
-      ) : null,
-  };
-}
-
 /** Rules match the timestamp divider; `!` beats the unlayered dark-mode chat-markdown rule meant for bubbles. */
 const BOT_MARKDOWN_RULE = "[&_hr]:border-border/70!";
 
@@ -1285,38 +1258,6 @@ const BOT_MARKDOWN_RULE = "[&_hr]:border-border/70!";
 const PROFILE_MARKDOWN =
   "text-sm [&_:is(h1,h2,h3,h4,h5,h6)]:mt-3! [&_:is(h1,h2,h3,h4,h5,h6)]:mb-1! [&_:is(h1,h2,h3,h4,h5,h6)]:text-sm! [&_:is(p,ul,ol)]:my-1.5! [&>:first-child]:mt-0!";
 
-/** Long content shows its start under a fade; "Show more" appears only when something is cut. */
-function Collapsed({ children }: { readonly children: ReactNode }) {
-  const [expanded, setExpanded] = useState(false);
-  const [cut, setCut] = useState(false);
-  return (
-    <div className="flex flex-col items-start gap-1">
-      <div
-        ref={(node) => {
-          if (node && !expanded) setCut(node.scrollHeight > node.clientHeight + 1);
-        }}
-        className={cn(
-          "w-full min-w-0",
-          !expanded && "max-h-44 overflow-hidden",
-          !expanded && cut && "mask-b-from-50%",
-        )}
-      >
-        {children}
-      </div>
-      {cut || expanded ? (
-        <button
-          type="button"
-          onClick={() => setExpanded(!expanded)}
-          className="text-xs text-muted-foreground hover:text-foreground"
-        >
-          {expanded ? "Show less" : "Show more"}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-/** Memory past this many notes waits behind "Show all"; the bot keeps it short by design. */
 const MEMORY_SHOWN = 6;
 
 function MemoryList({
@@ -1364,7 +1305,13 @@ function LibraryList({
     LIBRARY_SHOWN,
   );
   if (notes.length === 0) {
-    return <p className="px-3 text-xs text-muted-foreground">No files yet.</p>;
+    return (
+      <div className="px-3">
+        <p className={cn(SURFACE, "text-xs text-muted-foreground")}>
+          Ask in chat to save a file here.
+        </p>
+      </div>
+    );
   }
   return (
     <div className="flex flex-col gap-2 px-3">
@@ -1385,11 +1332,11 @@ function LibraryList({
                 <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 text-sm wrap-anywhere">{note.name}</span>
                 {extension ? (
-                  <span className="shrink-0 text-3xs font-medium tracking-wide text-muted-foreground/50">
+                  <span className="shrink-0 text-3xs font-medium tracking-wide text-muted-foreground/70">
                     {extension}
                   </span>
                 ) : null}
-                <span className="w-8 shrink-0 text-right text-muted-foreground tabular-nums">
+                <span className="w-8 shrink-0 text-right text-muted-foreground/70 tabular-nums">
                   {shortSince(note.updatedAt)}
                 </span>
               </button>
@@ -1453,7 +1400,7 @@ function MemoryRow({
     <li className="group/memory flex min-w-0 items-start gap-1 rounded-md py-1 ps-1.5 pe-0.5 hover:bg-foreground/5">
       <span
         aria-hidden
-        className="mt-[calc(0.5lh-2px)] size-1 shrink-0 rounded-full bg-muted-foreground/50"
+        className="mt-[calc(0.5lh-2px)] size-1 shrink-0 rounded-full bg-muted-foreground/70"
       />
       <ClampedLines text={text} className="flex-1 ps-1 text-xs leading-relaxed" />
       <span className="-my-0.5 flex opacity-0 group-hover/memory:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
@@ -1547,17 +1494,15 @@ function NotebookPanel({
         {error ? <p className="px-3 text-xs text-destructive-foreground">{error}</p> : null}
         {view === "items" ? (
           <>
-            <NotebookSection title="Active">
-              {active.length === 0 ? (
-                <p className="px-3 text-xs text-muted-foreground">Nothing active.</p>
-              ) : (
+            {active.length > 0 ? (
+              <NotebookSection title="Active">
                 <div className="flex flex-col gap-2.5">
                   {active.map((card) => (
                     <NotebookCard key={cardKey(card)} card={card} {...cardProps} />
                   ))}
                 </div>
-              )}
-            </NotebookSection>
+              </NotebookSection>
+            ) : null}
             {done.length > 0 ? (
               <NotebookSection
                 title="Done"
@@ -1578,31 +1523,32 @@ function NotebookPanel({
         ) : (
           <>
             <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
-            {notebook.routines.length > 0 ? (
-              <NotebookSection title="Routines" card>
-                {notebook.routines.map((routine) => {
-                  const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
-                  return (
-                    <div key={routine.id} className="flex min-w-0 items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm">{routine.title}</div>
-                        <div className="truncate text-xs text-muted-foreground">
-                          {botScheduleLabel(routine.schedule)}
-                          {next ? ` · next ${next}` : ""}
-                        </div>
+            <NotebookSection title="Routines" card>
+              {notebook.routines.length === 0 ? (
+                <p className="text-xs text-muted-foreground">Ask in chat to set a routine.</p>
+              ) : null}
+              {notebook.routines.map((routine) => {
+                const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
+                return (
+                  <div key={routine.id} className="flex min-w-0 items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm">{routine.title}</div>
+                      <div className="truncate text-xs text-muted-foreground">
+                        {botScheduleLabel(routine.schedule)}
+                        {next ? ` · next ${next}` : ""}
                       </div>
-                      <IconAction
-                        label="Run now"
-                        disabled={pending !== null}
-                        onClick={() => runNow(routine.id)}
-                      >
-                        <PlayIcon />
-                      </IconAction>
                     </div>
-                  );
-                })}
-              </NotebookSection>
-            ) : null}
+                    <IconAction
+                      label="Run now"
+                      disabled={pending !== null}
+                      onClick={() => runNow(routine.id)}
+                    >
+                      <PlayIcon />
+                    </IconAction>
+                  </div>
+                );
+              })}
+            </NotebookSection>
             {detail.skills.length > 0 ? (
               <NotebookSection title="Skills" card>
                 {detail.skills.map((skill) => (
@@ -1621,7 +1567,7 @@ function NotebookPanel({
                     <span className="flex min-w-0 items-center gap-1.5 text-sm">
                       <span className="min-w-0 flex-1 truncate">{skill.name}</span>
                       {skill.shared ? (
-                        <span className="shrink-0 text-xs text-muted-foreground">shared</span>
+                        <span className="shrink-0 text-xs text-muted-foreground/70">shared</span>
                       ) : null}
                     </span>
                     {skill.description ? (
@@ -1749,7 +1695,9 @@ function ConnectorsSection({
           onOpen={() => setEditing(instance.id)}
         />
       ))}
-      {enabled.length === 0 ? <p className="text-xs text-muted-foreground">None yet.</p> : null}
+      {enabled.length === 0 ? (
+        <p className="text-xs text-muted-foreground">Ask in chat to connect a service.</p>
+      ) : null}
       {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
       {editingInstance ? (
         <ConnectorDialog
@@ -1985,21 +1933,22 @@ function QuestionCard({
     }
   };
   return (
-    <div className="flex flex-col gap-2 rounded-lg border p-3">
+    <div className={SURFACE}>
+      <p className="text-2xs text-muted-foreground/70">Needs you</p>
       <p className="text-sm">
         Wants to <span className="font-medium">{what}</span>
       </p>
       {details ? (
-        <pre className="max-h-48 overflow-y-auto rounded-md bg-muted px-2.5 py-2 text-xs whitespace-pre-wrap wrap-anywhere">
+        <pre className="max-h-48 overflow-y-auto text-xs whitespace-pre-wrap wrap-anywhere text-muted-foreground">
           {details}
         </pre>
       ) : null}
       {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
       <div className="flex items-center gap-1.5">
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground/70 tabular-nums">
           Lapses {new Date(question.expiresAt).toLocaleString()}
         </span>
-        <Button size="xs" variant="ghost" disabled={busy} onClick={() => void answer(false)}>
+        <Button size="xs" variant="ghost-muted" disabled={busy} onClick={() => void answer(false)}>
           Decline
         </Button>
         <Button size="xs" disabled={busy} onClick={() => void answer(true)}>
@@ -2441,7 +2390,7 @@ function NotebookCard({
   const reopenable = settled && canReopenBotItem(item);
   return (
     <div className={CARD}>
-      <div className={cn(CARD_ROW, "group/item text-sm")}>
+      <div className="group/item flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm">
         <span
           className={cn(
             "min-w-0 flex-1 truncate",
@@ -2452,6 +2401,7 @@ function NotebookCard({
         </span>
         {!settled && item.status === "waiting" ? (
           <Badge size="sm" variant="warning">
+            <span aria-hidden className="size-1.5 rounded-full bg-current" />
             Waiting
           </Badge>
         ) : null}
@@ -2459,7 +2409,10 @@ function NotebookCard({
         <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end text-xs">
           <span
             className={cn(
-              "col-start-1 row-start-1 text-muted-foreground tabular-nums",
+              "col-start-1 row-start-1 tabular-nums",
+              item.setAside && item.status !== "done"
+                ? "text-muted-foreground"
+                : "text-muted-foreground/70",
               reopenable &&
                 "group-focus-within/item:invisible group-hover/item:invisible pointer-coarse:invisible",
             )}
@@ -2471,7 +2424,10 @@ function NotebookCard({
               type="button"
               disabled={rest.busy}
               onClick={() => onReopen(item.id)}
-              className="col-start-1 row-start-1 -my-0.5 cursor-pointer rounded-full bg-foreground/8 px-2 py-0.5 text-foreground opacity-0 outline-none group-hover/item:opacity-100 hover:bg-foreground/12 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:text-muted-foreground pointer-coarse:opacity-100"
+              className={cn(
+                PILL,
+                "col-start-1 row-start-1 -my-0.5 opacity-0 group-hover/item:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+              )}
             >
               Reopen
             </button>
@@ -2501,7 +2457,7 @@ function ThreadStatusIcon({ thread }: { readonly thread: BotNotebook["threads"][
       ? ([CircleDotIcon, "text-info-foreground", "Working"] as const)
       : state === "stopped"
         ? ([CircleAlertIcon, "text-destructive-foreground/80", "Stopped"] as const)
-        : ([CircleCheckIcon, "text-muted-foreground/50", "Finished"] as const);
+        : ([CircleCheckIcon, "text-muted-foreground/70", "Finished"] as const);
   return (
     <>
       <Icon aria-hidden className={cn("size-3.5 shrink-0", color)} />
@@ -2528,7 +2484,7 @@ function ThreadLink({
   const ref = scopeThreadRef(environmentId, ThreadId.make(thread.threadId));
   const active = botNotebookThreadState(thread.status) === "active";
   return (
-    <div className={cn(CARD_ROW, "text-xs hover:bg-foreground/5")}>
+    <div className={cn(CARD_ROW, "text-xs")}>
       <ThreadStatusIcon thread={thread} />
       <Tooltip>
         <TooltipTrigger
@@ -2550,7 +2506,7 @@ function ThreadLink({
       {thread.takenOver ? (
         <Button
           size="xs"
-          variant="outline"
+          variant="ghost-muted"
           className="-my-1"
           disabled={busy}
           onClick={() => onHandBack(thread.threadId)}
@@ -2558,7 +2514,7 @@ function ThreadLink({
           Hand back
         </Button>
       ) : (
-        <span className="shrink-0 text-muted-foreground tabular-nums">
+        <span className="shrink-0 text-muted-foreground/70 tabular-nums">
           {shortSince(thread.createdAt)}
         </span>
       )}
@@ -2611,9 +2567,7 @@ function RoleEditor({
         }
       >
         {role.trim() === "" ? (
-          <p className="text-xs text-muted-foreground">
-            Not set. Say what this bot is responsible for and its rules.
-          </p>
+          <p className="text-xs text-muted-foreground">Tell this bot its role in chat.</p>
         ) : (
           <Collapsed>
             <ChatMarkdown

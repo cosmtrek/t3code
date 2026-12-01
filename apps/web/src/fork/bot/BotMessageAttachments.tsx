@@ -87,7 +87,7 @@ export function BotMessageAttachments({
               ? MEDIA_EDGE_CLASS_NAME
               : cn(
                   MEDIA_EDGE_CLASS_NAME,
-                  "w-80 gap-px overflow-hidden rounded-2xl bg-black/9 dark:bg-white/12",
+                  "w-80 gap-px overflow-hidden rounded-2xl bg-foreground/8",
                   images.length === 2
                     ? "auto-rows-[12rem] grid-cols-2"
                     : images.length === 3

@@ -34,11 +34,11 @@ import { Toggle } from "../../components/ui/toggle";
 
 // Matches the chat right panel's tabs so both panels share one header look.
 const TAB_CLASS =
-  "flex h-6 shrink-0 items-center gap-1.5 rounded-md pl-1.5 text-xs transition-colors";
+  "flex h-6 shrink-0 items-center gap-1.5 rounded-md pl-1.5 text-xs transition-colors duration-120";
 const tabStateClass = (active: boolean) =>
   active
-    ? "bg-accent text-foreground"
-    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground";
+    ? "bg-foreground/8 text-foreground"
+    : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground";
 
 export type BotPanelPage = "items" | "library" | "profile";
 
