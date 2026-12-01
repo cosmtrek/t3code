@@ -23,8 +23,14 @@ import { cn } from "../../lib/utils";
 import { BotAvatar } from "../bot/BotAvatar";
 import { UnreadCount } from "../presentation";
 import type { ConversationKind, InboxConversation, InboxDelegation } from "../types";
-import { agoLabel, lastMessageLine, minuteToMs, nameOrUnknown } from "./inboxView";
-import { StatusLabel, ThreadStatus } from "./DelegationPane";
+import {
+  agoLabel,
+  followUpMarkerState,
+  lastMessageLine,
+  minuteToMs,
+  nameOrUnknown,
+} from "./inboxView";
+import { FollowUpStateWord, StatusLabel, ThreadStatus } from "./DelegationPane";
 import { copyConversationId } from "./itemActions";
 
 const KIND_ICONS: Readonly<
@@ -105,16 +111,16 @@ export function FollowUpStatus({
   readonly onlyNeedsYou?: boolean;
 }) {
   if (delegation.handler) {
+    // A bot's state never comes from a thread, so the marker's fold needs no live status.
+    const state = followUpMarkerState(delegation, { blocked: false, working: false });
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+      <span className="inline-flex max-w-40 min-w-0 shrink-0 items-center gap-1.5 text-xs">
         <BotAvatar name={delegation.handler.name} size="sm" />
-        {delegation.settledAt !== null ? (
-          "Settled"
-        ) : delegation.hasDraft ? (
-          <span className="text-success">Draft</span>
-        ) : (
-          `${delegation.handler.name} handling`
-        )}
+        <span className="min-w-0 truncate text-muted-foreground">{delegation.handler.name}</span>
+        <span aria-hidden className="text-muted-foreground/70">
+          ·
+        </span>
+        <FollowUpStateWord state={state} />
       </span>
     );
   }
