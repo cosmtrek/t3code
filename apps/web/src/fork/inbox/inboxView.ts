@@ -61,6 +61,29 @@ export const followUpNeedsYou = (
         delegation.thread.detachedAt === null &&
         blockedThreadIds.has(delegation.thread.threadId))));
 
+/** The one word a follow-up's marker on its message says. */
+export type FollowUpMarkerState = "needs-you" | "working" | "done" | "delegated";
+
+/**
+ * Folds a follow-up into the marker's word. `threadBlocked` and `threadWorking` are its live
+ * thread's sidebar status: blocked on the user, or running.
+ */
+export function followUpMarkerState(
+  delegation: Pick<
+    InboxDelegation,
+    "agentUnseen" | "hasDraft" | "thread" | "handler" | "lastSentAt" | "settledAt"
+  >,
+  thread: { readonly blocked: boolean; readonly working: boolean },
+): FollowUpMarkerState {
+  if (delegation.settledAt !== null) return "done";
+  if (delegation.hasDraft) return "needs-you";
+  if (delegation.handler) return "working";
+  const live = delegation.thread !== null && delegation.thread.detachedAt === null;
+  if (delegation.agentUnseen || (live && thread.blocked)) return "needs-you";
+  if (live && thread.working) return "working";
+  return delegation.lastSentAt !== null ? "done" : "delegated";
+}
+
 /** The follow-up a conversation shows: one that needs you, else the newest open one. */
 export function topFollowUp(
   delegations: ReadonlyArray<InboxDelegation>,

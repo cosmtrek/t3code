@@ -45,7 +45,7 @@ export function MessageView({
   readonly inThread?: boolean;
   /** The message this one answers, shown above it as the chat app does. */
   readonly quote?: string | null;
-  /** Shown under the message, such as the delegations that start there. */
+  /** Leads the row under the message, ahead of its reactions: the follow-ups that start there. */
   readonly children?: ReactNode;
   /** Actions shown beside the message, on its side away from the edge. */
   readonly toolbar?: ReactNode;
@@ -66,13 +66,12 @@ export function MessageView({
     message.attachments.length === 0 &&
     message.links.length === 0;
   const reactions = message.reactions ?? [];
-  // Bare media keeps no frame, as the chat app shows a lone image, until reactions need a bubble
-  // to sit in under it; a topic post's text has none.
+  // Bare media keeps no frame, as the chat app shows a lone image; a topic post's text has none.
   const frame: "self" | "muted" | "unsupported" | "none" = message.richSummary
     ? "muted"
     : unsupported
       ? "unsupported"
-      : post || (!hasText && !quote && reactions.length === 0)
+      : post || (!hasText && !quote)
         ? "none"
         : self
           ? "self"
@@ -196,7 +195,6 @@ export function MessageView({
           ) : null}
         </p>
       ) : null}
-      {reactions.length > 0 ? <Reactions reactions={reactions} /> : null}
     </>
   );
   if (isSystemNotice(message)) {
@@ -280,7 +278,17 @@ export function MessageView({
           </div>
         )}
       </div>
-      {children}
+      {children || reactions.length > 0 ? (
+        <div
+          className={cn(
+            "flex max-w-full min-w-0 flex-wrap items-center gap-1",
+            atEnd && !post && "justify-end",
+          )}
+        >
+          {children}
+          {reactions.length > 0 ? <Reactions reactions={reactions} /> : null}
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -297,10 +305,13 @@ function EditedMark() {
   return <span className="ms-1 text-xs text-muted-foreground/70">(edited)</span>;
 }
 
-/** Each reaction as the chat app draws it: the emoji, then who reacted. */
+/**
+ * Each reaction as the chat app draws it: the emoji, then who reacted. The list flows into the
+ * row under the message so its pills wrap with the follow-up markers ahead of them.
+ */
 function Reactions({ reactions }: { readonly reactions: NonNullable<InboxMessage["reactions"]> }) {
   return (
-    <ul className="flex max-w-full flex-wrap gap-1">
+    <ul aria-label="Reactions" className="contents">
       {reactions.map((reaction) => {
         const names = reaction.users.slice(0, 3).join(", ");
         const more = reaction.count - Math.min(reaction.users.length, 3);
@@ -308,10 +319,8 @@ function Reactions({ reactions }: { readonly reactions: NonNullable<InboxMessage
           <li
             key={reaction.key}
             className={cn(
-              "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs",
-              reaction.includesSelf
-                ? "border border-primary/40 bg-background/70"
-                : "bg-foreground/8",
+              "inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 text-xs",
+              reaction.includesSelf ? "bg-primary/12" : "bg-foreground/5",
             )}
           >
             <span className="shrink-0">{reaction.emoji ?? reaction.key}</span>

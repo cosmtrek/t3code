@@ -39,6 +39,7 @@ import type {
   Upload,
 } from "../types";
 import { useForkResource, type ForkRefreshFilter } from "../useForkResource";
+import { FollowUpMarker } from "./FollowUpMarker";
 import { IconAction } from "./IconAction";
 import { useFormatTimestamp } from "../presentation";
 import { useBlockedThreadIds } from "./DelegationPane";
@@ -614,25 +615,17 @@ function ConversationMessages({
       />
     );
   };
-  const chipsFor = (row: ConversationRow, post = false) =>
-    row.delegations.length > 0 ? (
-      <span
-        className={cn(
-          "flex flex-wrap items-center gap-1 text-xs",
-          // A post has no bubble edge, so the ghost buttons' labels line up with its text instead.
-          post && "-mx-[calc(--spacing(2)-1px)]",
-        )}
-      >
-        {row.delegations.map((delegation) => (
-          <DelegationChip
+  const markersFor = (row: ConversationRow) =>
+    row.delegations.length > 0
+      ? row.delegations.map((delegation) => (
+          <FollowUpMarker
             key={delegation.id}
             environmentId={environmentId}
             delegation={delegation}
             onSelect={handlers.onSelectDelegation}
           />
-        ))}
-      </span>
-    ) : null;
+        ))
+      : null;
   const focusRing = (row: ConversationRow) => row.message.id === focusMessageId && "bg-primary/6";
   const isOpen = (id: string, replies: ReadonlyArray<ConversationRow>) => {
     const holdsFocus = replies.some((reply) => reply.message.id === focusMessageId);
@@ -651,8 +644,6 @@ function ConversationMessages({
     previous: ConversationRow | undefined,
     later: ReadonlyArray<ConversationRow>,
     rootId: string | null = null,
-    // A message with replies shows its follow-ups beside the reply count instead.
-    withChips = true,
   ) => {
     const sameAuthor = previous?.message.author.id === row.message.author.id;
     const continued =
@@ -682,7 +673,7 @@ function ConversationMessages({
           quote={rootId !== null && row.message.replyTo?.id === rootId ? null : row.quote}
           toolbar={toolbarFor(row, later)}
         >
-          {withChips ? chipsFor(row) : null}
+          {markersFor(row)}
         </MessageView>
       </li>
     );
@@ -712,7 +703,7 @@ function ConversationMessages({
         // Inside a topic, a reply to the topic itself needs no quote.
         quote={row.message.replyTo?.id === rootId ? null : row.quote}
       >
-        {chipsFor(row, true)}
+        {markersFor(row)}
       </MessageView>
       <div className="absolute top-0.5 end-2 z-10">{toolbarFor(row, later)}</div>
     </div>
@@ -879,7 +870,6 @@ function ConversationMessages({
                     timeBreak || index === firstNew ? undefined : previous,
                     rows.slice(index + 1),
                     null,
-                    row.thread.length === 0,
                   )}
                   {row.thread.length > 0 ? (
                     <li className="ms-1 mt-1 flex min-w-0 flex-col gap-3">
@@ -898,14 +888,6 @@ function ConversationMessages({
                           ) : null}
                           <ChevronDownIcon className={cn(open && "rotate-180")} />
                         </Button>
-                        {row.delegations.map((delegation) => (
-                          <DelegationChip
-                            key={delegation.id}
-                            environmentId={environmentId}
-                            delegation={delegation}
-                            onSelect={handlers.onSelectDelegation}
-                          />
-                        ))}
                       </span>
                       {open ? (
                         <ol className="ms-2 flex flex-col border-s border-border/70 ps-2">
@@ -946,22 +928,6 @@ function ConversationMessages({
         </div>
       ) : null}
     </div>
-  );
-}
-
-function DelegationChip({
-  environmentId,
-  delegation,
-  onSelect,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly delegation: InboxDelegation;
-  readonly onSelect: (delegation: InboxDelegation) => void;
-}) {
-  return (
-    <Button size="xs" variant="ghost-muted" onClick={() => onSelect(delegation)}>
-      <FollowUpStatus environmentId={environmentId} delegation={delegation} idle="Delegated" />
-    </Button>
   );
 }
 

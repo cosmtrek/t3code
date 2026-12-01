@@ -30,10 +30,12 @@ const page: ConversationResponse = {
   skipped: 0,
 };
 
+const pages = { current: page };
+
 vi.mock(import("../useForkResource"), async (original) => ({
   ...(await original()),
   useForkResource: (() => ({
-    data: page,
+    data: pages.current,
     error: null,
     loading: false,
     refresh: async () => {},
@@ -72,6 +74,7 @@ const pane = (
   delegations: ReadonlyArray<InboxDelegation> = [],
   handToBot?: ConversationPaneHandlers["handToBot"],
   onDelegate: ConversationPaneHandlers["onDelegate"] = () => {},
+  onSelectDelegation: ConversationPaneHandlers["onSelectDelegation"] = () => {},
 ) => (
   <ConversationPane
     environmentId={EnvironmentId.make("env")}
@@ -86,7 +89,7 @@ const pane = (
     handlers={{
       onBack: () => {},
       onDiscardDrafts: () => {},
-      onSelectDelegation: () => {},
+      onSelectDelegation,
       onDelegate,
       ...(handToBot ? { handToBot } : {}),
       onEngage: () => {},
@@ -222,7 +225,44 @@ describe("ConversationPane bot handoff", () => {
 
   it("shows a bot-handled marker and disables handing it back to an Agent", async () => {
     await using screen = await render(pane(conversation, [handoff]));
-    await expect.element(screen.getByRole("button", { name: "Ops handling" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Ops · Working" })).toBeVisible();
     await expect.element(screen.getByLabelText("Handled by Ops")).toBeDisabled();
+  });
+
+  it("leads the row under the message with the follow-up markers, then the reactions", async () => {
+    const reacted = {
+      ...message,
+      reactions: [
+        { key: "THUMBSUP", emoji: "👍", count: 2, users: ["Bo", "Cy"], includesSelf: false },
+      ],
+    } satisfies InboxMessage;
+    const agent = {
+      ...handoff,
+      id: "agent-follow-up",
+      handler: null,
+      hasDraft: true,
+      createdAt: "2026-11-30T10:01:00.000Z",
+    } satisfies InboxDelegation;
+    pages.current = { ...page, messages: [reacted] };
+    const onSelect = vi.fn();
+    try {
+      await using screen = await render(
+        pane(conversation, [handoff, agent], undefined, undefined, onSelect),
+      );
+      const bot = screen.getByRole("button", { name: "Ops · Working" });
+      const needsYou = screen.getByRole("button", { name: "Delegation · Needs you" });
+      const reactions = screen.getByRole("list", { name: "Reactions" });
+      await expect.element(bot).toBeVisible();
+      await expect.element(reactions).toHaveTextContent("👍Bo, Cy");
+      const row = bot.element().parentElement!;
+      expect([...row.children].indexOf(needsYou.element())).toBeGreaterThan(0);
+      expect(row.lastElementChild).toBe(reactions.element());
+      // Reactions sit under the bubble, not inside it.
+      expect(row.contains(screen.getByText("Which one?").element())).toBe(false);
+      await needsYou.click();
+      expect(onSelect).toHaveBeenCalledWith(agent);
+    } finally {
+      pages.current = page;
+    }
   });
 });
