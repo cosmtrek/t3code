@@ -438,10 +438,12 @@ export type BotChatRow =
       readonly start: string;
       readonly end: string;
       readonly count: number;
+      readonly reports: ReadonlyArray<BotChatMessage>;
     }
   | {
       readonly kind: "failure";
       readonly id: string;
+      readonly text: string;
       readonly start: string;
       readonly end: string;
       readonly count: number;
@@ -452,8 +454,9 @@ export type BotChatRow =
 const ROUTINE_LINE = /^Routine "(.*)" (triggered|run by hand)$/s;
 const QUIET_ROUTINE_LINE = "Nothing new to report";
 
-function isTurnFailure(message: BotChatMessage): boolean {
-  return message.role === "error" && message.text === "The turn ended: failed.";
+export function botFailureLabel(text: string, count: number): string {
+  const label = text === "The turn ended: failed." ? "Turn failed" : text;
+  return count === 1 ? label : `${label} ×${count}`;
 }
 
 export function groupBotChat(
@@ -462,10 +465,9 @@ export function groupBotChat(
   groupKey: "first" | "last" = "first",
 ): ReadonlyArray<BotChatRow> {
   const rows: BotChatRow[] = [];
-  let skipQuietLine = -1;
-  for (const [index, message] of messages.entries()) {
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!;
     if (message.role === "event") {
-      if (skipQuietLine === index) continue;
       const routine = ROUTINE_LINE.exec(message.text);
       if (routine === null) {
         rows.push({
@@ -478,7 +480,17 @@ export function groupBotChat(
       }
       const next = messages[index + 1];
       const quiet = next?.role === "event" && next.text === QUIET_ROUTINE_LINE;
-      if (quiet) skipQuietLine = index + 1;
+      const reports: BotChatMessage[] = [];
+      if (quiet) {
+        index++;
+      } else {
+        let report = next;
+        while (report?.role === "bot") {
+          reports.push(report);
+          index++;
+          report = messages[index + 1];
+        }
+      }
       const title = routine[1]!;
       const manual = routine[2] === "run by hand";
       const previous = rows.at(-1);
@@ -505,11 +517,12 @@ export function groupBotChat(
           start: message.createdAt,
           end: message.createdAt,
           count: 1,
+          reports,
         });
       }
       continue;
     }
-    if (!isTurnFailure(message)) {
+    if (message.role !== "error") {
       rows.push({
         kind: "message",
         message,
@@ -518,7 +531,7 @@ export function groupBotChat(
       continue;
     }
     const previous = rows.at(-1);
-    if (previous?.kind === "failure") {
+    if (previous?.kind === "failure" && previous.text === message.text) {
       rows[rows.length - 1] = {
         ...previous,
         id: groupKey === "last" ? message.id : previous.id,
@@ -529,6 +542,7 @@ export function groupBotChat(
       rows.push({
         kind: "failure",
         id: message.id,
+        text: message.text,
         start: message.createdAt,
         end: message.createdAt,
         count: 1,

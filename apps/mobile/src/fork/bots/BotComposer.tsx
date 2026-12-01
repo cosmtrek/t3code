@@ -138,6 +138,13 @@ export function BotComposer(props: {
           return true;
         },
         (cause: unknown) => {
+          if (
+            pendingKey !== undefined &&
+            snapshot.attachments.length === 0 &&
+            getComposerDraftSnapshot(key).text === snapshot.text
+          ) {
+            setComposerDraftText(key, "");
+          }
           props.onError(asForkError(cause).message, pendingKey);
           return false;
         },

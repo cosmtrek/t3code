@@ -350,6 +350,55 @@ it("keeps the bot draft out of thread environment cleanup", () => {
   store.clearDraftThread(target);
 });
 
+it("renders the routine report, failure and pause as Bot cards", async () => {
+  const botId = "cards-bot";
+  const base = botDetail(botId, []);
+  const { messages } = setup(botId, {
+    bot: { ...base.bot, workThreadId: "cards-work", paused: true },
+  });
+  messages.push(
+    {
+      id: "routine",
+      role: "event",
+      text: 'Routine "Check builds" run by hand',
+      createdAt,
+      turnRunId: null,
+    },
+    {
+      id: "report",
+      role: "bot",
+      text: "**All builds passed.**",
+      createdAt,
+      turnRunId: null,
+    },
+    {
+      id: "failure",
+      role: "error",
+      text: "Could not start the turn.",
+      createdAt,
+      turnRunId: null,
+    },
+  );
+  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  const routine = screen.getByRole("article", { name: "Check builds" });
+  const report = routine.getByText("All builds passed.");
+  await expect.element(report).toBeVisible();
+  expect(report.element().closest('[data-assistant-citation-source="report"]')).not.toBeNull();
+  await expect.element(routine.getByRole("button", { name: "Copy report" })).toBeVisible();
+  await expect.element(routine.getByRole("button", { name: "View thread" })).toBeVisible();
+
+  const failure = screen.getByRole("article", { name: "Could not start the turn." });
+  await expect.element(failure).toHaveClass("py-1.5");
+  await expect.element(failure.getByRole("button", { name: "View thread" })).toBeVisible();
+
+  const paused = screen.getByRole("article", { name: /^Paused\./ });
+  await paused.getByRole("button", { name: "Resume" }).click();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/pause", {
+    method: "POST",
+    body: { botId, paused: false },
+  });
+});
+
 it("replaces the embedded thread tab, and the bot title opens and closes Profile", async () => {
   const botId = "panel-bot";
   const first = ThreadId.make("work-one");
@@ -393,7 +442,7 @@ it("replaces the embedded thread tab, and the bot title opens and closes Profile
     </div>,
   );
   const title = screen.getByRole("button", { name: botId, exact: true });
-  await expect.element(screen.getByText("Failed 2×")).toBeVisible();
+  await expect.element(screen.getByText("Turn failed ×2")).toBeVisible();
   await screen.getByRole("button", { name: "View thread" }).click();
   await expect.element(screen.getByText("Embedded work-one")).toBeVisible();
   const secondLink = screen.getByRole("button", { name: "Thread, Second work" });

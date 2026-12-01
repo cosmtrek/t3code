@@ -57,9 +57,27 @@ export async function sendBotDraft(input: {
   });
   const entry = pendingBotMessage(draft.text, attachments);
   input.onPending(entry);
+  return sendPendingBotMessage(environmentId, botId, entry);
+}
+
+export async function sendPendingBotMessage(
+  environmentId: EnvironmentId,
+  botId: string,
+  entry: PendingBotMessage,
+): Promise<string> {
   const { messageId } = await forkRequest<{ messageId: string }>(environmentId, "/bots/send", {
     method: "POST",
-    body: { botId, text: entry.text, ...(attachments.length > 0 ? { attachments } : {}) },
+    body: {
+      botId,
+      text: entry.text,
+      ...(entry.attachments ? { attachments: entry.attachments } : {}),
+    },
   });
   return messageId;
+}
+
+export function failPendingBotSend(pending: ReadonlyArray<PendingBotMessage>, key: string) {
+  return pending.flatMap((entry) =>
+    entry.key !== key ? [entry] : entry.attachments ? [] : [{ ...entry, failed: true }],
+  );
 }
