@@ -24,7 +24,6 @@ import { flushSync } from "react-dom";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { INLINE_ACTION, SURFACE } from "../ui/styles";
@@ -43,11 +42,11 @@ import { FollowUpMarker } from "./FollowUpMarker";
 import { IconAction } from "./IconAction";
 import { useFormatTimestamp } from "../presentation";
 import { useBlockedThreadIds } from "./DelegationPane";
-import { ConversationMenu, FollowUpStatus } from "./InboxList";
+import { ConversationMenu } from "./InboxList";
 import {
   topFollowUp,
   conversationRows,
-  delegationPreview,
+  followUpNeedsYou,
   gistOf,
   mentionsIn,
   mentionSuggestions,
@@ -75,8 +74,7 @@ export interface ConversationPaneHandlers {
   readonly onDiscardDrafts: (conversation: InboxConversation) => void;
   readonly onSelectDelegation: (delegation: InboxDelegation) => void;
   /**
-   * The bot control for `message`, which also offers `onDelegate`; null leaves the plain Delegate
-   * button, such as when the channel has no bots.
+   * Follow-up actions for a message that does not have one yet.
    */
   readonly handToBot?: (message: InboxMessage, onDelegate: () => void) => ReactNode;
   /** Delegate starting at `message`; `later` is what the chat shows after it. */
@@ -210,7 +208,7 @@ export function ConversationPane({
   capabilities,
   handlers,
   refreshOn,
-  className,
+  drawer,
 }: {
   readonly environmentId: EnvironmentId;
   readonly conversation: InboxConversation;
@@ -226,10 +224,10 @@ export function ConversationPane({
   readonly capabilities: ReadonlyArray<string>;
   readonly handlers: ConversationPaneHandlers;
   readonly refreshOn: ForkRefreshFilter;
-  readonly className?: string;
+  readonly drawer?: ReactNode;
 }) {
-  const sectionRef = useRef<HTMLElement>(null);
-  const shown = useShown(sectionRef);
+  const messagePaneRef = useRef<HTMLDivElement>(null);
+  const shown = useShown(messagePaneRef);
   const conversationKey = `${conversation.channelId}\u0000${conversation.id}`;
   const [request, setRequest] = useState<ReplyRequest | null>(null);
   // A reply box opened later for this conversation would apply it again over a sent or saved reply.
@@ -243,11 +241,7 @@ export function ConversationPane({
       replyTo: replyTargetOf(conversation.kind, message, modesOf(message), mode),
     });
   return (
-    <section
-      ref={sectionRef}
-      aria-label="Conversation"
-      className={cn("min-h-0 min-w-0 flex-1 flex-col", className)}
-    >
+    <section aria-label="Conversation" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <PaneHeader edge="detail">
         <Button
           size="icon-xs"
@@ -269,9 +263,8 @@ export function ConversationPane({
         </div>
         <FollowUpsControl
           environmentId={environmentId}
-          conversation={conversation}
           delegations={delegations}
-          selectedDelegationId={selectedDelegationId}
+          expanded={selectedDelegationId !== null}
           onSelect={handlers.onSelectDelegation}
           onClose={onCloseDelegation}
         />
@@ -281,129 +274,83 @@ export function ConversationPane({
           onDiscardDrafts={handlers.onDiscardDrafts}
         />
       </PaneHeader>
-      {shown ? (
-        <ConversationMessages
-          key={conversationKey}
-          environmentId={environmentId}
-          conversation={conversation}
-          delegations={delegations}
-          focus={focus}
-          newSince={newSince}
-          readOnly={readOnly}
-          handlers={handlers}
-          replyModesOf={modesOf}
-          onReply={replyTo}
-          refreshOn={refreshOn}
-        />
-      ) : (
-        <div className="flex-1" />
-      )}
-      <Composer
-        key={`composer\u0000${conversationKey}`}
-        environmentId={environmentId}
-        conversation={conversation}
-        request={request}
-        disabled={readOnly}
-        capabilities={capabilities}
-        onEngage={handlers.onEngage}
-      />
+      <div className="flex min-h-0 flex-1">
+        <div
+          ref={messagePaneRef}
+          className={cn(
+            "min-h-0 min-w-0 flex-1 flex-col",
+            drawer ? "hidden @5xl/inbox:flex" : "flex",
+          )}
+        >
+          {shown ? (
+            <ConversationMessages
+              key={conversationKey}
+              environmentId={environmentId}
+              conversation={conversation}
+              delegations={delegations}
+              focus={focus}
+              newSince={newSince}
+              readOnly={readOnly}
+              handlers={handlers}
+              replyModesOf={modesOf}
+              onReply={replyTo}
+              refreshOn={refreshOn}
+            />
+          ) : (
+            <div className="flex-1" />
+          )}
+          <Composer
+            key={`composer\u0000${conversationKey}`}
+            environmentId={environmentId}
+            conversation={conversation}
+            request={request}
+            disabled={readOnly}
+            capabilities={capabilities}
+            onEngage={handlers.onEngage}
+          />
+        </div>
+        {drawer}
+      </div>
     </section>
   );
 }
 
-/**
- * The conversation's follow-ups and the way to open them. It names what waits on you, else just
- * that there are delegations; their full states are in the menu and on the messages.
- */
 function FollowUpsControl({
   environmentId,
-  conversation,
   delegations,
-  selectedDelegationId,
+  expanded,
   onSelect,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly conversation: InboxConversation;
   readonly delegations: ReadonlyArray<InboxDelegation>;
-  readonly selectedDelegationId: string | null;
+  readonly expanded: boolean;
   readonly onSelect: (delegation: InboxDelegation) => void;
   readonly onClose: () => void;
 }) {
   const blockedThreadIds = useBlockedThreadIds(environmentId);
-  const formatTimestamp = useFormatTimestamp();
-  if (delegations.length === 0) return null;
-  const top = topFollowUp(delegations, blockedThreadIds) ?? delegations[0]!;
-  const active = delegations.some((delegation) => delegation.id === selectedDelegationId);
-  const label = (
-    <>
-      <FollowUpStatus
-        environmentId={environmentId}
-        delegation={top}
-        idle="Delegated"
-        onlyNeedsYou
-      />
-      {delegations.length > 1 ? (
-        <span className="text-muted-foreground/70 tabular-nums">· {delegations.length}</span>
-      ) : null}
-    </>
-  );
-  if (delegations.length === 1) {
-    return (
-      <Button
-        size="xs"
-        variant="ghost"
-        aria-label="Delegation"
-        aria-pressed={active}
-        data-pressed={active ? "" : undefined}
-        onClick={() => (active ? onClose() : onSelect(top))}
-      >
-        {label}
-      </Button>
-    );
-  }
+  const top = topFollowUp(delegations, blockedThreadIds);
+  if (!top) return null;
   return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-label="Delegations"
-            data-pressed={active ? "" : undefined}
-          />
-        }
+    <span className="relative inline-flex shrink-0">
+      <IconAction
+        label="Follow-ups"
+        aria-expanded={expanded}
+        data-pressed={expanded ? "" : undefined}
+        onClick={() => (expanded ? onClose() : onSelect(top))}
       >
-        {label}
-      </MenuTrigger>
-      <MenuPopup align="end">
-        {delegations.toSorted(newestFirst).map((delegation) => (
-          <MenuItem key={delegation.id} onClick={() => onSelect(delegation)}>
-            <span className="flex w-full max-w-80 min-w-0 items-center gap-2">
-              <span className="min-w-0 flex-1 truncate">
-                {delegationPreview(
-                  conversation.name,
-                  delegation.preview,
-                  delegation.thread?.title ?? null,
-                )}
-              </span>
-              <FollowUpStatus environmentId={environmentId} delegation={delegation} />
-              <time
-                dateTime={delegation.createdAt}
-                className="shrink-0 text-xs text-muted-foreground tabular-nums"
-              >
-                {formatTimestamp(delegation.createdAt)}
-              </time>
-            </span>
-          </MenuItem>
-        ))}
-      </MenuPopup>
-    </Menu>
+        <BotIcon />
+      </IconAction>
+      {followUpNeedsYou(top, blockedThreadIds) ? (
+        <span
+          aria-hidden
+          data-follow-up-attention
+          className="pointer-events-none absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-primary ring-2 ring-background"
+        />
+      ) : null}
+    </span>
   );
 }
-
-const newestFirst = (a: InboxDelegation, b: InboxDelegation) =>
-  b.createdAt.localeCompare(a.createdAt);
 
 function useShown(ref: RefObject<HTMLElement | null>): boolean {
   const [shown, setShown] = useState(false);
@@ -590,29 +537,30 @@ function ConversationMessages({
     atBottom.current = isAtBottom(container);
   }, [focus, focusMessageId, loaded, focusShown]);
 
-  const botHandlersByAnchor = new Map(
-    delegations.flatMap((delegation) =>
-      delegation.handler ? [[delegation.anchorMessageId, delegation] as const] : [],
-    ),
-  );
-  const handlerFor = (message: InboxMessage) => {
-    const direct = botHandlersByAnchor.get(message.id);
-    if (direct) return direct.handler?.name ?? null;
-    const root = message.rootId ? botHandlersByAnchor.get(message.rootId) : undefined;
-    return root?.scope === "chain" ? (root.handler?.name ?? null) : null;
-  };
+  const chainedFollowUps = new Map<string, InboxDelegation>();
+  for (const delegation of delegations) {
+    if (delegation.scope !== "chain") continue;
+    const existing = chainedFollowUps.get(delegation.anchorMessageId);
+    if (!existing || (existing.settledAt !== null && delegation.settledAt === null)) {
+      chainedFollowUps.set(delegation.anchorMessageId, delegation);
+    }
+  }
   const toolbarFor = (row: ConversationRow, later: ReadonlyArray<ConversationRow>) => {
     const onDelegate = () =>
       handlers.onDelegate(
         row.message,
         later.map((next) => next.message),
       );
+    const existing =
+      row.delegations.find((delegation) => delegation.settledAt === null) ??
+      row.delegations[0] ??
+      (row.message.rootId ? chainedFollowUps.get(row.message.rootId) : undefined);
     return (
       <MessageToolbar
         message={row.message}
         readOnly={readOnly}
-        handledBy={handlerFor(row.message)}
-        handToBot={handlers.handToBot?.(row.message, onDelegate) ?? null}
+        openFollowUp={existing ? () => handlers.onSelectDelegation(existing) : undefined}
+        handToBot={!existing && !readOnly ? handlers.handToBot?.(row.message, onDelegate) : null}
         replyModes={replyModesOf(row.message)}
         onReply={(mode) => onReply(row.message, mode)}
         onDelegate={onDelegate}
@@ -949,7 +897,7 @@ function MessageToolbar({
   replyModes,
   onReply,
   onDelegate,
-  handledBy,
+  openFollowUp,
   handToBot,
 }: {
   readonly message: InboxMessage;
@@ -957,7 +905,7 @@ function MessageToolbar({
   readonly replyModes: ReadonlyArray<ReplyMode> | null;
   readonly onReply: (mode: ReplyMode | null) => void;
   readonly onDelegate: () => void;
-  readonly handledBy: string | null;
+  readonly openFollowUp: (() => void) | undefined;
   readonly handToBot: ReactNode;
 }) {
   const both = replyModes !== null && replyModes.length > 1;
@@ -976,16 +924,16 @@ function MessageToolbar({
           <MessageSquareReplyIcon />
         </IconAction>
       ) : null}
-      {handledBy === null && handToBot !== null ? (
-        handToBot
-      ) : (
-        <IconAction
-          label={handledBy ? `Handled by ${handledBy}` : "Delegate"}
-          disabled={readOnly || handledBy !== null}
-          onClick={onDelegate}
-        >
+      {openFollowUp ? (
+        <IconAction label="Open follow-up" onClick={openFollowUp}>
           <BotIcon />
         </IconAction>
+      ) : (
+        (handToBot ?? (
+          <IconAction label="Delegate" disabled={readOnly} onClick={onDelegate}>
+            <BotIcon />
+          </IconAction>
+        ))
       )}
       {message.openUrl ? (
         <IconAction

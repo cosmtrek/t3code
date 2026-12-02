@@ -1,42 +1,18 @@
-import { createMemoryHistory } from "@tanstack/react-router";
-import type * as Context from "effect/Context";
-import { EnvironmentId } from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { AppRoot } from "../../AppRoot";
-import { __setClientSettingsForTests } from "../../hooks/useSettings";
-import { getRouter } from "../../router";
-import { useEnvironment } from "../../state/environments";
-import {
-  ENVIRONMENT_ID,
-  installFakeEnvironment,
-  threadWithHistory,
-  type FakeDriver,
-} from "../../../test/fakeEnvironment";
-
 import { render } from "../../../test/render";
 import type { DelegationDetail, InboxMessage } from "../types";
-import { BotFollowUpBadge, DelegationPane } from "./DelegationPane";
-import { DelegationActions } from "./InboxPage";
+import { useQuietThreadShell } from "../../state/entities";
+import { DelegationPane } from "./DelegationPane";
+import { DelegationHeader } from "./InboxPage";
 
-vi.mock(
-  "../../../../../packages/client-runtime/src/connection/driver.ts",
-  async (importOriginal) => {
-    const [actual, { fakeDriver }, Layer] = await Promise.all([
-      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
-      import("../../../test/fakeEnvironment"),
-      import("effect/Layer"),
-    ]);
-    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
-  },
-);
+const environmentId = EnvironmentId.make("env");
 
-vi.mock(import("./InboxPage"), async (original) => ({
+vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
-  InboxPage: ConnectedArchivedFollowUp,
+  useQuietThreadShell: vi.fn(() => null),
 }));
 
 const profile = vi.hoisted(() => ({
@@ -60,8 +36,8 @@ const profile = vi.hoisted(() => ({
 
 vi.mock(import("../useForkResource"), async (original) => ({
   ...(await original()),
-  useForkResource: (() => ({
-    data: profile,
+  useForkResource: ((_: unknown, path: string | null) => ({
+    data: path ? profile : null,
     error: null,
     loading: false,
     refresh: async () => {},
@@ -111,7 +87,7 @@ describe("DelegationPane for a Bot follow-up", () => {
     const onShowMessage = vi.fn();
     await using screen = await render(
       <DelegationPane
-        environmentId={EnvironmentId.make("env")}
+        environmentId={environmentId}
         detail={detail(false)}
         draftReply={null}
         sendingOff={false}
@@ -120,12 +96,15 @@ describe("DelegationPane for a Bot follow-up", () => {
         onDiscardDraft={() => {}}
       />,
     );
-    await screen.getByRole("button", { name: /Ada.*Which one should ship\?/ }).click();
+    await screen.getByRole("button", { name: "From message" }).click();
     expect(onShowMessage).toHaveBeenCalledOnce();
-    const brief = screen.getByRole("region", { name: "Latest brief" });
-    await expect.element(brief.getByText(/The second one is the fix\./)).toBeVisible();
-    await expect.element(brief.getByText("Picked up", { exact: true })).not.toBeInTheDocument();
-    await expect.element(brief.getByRole("link")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Which one should ship?", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("Latest", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText(/The second one is the fix\./)).toBeVisible();
+    await expect.element(screen.getByText("Picked up", { exact: true })).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByText("Worker thread", { exact: true }))
+      .not.toBeInTheDocument();
   });
 
   it("shows initial instructions while waiting for the first brief", async () => {
@@ -139,7 +118,7 @@ describe("DelegationPane for a Bot follow-up", () => {
     };
     await using screen = await render(
       <DelegationPane
-        environmentId={EnvironmentId.make("env")}
+        environmentId={environmentId}
         detail={detail(false)}
         draftReply={null}
         sendingOff={false}
@@ -147,32 +126,34 @@ describe("DelegationPane for a Bot follow-up", () => {
         onDiscardDraft={() => {}}
       />,
     );
-    const brief = screen.getByRole("region", { name: "Latest brief" });
-    await expect.element(brief.getByText("Picked up", { exact: true })).toBeVisible();
-    await expect.element(brief.getByText(item.initialInstructions, { exact: true })).toBeVisible();
-  });
-
-  it("gives the draft badge priority over a completed item", async () => {
-    await using screen = await render(
-      <BotFollowUpBadge delegation={{ handlerStatus: "done", settledAt: null }} hasDraft />,
-    );
-    await expect.element(screen.getByText("Needs you", { exact: true })).toBeVisible();
-    await expect.element(screen.getByText("Done", { exact: true })).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Latest", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText(item.initialInstructions, { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("Picked up", { exact: true })).not.toBeInTheDocument();
   });
 
   it("asks for the draft as an approval, and edits it in the reply box", async () => {
     const onSendDraft = vi.fn(async () => null);
     await using screen = await render(
       <DelegationPane
-        environmentId={EnvironmentId.make("env")}
+        environmentId={environmentId}
         detail={detail(true)}
         draftReply={{ text: "The second build.", target: "Replying to Ada: Which one…" }}
         sendingOff={false}
+        onShowMessage={vi.fn()}
         onSendDraft={onSendDraft}
         onDiscardDraft={() => {}}
       />,
     );
-    const draft = screen.getByRole("region", { name: "Draft reply" });
+    const draft = screen.getByRole("region", { name: "Draft" });
+    const source = screen.getByRole("button", { name: "From message" });
+    const latest = screen.getByText("Latest", { exact: true });
+    await expect.element(latest).toBeVisible();
+    expect(draft.element().compareDocumentPosition(source.element())).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(source.element().compareDocumentPosition(latest.element())).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     await expect.element(draft.getByText("Needs you", { exact: true })).not.toBeInTheDocument();
     await expect.element(draft.getByText("Replying to Ada: Which one…")).toBeVisible();
     await draft.getByRole("button", { name: "Send" }).click();
@@ -185,21 +166,16 @@ describe("DelegationPane for a Bot follow-up", () => {
   });
 });
 
-const archivedThread = {
-  ...threadWithHistory("settled-follow-up", 1),
-  olderSettled: true as const,
-};
-const settledAgentDetail: DelegationDetail = {
+const agentDetail: DelegationDetail = {
   ...detail(false),
   delegation: {
     ...detail(false).delegation,
     handler: null,
-    settledAt: "2026-11-30T10:05:00.000Z",
     thread: {
-      threadId: archivedThread.id,
+      threadId: "agent",
       projectId: "p",
-      title: archivedThread.title,
-      status: "archived",
+      title: "Agent thread",
+      status: "idle",
       createdAt: message.createdAt,
       detachedAt: null,
       runCompletedAt: null,
@@ -210,57 +186,52 @@ const settledAgentDetail: DelegationDetail = {
 function AgentPane({ detail }: { readonly detail: DelegationDetail }) {
   return (
     <DelegationPane
-      environmentId={ENVIRONMENT_ID}
+      environmentId={environmentId}
       detail={detail}
       draftReply={null}
       sendingOff={false}
+      onShowMessage={vi.fn()}
       onSendDraft={async () => null}
       onDiscardDraft={vi.fn()}
     />
   );
 }
 
-function ConnectedArchivedFollowUp() {
-  const environment = useEnvironment(ENVIRONMENT_ID);
-  return environment?.connection.phase === "connected" ? (
-    <section aria-label="Archived delegation" className="flex min-h-0 flex-1 flex-col">
-      <AgentPane detail={settledAgentDetail} />
-    </section>
-  ) : (
-    <div />
-  );
-}
-
 describe("DelegationPane for an agent follow-up", () => {
-  it("loads settled chat history without an active shell", async () => {
-    using _environment = installFakeEnvironment([archivedThread]);
-    __setClientSettingsForTests({
-      ...DEFAULT_CLIENT_SETTINGS,
-      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-    });
-    const router = getRouter(createMemoryHistory({ initialEntries: ["/inbox"] }));
-    await router.load();
-    await using screen = await render(<AppRoot router={router} />, {
-      // AppRoot brings its own router.
-      router: false,
-    });
-    const panel = screen.getByRole("region", { name: "Archived delegation" });
-    await expect.element(panel).toBeVisible();
-    await expect.element(panel.getByText("The thread was deleted.")).not.toBeInTheDocument();
-    await expect.element(panel.getByText("settled-follow-up: question 0")).toBeVisible();
-    await expect
-      .element(panel.getByText("Answer 0 for settled-follow-up.", { exact: false }))
-      .toBeVisible();
-  });
+  it.each([
+    ["Approval", "Review approval", { hasPendingApprovals: true }],
+    ["Input", "Answer in thread", { hasPendingUserInput: true }],
+  ] as const)(
+    "pins a %s card above the message and opens the thread to act",
+    async (title, action, pending) => {
+      vi.mocked(useQuietThreadShell).mockReturnValue({
+        id: ThreadId.make("agent"),
+        ...pending,
+      } as ReturnType<typeof useQuietThreadShell>);
+      try {
+        await using screen = await render(<AgentPane detail={agentDetail} />);
+        const card = screen.getByRole("region", { name: title });
+        const link = card.getByRole("link", { name: action });
+        await expect.element(link).toHaveAttribute("href", "/env/agent");
+        const source = screen.getByRole("button", { name: "From message" });
+        expect(card.element().compareDocumentPosition(source.element())).toBe(
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+        await expect.element(screen.getByText("Latest", { exact: true })).not.toBeInTheDocument();
+      } finally {
+        vi.mocked(useQuietThreadShell).mockReturnValue(null);
+      }
+    },
+  );
 
   it("shows the deletion notice when the server marks the link deleted", async () => {
     await using screen = await render(
       <AgentPane
         detail={{
-          ...settledAgentDetail,
+          ...agentDetail,
           delegation: {
-            ...settledAgentDetail.delegation,
-            thread: { ...settledAgentDetail.delegation.thread!, status: "deleted" },
+            ...agentDetail.delegation,
+            thread: { ...agentDetail.delegation.thread!, status: "deleted" },
           },
         }}
       />,
@@ -269,66 +240,51 @@ describe("DelegationPane for an agent follow-up", () => {
   });
 });
 
-describe("Delegation pane header actions", () => {
+describe("Delegation pane header", () => {
   it.each([
     {
-      detail: settledAgentDetail,
-      settled: true,
-      label: "Reopen",
-      menuItems: ["Open thread", "Jump to message", "Copy messages", "Hand to Bot"],
+      delegation: { ...agentDetail.delegation, settledAt: "2026-11-30T10:05:00.000Z" },
+      action: "Reopen",
+      open: "Open thread",
+      name: "Agent thread",
+      href: "/env/agent",
     },
     {
-      detail: detail(false),
-      settled: false,
-      label: "Settle",
-      menuItems: ["Open in Bot", "Copy messages"],
+      delegation: { ...detail(true).delegation, handlerStatus: "done" as const },
+      action: "Settle",
+      open: "Open in Bot",
+      name: "Ops",
+      href: "/bots?environmentId=env&botId=ops",
     },
   ])(
-    "shows three icons and the expected menu for $label",
-    async ({ detail, settled, label, menuItems }) => {
-      const onJumpToMessage = vi.fn();
+    "shows only the handler name and three icon actions for $name",
+    async ({ delegation, action, open, name, href }) => {
       const onSettle = vi.fn();
       const onClose = vi.fn();
       await using screen = await render(
-        <DelegationActions
-          environmentId={ENVIRONMENT_ID}
-          detail={detail}
-          settled={settled}
-          onJumpToMessage={onJumpToMessage}
-          handoff={{
-            handlers: { default: null, bots: [{ id: "ops", name: "Ops", paused: false }] },
-            pending: false,
-            onHandOff: vi.fn(),
-            onAddNote: vi.fn(),
-          }}
+        <DelegationHeader
+          environmentId={environmentId}
+          delegation={delegation}
           onSettle={onSettle}
           onClose={onClose}
         />,
       );
-      const buttons = screen.getByRole("button");
-      await expect.element(buttons).toHaveLength(3);
-      expect(buttons.elements().map((button) => button.textContent)).toEqual(["", "", ""]);
-      await screen.getByRole("button", { name: label }).click();
-      expect(onSettle).toHaveBeenCalledWith(!settled);
-      await screen.getByRole("button", { name: "Close delegation" }).click();
+      const banner = screen.getByRole("banner");
+      await expect.element(banner.getByRole("heading", { name })).toBeVisible();
+      expect(banner.element().textContent ?? "").not.toMatch(
+        /Needs you|Working|Done|Waiting|Draft/,
+      );
+      const link = banner.getByRole("link", { name: open });
+      await expect.element(link).toHaveAttribute("href", href);
+      const buttons = banner.getByRole("button");
+      await expect.element(buttons).toHaveLength(2);
+      expect([link.element(), ...buttons.elements()].map((element) => element.textContent)).toEqual(
+        ["", "", ""],
+      );
+      await banner.getByRole("button", { name: action }).click();
+      expect(onSettle).toHaveBeenCalledWith(action === "Settle");
+      await banner.getByRole("button", { name: "Close delegation" }).click();
       expect(onClose).toHaveBeenCalledOnce();
-
-      await screen.getByRole("button", { name: "Delegation actions" }).click();
-      const menu = page.getByRole("menu");
-      await expect.element(menu).toBeVisible();
-      expect(
-        menu
-          .getByRole("menuitem")
-          .elements()
-          .map((item) => item.textContent),
-      ).toEqual(menuItems);
-      await expect
-        .element(menu.getByRole("menuitem", { name: /Delegate again/ }))
-        .not.toBeInTheDocument();
-      if (settled) {
-        await menu.getByRole("menuitem", { name: "Jump to message" }).click();
-        expect(onJumpToMessage).toHaveBeenCalledOnce();
-      }
     },
   );
 });

@@ -8,10 +8,10 @@ import {
   anchorOf,
   conversationRows,
   delegationForConversationSelect,
-  delegationPreview,
   draftReplyMode,
   emptyListTitle,
   followUpMarkerState,
+  followUpNeedsYou,
   gistOf,
   lastMessageLine,
   looksLikeMarkdown,
@@ -61,16 +61,15 @@ describe("followUpMarkerState", () => {
     lastSentAt: null,
     settledAt: null,
   };
-  const quiet = { blocked: false, working: false };
+  const quiet = null;
 
-  it("says Needs you for a draft, an unseen result, or a thread blocked on the user", () => {
+  it("says Needs you for a draft or a thread blocked on the user", () => {
     expect(followUpMarkerState({ ...base, hasDraft: true }, quiet)).toBe("needs-you");
-    expect(followUpMarkerState({ ...base, agentUnseen: true }, quiet)).toBe("needs-you");
-    expect(followUpMarkerState(base, { blocked: true, working: false })).toBe("needs-you");
+    expect(followUpMarkerState(base, "approval")).toBe("needs-you");
   });
 
   it("says Working while the thread runs, Done once replied or settled", () => {
-    expect(followUpMarkerState(base, { blocked: false, working: true })).toBe("working");
+    expect(followUpMarkerState(base, "working")).toBe("working");
     expect(followUpMarkerState({ ...base, lastSentAt: "2026-11-30T11:00:00.000Z" }, quiet)).toBe(
       "done",
     );
@@ -81,11 +80,17 @@ describe("followUpMarkerState", () => {
       ),
     ).toBe("done");
     expect(followUpMarkerState(base, quiet)).toBe("delegated");
+    expect(
+      followUpMarkerState(
+        { ...base, thread: { ...thread, runCompletedAt: "2026-11-30T11:00:00.000Z" } },
+        quiet,
+      ),
+    ).toBe("done");
   });
 
   it("ignores a detached thread's status", () => {
     const detached = { ...base, thread: { ...thread, detachedAt: "2026-11-30T11:00:00.000Z" } };
-    expect(followUpMarkerState(detached, { blocked: true, working: true })).toBe("delegated");
+    expect(followUpMarkerState(detached, "input")).toBe("delegated");
   });
 
   it("folds notebook status with draft and settlement precedence", () => {
@@ -118,13 +123,14 @@ describe("needsYou", () => {
   const delegation = (agentUnseen: boolean, hasDraft: boolean) => ({
     agentUnseen,
     hasDraft,
+    settledAt: null,
     thread: null,
   });
 
-  it("is an unread DM, a mention, or a delegation that left a result or a draft", () => {
+  it("includes unread DMs, mentions, and drafts, and excludes unseen results", () => {
     expect(needsYou(conversation({ kind: "dm", unread: true }), [])).toBe(true);
     expect(needsYou(conversation({ mentioned: true }), [])).toBe(true);
-    expect(needsYou(conversation({}), [delegation(true, false)])).toBe(true);
+    expect(needsYou(conversation({}), [delegation(true, false)])).toBe(false);
     expect(needsYou(conversation({}), [delegation(false, true)])).toBe(true);
   });
 
@@ -132,6 +138,7 @@ describe("needsYou", () => {
     const handoff = {
       handler: { kind: "bot" as const, id: "bot", name: "Bot" },
       agentUnseen: true,
+      settledAt: null,
       hasDraft: false,
       thread: { threadId: "agent", detachedAt: null } as InboxDelegation["thread"],
     };
@@ -143,22 +150,30 @@ describe("needsYou", () => {
     const thread = (detachedAt: string | null) =>
       ({ threadId: "t", detachedAt }) as InboxDelegation["thread"];
     const blocked = new Set(["t"]);
-    const live = { agentUnseen: false, hasDraft: false, thread: thread(null) };
+    const live = { settledAt: null, hasDraft: false, thread: thread(null) };
     const detached = {
-      agentUnseen: false,
-      hasDraft: false,
+      ...live,
       thread: thread("2026-11-26T00:00:00Z"),
     };
     expect(needsYou(conversation({}), [live], blocked)).toBe(true);
     expect(needsYou(conversation({}), [live], new Set())).toBe(false);
     expect(needsYou(conversation({}), [detached], blocked)).toBe(false);
+    expect(
+      needsYou(conversation({}), [{ ...live, hasDraft: true, settledAt: "then" }], blocked),
+    ).toBe(false);
+    for (const status of ["approval", "input", "request", "limited", "failed"] as const) {
+      expect(followUpNeedsYou(live, status)).toBe(true);
+    }
+    for (const status of ["working", "waiting", "ready"] as const) {
+      expect(followUpNeedsYou(live, status)).toBe(false);
+    }
   });
 
   it("includes a muted unread DM only when a mention or delegation needs you", () => {
     const mutedDm = conversation({ kind: "dm", unread: true, muted: true });
     expect(needsYou(mutedDm, [])).toBe(false);
     expect(needsYou({ ...mutedDm, mentioned: true }, [])).toBe(true);
-    expect(needsYou(mutedDm, [delegation(true, false)])).toBe(true);
+    expect(needsYou(mutedDm, [delegation(false, true)])).toBe(true);
   });
 
   it("is not group chatter or a delegation still working", () => {
@@ -201,11 +216,12 @@ describe("delegationForConversationSelect", () => {
       ...extra,
     }) as InboxDelegation;
 
-  it("restores the remembered delegation for the conversation even when it does not need you", () => {
+  it("restores a remembered follow-up only while it needs you", () => {
     const delegations = [delegation("d1", "conv-a"), delegation("d2", "conv-a")];
-    expect(delegationForConversationSelect(delegations, "conv-a", "d2")?.id).toBe("d2");
+    expect(delegationForConversationSelect(delegations, "conv-a", "d2")).toBeNull();
     expect(delegationForConversationSelect(delegations, "conv-b", undefined)).toBeNull();
-    expect(delegationForConversationSelect(delegations, "conv-a", "d2")?.id).toBe("d2");
+    const ready = delegations.map((delegation) => ({ ...delegation, hasDraft: true }));
+    expect(delegationForConversationSelect(ready, "conv-a", "d2")?.id).toBe("d2");
   });
 
   it("falls back to an open follow-up that needs you when nothing is remembered or it is gone", () => {
@@ -216,6 +232,8 @@ describe("delegationForConversationSelect", () => {
     ];
     expect(delegationForConversationSelect(delegations, "conv-a", undefined)?.id).toBe("d2");
     expect(delegationForConversationSelect(delegations, "conv-a", "missing")?.id).toBe("d2");
+    expect(delegationForConversationSelect(delegations, "conv-a", "d1")?.id).toBe("d2");
+    expect(delegationForConversationSelect(delegations, "conv-a", "d3")?.id).toBe("d2");
     expect(delegationForConversationSelect(delegations, "conv-a", "other-conv-id")?.id).toBe("d2");
   });
 
@@ -497,18 +515,6 @@ describe("matchesFilter", () => {
     ["dm", undefined, false],
   ] as const)("%s takes a %s conversation: %s", (filter, kind, expected) => {
     expect(matchesFilter(filter, kind)).toBe(expected);
-  });
-});
-
-describe("delegationPreview", () => {
-  it.each([
-    ["Jordan Lee", "Jordan Lee: Hey there", null, "Hey there"],
-    ["Jordan Lee", null, "Jordan Lee: Hey, the nightly export job", "Hey, the nightly export job"],
-    ["Platform team", "Priya Shah: hi", null, "Priya Shah: hi"],
-    ["Platform team", null, null, "Delegated messages"],
-    ["Platform team", "  ", "  ", "Delegated messages"],
-  ])("formats preview for %s", (conversationName, preview, threadTitle, expected) => {
-    expect(delegationPreview(conversationName, preview, threadTitle)).toBe(expected);
   });
 });
 

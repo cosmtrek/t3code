@@ -93,8 +93,8 @@ and mention summary. The other routes go through the same layers. `conversation`
 of a conversation's messages for the chat view. `delegation` reads what a delegation covers: a
 reply thread through `?root=`, or a range by paging the conversation back to its first message.
 `delegate` ends in `launchThread`, in the checkout the dialog chose; `send` ends in the adapter's
-`POST /messages`. The conversation with the agent has no inbox route: the delegation view embeds
-the thread's own chat, so requests, approvals, and launched threads read as they do in the thread.
+`POST /messages`. The delegation drawer links to the thread's own chat for Agent requests and
+approvals, or to the Bot chat for a Bot's worker threads.
 
 ## Change signals
 
@@ -163,13 +163,10 @@ last looked. Each mark moves forward only and compares with one kind of time:
 
 The client reports reads; fetching never does, since polls and background tabs fetch too. A
 message that arrives while a conversation is open stays unread until the user acts on it again.
-The badge counts unmuted unread DMs, conversations with an unread mention, and unseen agent
-results; groups with only new messages show in Unread but are not counted. It means "waiting on
-me". The sidebar's Inbox group follows the list's Needs you rule: a muted DM qualifies only when
-it mentions the user or has a follow-up waiting on them. The overview sends each channel's
-candidates (`attention`: the badge's conversations and those with an open follow-up, with those
-follow-ups) and the client applies it, because a follow-up's blocked thread is client state. It
-shows the first three, follow-ups first, then DMs, then mentions.
+The overview count includes unmuted unread DMs, unread mentions, and unsettled drafts, once per
+conversation. It also sends candidate conversations and their open follow-ups in `attention`.
+The sidebar applies the Inbox Needs you rule to those candidates and adds blocked Agent threads
+using live client state. It shows the first three, follow-ups first, then DMs, then mentions.
 
 The Unread view follows the chat app instead: a muted conversation shows there only when it
 mentions me, and the tab counts unread messages, using the adapter's `unreadCount` and 1 when it

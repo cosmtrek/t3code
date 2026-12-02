@@ -48,8 +48,8 @@ import { useQuietThreadShells } from "../../state/entities";
 import { environmentThreadShells } from "../../state/threads";
 import { CreateBotDialog, rememberBot } from "../bot/BotsPage";
 import { FollowUpStatus } from "../inbox/InboxList";
-import { NEEDS_YOU_STATUSES, SIDEBAR_STATUS, StatusLabel } from "../inbox/DelegationPane";
-import { agoLabel, lastMessageLine, minuteToMs } from "../inbox/inboxView";
+import { SIDEBAR_STATUS, StatusLabel } from "../inbox/DelegationPane";
+import { NEEDS_YOU_STATUSES, agoLabel, lastMessageLine, minuteToMs } from "../inbox/inboxView";
 import { useInboxOverviews } from "../inbox/useInboxOverviews";
 import { UnreadCount } from "../presentation";
 import { useBotListings } from "../bot/botListings";
@@ -714,11 +714,7 @@ function InboxGroup({ inScope }: { readonly inScope: (environmentId: Environment
               title={item.conversation.name}
               status={
                 item.followUp ? (
-                  <FollowUpStatus
-                    environmentId={item.environmentId}
-                    delegation={item.followUp}
-                    onlyNeedsYou
-                  />
+                  <FollowUpStatus environmentId={item.environmentId} delegation={item.followUp} />
                 ) : item.conversation.unread ? (
                   <UnreadCount
                     count={Math.max(item.conversation.unreadCount ?? 1, 1)}

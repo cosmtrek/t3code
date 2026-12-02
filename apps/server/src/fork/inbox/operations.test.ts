@@ -619,6 +619,58 @@ describe("inbox listing", () => {
     }),
   );
 
+  it.effect("counts outstanding drafts once per listed conversation in the overview", () =>
+    Effect.gen(function* () {
+      const h = yield* harness(() => [
+        {
+          id: "dm",
+          kind: "dm",
+          messages: [
+            { id: "first", minute: 1, author: THEM },
+            { id: "second", minute: 2, author: THEM },
+          ],
+        },
+        { id: "drafted", messages: [{ id: "draft", minute: 3, author: ME }] },
+        { id: "done", messages: [{ id: "result", minute: 4, author: ME }] },
+        { id: "working", messages: [{ id: "task", minute: 5, author: ME }] },
+      ]);
+      const first = yield* linkThread(h, "dm", "first", "first", 1);
+      const second = yield* linkThread(h, "dm", "second", "second", 2);
+      const drafted = yield* linkThread(h, "drafted", "draft", "draft", 3);
+      yield* linkThread(h, "done", "result", "done", 4);
+      yield* linkThread(h, "working", "task", "working", 5);
+      h.shells.set("done", {
+        ...idleShell("done"),
+        status: "completed",
+        latestRunCompletedAt: DateTime.makeUnsafe(at(6)),
+      });
+      h.shells.set("working", { ...idleShell("working"), status: "running" });
+      for (const { dir } of [first, second, drafted]) {
+        yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "draft.md"), "Draft.\n"));
+      }
+      const overview = () =>
+        h.inbox.overview().pipe(
+          Effect.provide(h.layer),
+          Effect.map(({ channels }) => channels.find(({ id }) => id === h.channelId)),
+        );
+      const summary = yield* overview();
+      expect(summary?.attention?.delegations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ conversationId: "done", agentUnseen: true, hasDraft: false }),
+          expect.objectContaining({
+            conversationId: "working",
+            thread: expect.objectContaining({ status: "running" }),
+          }),
+        ]),
+      );
+      expect(summary?.unreadCount).toBe(2);
+      yield* h.inbox
+        .settle({ channelId: h.channelId, delegationId: drafted.delegationId, settled: true })
+        .pipe(Effect.provide(h.layer));
+      expect((yield* overview())?.unreadCount).toBe(1);
+    }),
+  );
+
   it.effect(
     "settling drops a delegation's signals and settles its thread; delegating reopens it",
     () =>

@@ -3,7 +3,6 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { toastManager } from "../../components/ui/toast";
 import { forkRequest } from "../forkApiAccess";
 import type { DelegationDetail, InboxConversation, InboxDelegation } from "../types";
-import { messagesAsText } from "./inboxView";
 
 export const delegationPath = (channelId: string, delegationId: string) =>
   `/inbox/delegation?${new URLSearchParams({ channelId, delegationId }).toString()}`;
@@ -74,15 +73,6 @@ export async function settleDelegation(
   } catch (error) {
     fail(settled ? "Could not settle the follow-up" : "Could not reopen the follow-up", error);
     return false;
-  }
-}
-
-export async function copyDelegationContext(detail: DelegationDetail) {
-  try {
-    await navigator.clipboard.writeText(messagesAsText(detail.conversation.name, detail.messages));
-    toastManager.add({ type: "success", title: "Copied the messages" });
-  } catch (error) {
-    fail("Could not copy the messages", error);
   }
 }
 

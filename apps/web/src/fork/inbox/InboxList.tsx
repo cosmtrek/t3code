@@ -2,13 +2,9 @@ import { LegendList } from "@legendapp/list/react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   BellOffIcon,
-  BotIcon,
-  CheckIcon,
-  CircleCheckIcon,
   CopyIcon,
   EllipsisIcon,
   MessagesSquareIcon,
-  PencilLineIcon,
   UserIcon,
   UsersIcon,
   Trash2Icon,
@@ -20,17 +16,16 @@ import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn } from "../../lib/utils";
-import { BotAvatar } from "../bot/BotAvatar";
 import { UnreadCount } from "../presentation";
 import type { ConversationKind, InboxConversation, InboxDelegation } from "../types";
 import {
   agoLabel,
-  followUpMarkerState,
+  followUpNeedsYou,
   lastMessageLine,
   minuteToMs,
   nameOrUnknown,
 } from "./inboxView";
-import { FollowUpStateWord, StatusLabel, ThreadStatus } from "./DelegationPane";
+import { SIDEBAR_STATUS, useFollowUpThreadStatus } from "./DelegationPane";
 import { copyConversationId } from "./itemActions";
 
 const KIND_ICONS: Readonly<
@@ -94,51 +89,21 @@ export function ConversationMenu({
   );
 }
 
-/**
- * A follow-up's state as the sidebar words a thread: its live status, else what it left. With
- * `onlyNeedsYou` (list rows, the conversation header) it shows only what waits on the user, so
- * work in progress and finished work stay in the chat's marker and the thread itself.
- */
 export function FollowUpStatus({
   environmentId,
   delegation,
-  idle = null,
-  onlyNeedsYou = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly delegation: InboxDelegation;
-  readonly idle?: string | null;
-  readonly onlyNeedsYou?: boolean;
 }) {
-  if (delegation.handler) {
-    // A bot's state never comes from a thread, so the marker's fold needs no live status.
-    const state = followUpMarkerState(delegation, { blocked: false, working: false });
-    return (
-      <span className="inline-flex max-w-40 min-w-0 shrink-0 items-center gap-1.5 text-xs">
-        <BotAvatar name={delegation.handler.name} size="sm" />
-        <span className="min-w-0 truncate text-muted-foreground">{delegation.handler.name}</span>
-        <span aria-hidden className="text-muted-foreground/70">
-          ·
-        </span>
-        <FollowUpStateWord state={state} />
-      </span>
-    );
+  const status = useFollowUpThreadStatus(environmentId, delegation);
+  if (!followUpNeedsYou(delegation, status)) return null;
+  if (delegation.hasDraft) {
+    return <span className="shrink-0 text-xs font-medium text-success">Draft</span>;
   }
-  const live =
-    delegation.thread !== null && delegation.thread.detachedAt === null ? delegation.thread : null;
-  const outcome = (
-    <DelegationOutcome delegation={delegation} idle={idle} onlyNeedsYou={onlyNeedsYou} />
-  );
-  return live && delegation.settledAt === null ? (
-    <ThreadStatus
-      environmentId={environmentId}
-      thread={live}
-      fallback={outcome}
-      onlyNeedsYou={onlyNeedsYou}
-    />
-  ) : (
-    outcome
-  );
+  if (status === null || status === "ready") return null;
+  const { label, className } = SIDEBAR_STATUS[status];
+  return <span className={cn("shrink-0 text-xs font-medium", className)}>{label}</span>;
 }
 
 function ConversationRow({
@@ -179,27 +144,27 @@ function ConversationRow({
               <ConversationKindIcon kind={conversation.kind} />
               <span className="truncate">{nameOrUnknown(conversation.name)}</span>
             </span>
-            <span className="ms-auto shrink-0 text-xs text-muted-foreground/70 tabular-nums pointer-fine:group-focus-within/row:invisible pointer-fine:group-hover/row:invisible pointer-fine:group-has-data-popup-open/row:invisible">
-              {agoLabel(conversation.lastActivityAt, now)}
+            <span className="ms-auto flex shrink-0 items-center gap-1.5">
+              {followUp ? (
+                <FollowUpStatus environmentId={environmentId} delegation={followUp} />
+              ) : null}
+              {badge > 0 ? <UnreadCount count={badge} muted={conversation.muted} /> : null}
+              {conversation.muted ? (
+                <BellOffIcon
+                  className="size-3.5 shrink-0 text-muted-foreground/70"
+                  aria-label="Muted"
+                />
+              ) : null}
+              <span className="text-xs text-muted-foreground/70 tabular-nums pointer-fine:group-focus-within/row:invisible pointer-fine:group-hover/row:invisible pointer-fine:group-has-data-popup-open/row:invisible">
+                {agoLabel(conversation.lastActivityAt, now)}
+              </span>
             </span>
           </span>
-          <span className="flex min-w-0 items-center gap-2 text-xs">
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">
-              {conversation.mentioned ? (
-                <span className="font-medium text-primary">[@you] </span>
-              ) : null}
-              {lastMessageLine(conversation)}
-            </span>
-            {followUp ? (
-              <FollowUpStatus environmentId={environmentId} delegation={followUp} onlyNeedsYou />
+          <span className="truncate text-xs text-muted-foreground">
+            {conversation.mentioned ? (
+              <span className="font-medium text-primary">[@you] </span>
             ) : null}
-            {badge > 0 ? <UnreadCount count={badge} muted={conversation.muted} /> : null}
-            {conversation.muted ? (
-              <BellOffIcon
-                className="size-3.5 shrink-0 text-muted-foreground/70"
-                aria-label="Muted"
-              />
-            ) : null}
+            {lastMessageLine(conversation)}
           </span>
         </button>
         {/* Takes the time's place on hover; touch has the open conversation's menu. */}
@@ -263,45 +228,4 @@ export function ConversationList({
       className={LIST_CLASS}
     />
   );
-}
-
-/**
- * What a finished delegation left for the user: a draft to send, a result not yet seen (Done, as
- * the sidebar marks an unread thread), or, unless only what needs you is asked for, the reply
- * already sent or its settling.
- */
-function DelegationOutcome({
-  delegation,
-  idle = null,
-  onlyNeedsYou,
-}: {
-  readonly delegation: Pick<
-    InboxDelegation,
-    "agentUnseen" | "hasDraft" | "lastSentAt" | "settledAt"
-  >;
-  /** Shown when it left nothing else to show. */
-  readonly idle?: string | null;
-  readonly onlyNeedsYou: boolean;
-}) {
-  const idleLabel =
-    idle === null ? null : (
-      <StatusLabel icon={BotIcon} label={idle} className="text-muted-foreground" />
-    );
-  if (delegation.settledAt !== null) {
-    return onlyNeedsYou ? (
-      idleLabel
-    ) : (
-      <StatusLabel icon={CircleCheckIcon} label="Settled" className="text-muted-foreground" />
-    );
-  }
-  if (delegation.hasDraft) {
-    return <StatusLabel icon={PencilLineIcon} label="Draft" className="text-success" />;
-  }
-  if (delegation.agentUnseen) {
-    return <StatusLabel icon={CircleCheckIcon} label="Done" className="text-success-foreground" />;
-  }
-  if (!onlyNeedsYou && delegation.lastSentAt !== null) {
-    return <StatusLabel icon={CheckIcon} label="Replied" className="text-muted-foreground" />;
-  }
-  return idleLabel;
 }

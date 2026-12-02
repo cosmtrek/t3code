@@ -64,6 +64,31 @@ describe("attentionItems", () => {
     expect(ids(attentionItems([working], new Map([[ENV, new Set(["t"])]])))).toEqual(["c"]);
   });
 
+  it("counts each conversation once and ignores quiet or settled follow-ups", () => {
+    const bot = { kind: "bot", id: "b", name: "Ops" } as const;
+    const result = attentionItems(
+      [
+        inbox(
+          [
+            conversation("dm", 4, { kind: "dm", unread: true }),
+            conversation("unseen", 3, {}),
+            conversation("waiting", 2, {}),
+            conversation("settled", 1, {}),
+          ],
+          [
+            followUp("dm", { hasDraft: true, handler: bot }),
+            followUp("dm", { id: "second", hasDraft: true }),
+            followUp("unseen", { agentUnseen: true }),
+            followUp("waiting", { handler: bot, handlerStatus: "waiting" }),
+            followUp("settled", { hasDraft: true, settledAt: "2026-11-27T10:00:00Z" }),
+          ],
+        ),
+      ],
+      new Map(),
+    );
+    expect(ids(result)).toEqual(["dm"]);
+  });
+
   it("skips a channel whose listing is not read yet", () => {
     expect(
       attentionItems(

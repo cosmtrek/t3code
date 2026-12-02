@@ -40,18 +40,12 @@ list of follow-ups beside the conversation list, or tabs over the one list.
 
 A follow-up (code: delegation) is a set of messages someone handles for the user. **Delegate**
 starts an Agent thread with the messages and the project as context. **Hand to Bot** gives the
-messages to a [Bot](#bot-follow-ups). Each action creates a marker on the first message and opens
-the same follow-up panel.
+messages to a [Bot](#bot-follow-ups). Both actions are in the Bot icon menu on the message.
+Each creates a marker under the first message. The marker and the message's Bot icon open its
+follow-up in the same drawer.
 
-```text
-following up ──► needs you (result, draft, question) ──► settled
-      ▲                                                     │
-      └──────────────────── un-settle ◄─────────────────────┘
-```
-
-- Done is T3 Code's **Settle**, the same word and icons as a thread's. Only the user settles a
-  follow-up; sending a reply does not, since "looking into it" ends nothing. The draft offers
-  **Send and settle** beside Send.
+- **Settle** closes the follow-up and its drawer. The draft editor offers **Send and settle** beside
+  **Send**. Sending alone keeps the follow-up open.
 - Settling an Agent follow-up also settles its thread. Un-settling, or following up the same message
   again, reopens the follow-up and leaves the thread alone.
 - A settled follow-up leaves every signal and the listing's thread reads, and stays as history in
@@ -59,10 +53,9 @@ following up ──► needs you (result, draft, question) ──► settled
 
 ### Bot follow-ups
 
-Use **Hand to Bot** on a message to create a follow-up. The channel's mention bot is the default,
-or its only enabled bot when nobody handles mentions. The menu lets you pick another enabled bot
-or add a note. You can hand an existing Agent follow-up to a bot from its panel. The Agent threads
-stay linked and the bot can read them. A bot follow-up can have its own worker threads.
+Choose a bot from the message's Bot menu, or use **Add instructions…** to include a note.
+**Delegate to thread…** starts a follow-up with an Agent. Once the message has a follow-up, the
+same icon opens its drawer. **Open in Bot** leads to the Bot chat and its worker threads.
 
 The bot's draft appears both in the Inbox reply box and as a send approval in the Bot chat. A new
 draft replaces the previous approval. You can edit and send from Inbox or approve the draft as
@@ -75,51 +68,32 @@ notebook leaves the Inbox follow-up open for you to settle.
 
 The inbox is one list with no view tabs. It has two groups, each in the chat app's order:
 
-- **Needs you**: an unread DM, a mention of you, or an open follow-up with a result, a draft, or
-  a thread blocked on you (Input, an approval, a guest's request, as the sidebar shows it).
-- **Others**: everything else, including follow-ups still working.
+- **Needs you** is an unmuted unread DM, an unread mention, or a conversation with an unsettled
+  follow-up that needs the user. Bot follow-ups qualify with a Draft. Agent follow-ups qualify
+  with a Draft or the linked thread's Approval, Input, Request, Limited, or Failed state.
+- **Others** includes Working and Done follow-ups without a draft.
 
-A heading names each group when both have rows. A conversation opened from Needs you stays there
-while it is open, so reading it does not move it under the pointer. The filter menu narrows by
-kind (DMs, groups, topic groups).
+A heading names each group when both have rows. A conversation opened from Needs you keeps its
+place while open. The sidebar counts qualifying conversations once each. The filter menu narrows
+the list by kind (DMs, groups, topic groups).
 
-A follow-up's states fall in three kinds: waiting on you (Input, Approval, Request, Failed,
-Limited, a Draft, or Done for a result not yet seen), in progress (Working, Waiting), and finished
-(Replied, Settled). The words and colors are the sidebar's. Each place shows the kind it answers
-for, from one definition that also decides Needs you:
-
-- A list row and the conversation header show only what waits on you; otherwise the row shows
-  nothing and the header shows "Delegated", with a count when there are several.
-- The header's menu shows every state. The marker on the message folds them into one word:
-  Needs you, Working, or Done ("Delegated" before anything happened).
-- T3 Code's own thread status (sidebar, the thread's header and chat) is left as it is.
-
-Opening a conversation reads it. There is no mark read or unread, per row or for the whole list:
-the user never used them, and the Needs you group already says what is left.
+A list row shows one word for a follow-up that needs the user. The message preview takes the whole
+second line. Opening a conversation reads it. The message marker shows who handles it and a short
+state. A Bot icon next to the conversation menu toggles the drawer when there are unsettled
+follow-ups. Its corner dot signals that at least one follow-up needs the user.
 
 ### Where things open
 
-- Opening a conversation from anywhere lands at the reading position: the first unread message,
-  else the bottom. It never jumps to an old follow-up's first message.
-- A follow-up shows twice in the chat, each with its own job: a marker that leads the row under
-  its first message, ahead of the reactions and the same height as them (a soft-surface pill: the
-  bot or agent, its state, a chevron), and a side panel that holds its draft, questions, and agent
-  chat. A Bot follow-up's panel reads top to bottom as the message it came from, the draft that
-  needs you, then the bot's status with a way to continue in the Bot. The panel is not
-  permanent: it opens with the conversation when a follow-up needs you and there is room for
-  both, from the marker, or from the header, and the user can close it. Without room for both,
-  the chat opens first and the panel takes its place when asked for.
-- The Agent panel's **Jump to message** and the Bot panel's **From message** card scroll the chat
-  back to the follow-up's messages. Each conversation keeps one reading position.
-
-Replies to the chat app leave from one place: the reply box. An agent's draft lands in its
-follow-up's reply box, and the user sends it there.
-
-The same goes for menus: each one offers what fits the moment, not the same set everywhere. The
-open conversation's header menu acts on what is open (copy the chat ID, discard drafts). A
-follow-up's panel shows **Settle** or **Reopen** beside its menu and close button. The menu has
-**Copy messages** and the link to open the thread or Bot. The Agent panel also offers
-**Jump to message** and **Hand to Bot** when an eligible Bot is available.
+- A conversation opens at its usual reading position, with a marker under each follow-up's
+  first message. The drawer opens automatically when the user selects a conversation with a
+  follow-up that needs them and there is room to show both.
+- The drawer header names the handler and offers **Open in Bot** or **Open thread**, **Settle**
+  (or **Reopen** for history), and **Close**. An actionable card comes first, then **From message**
+  and **Latest**. Reply drafts can be sent, edited, or discarded there. Agent approvals and input
+  open the linked thread for a response.
+- **From message** scrolls to the original message and highlights it. On narrower layouts it
+  returns to the conversation first. Handing off or delegating keeps the user in the conversation.
+  A successful **Settle** clears the remembered follow-up selection.
 
 Every reply the user edits, typed or drafted by the agent, goes through one reply box
 (`ReplyBox`), shaped like T3 Code's composer. Enter sends, as in the chat app, unless the user's

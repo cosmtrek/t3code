@@ -12,18 +12,19 @@ export function PaneHeader({
   edge,
   className,
   ...props
-}: ComponentPropsWithoutRef<"header"> & { readonly edge: "list" | "detail" }) {
+}: ComponentPropsWithoutRef<"header"> & { readonly edge: "list" | "detail" | "drawer" }) {
   return (
     <header
       className={cn(
         "flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 border-b px-2",
-        isElectron && "drag-region",
+        isElectron && edge !== "drawer" && "drag-region",
         edge === "list"
           ? cn(
               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
               "@max-2xl/inbox:wco:pr-(--workspace-native-controls-inset)",
             )
-          : "wco:pr-(--workspace-native-controls-inset) @max-2xl/inbox:[[data-sidebar-state=collapsed]_&]:pl-(--workspace-titlebar-content-left) @max-2xl/inbox:max-md:[[data-sidebar-state=expanded]_&]:pl-(--workspace-titlebar-content-left)",
+          : edge === "detail" &&
+              "wco:pr-(--workspace-native-controls-inset) @max-2xl/inbox:[[data-sidebar-state=collapsed]_&]:pl-(--workspace-titlebar-content-left) @max-2xl/inbox:max-md:[[data-sidebar-state=expanded]_&]:pl-(--workspace-titlebar-content-left)",
         className,
       )}
       {...props}

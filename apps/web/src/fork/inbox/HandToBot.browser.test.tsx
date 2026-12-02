@@ -46,7 +46,7 @@ describe("HandToBot", () => {
         onDelegate={vi.fn()}
       />,
     );
-    await screen.getByRole("button", { name: "Choose a bot" }).click();
+    await screen.getByRole("button", { name: "Delegate or hand to bot" }).click();
     const menu = browserPage.getByRole("menu");
     await expect.element(menu.getByText("Hand to Bot", { exact: true })).toBeVisible();
     const labels = ["Ops", "Support (paused)", "Add instructions…", "Delegate to thread…"];
@@ -117,16 +117,15 @@ describe("FollowUpStatus for a bot", () => {
   } satisfies InboxDelegation;
 
   it.each([
-    ["Working", handled],
-    ["Needs you", { ...handled, hasDraft: true }],
-    ["Done", { ...handled, handlerStatus: "done" }],
-    ["Done", { ...handled, settledAt: "2026-11-30T11:00:00.000Z" }],
-  ] as const)("reads as the bot's name and %s", async (word, delegation) => {
+    ["Working", { ...handled, handlerStatus: "open" }, ""],
+    ["Done", { ...handled, handlerStatus: "done" }, ""],
+    ["Delegated", { ...handled, handlerStatus: "waiting" }, ""],
+    ["unsettled draft", { ...handled, handlerStatus: "done", hasDraft: true }, "Draft"],
+    ["settled draft", { ...handled, hasDraft: true, settledAt: "2026-11-30T11:00:00.000Z" }, ""],
+  ] as const)("shows only a draft word for %s", async (_state, delegation, word) => {
     await using screen = await render(
       <FollowUpStatus environmentId={EnvironmentId.make("env")} delegation={delegation} />,
     );
-    await expect.element(screen.getByText("Ops", { exact: true })).toBeVisible();
-    await expect.element(screen.getByText(word, { exact: true })).toBeVisible();
-    await expect.element(screen.getByText(/handling/)).not.toBeInTheDocument();
+    expect(screen.container.textContent).toBe(word);
   });
 });

@@ -755,10 +755,19 @@ interface ChannelAttention {
   readonly delegations: ReadonlyArray<InboxDelegation>;
 }
 
-const badgeCount = (listing: ChannelListing) =>
-  listing.conversations.filter((conversation) =>
-    conversationCountsTowardBadge(conversation.kind, conversation),
-  ).length + listing.delegations.filter((delegation) => delegation.agentUnseen).length;
+const badgeCount = (listing: ChannelListing) => {
+  // The client adds blocked Agent threads from its live sidebar state.
+  const drafted = new Set(
+    listing.delegations
+      .filter(({ hasDraft, settledAt }) => hasDraft && settledAt === null)
+      .map(({ conversationId }) => conversationId),
+  );
+  return listing.conversations.filter(
+    (conversation) =>
+      drafted.has(conversation.id) ||
+      conversationCountsTowardBadge(conversation.kind, conversation),
+  ).length;
+};
 
 const attentionOf = (listing: ChannelListing): ChannelAttention => {
   const delegations = listing.delegations.filter((delegation) => delegation.settledAt === null);
@@ -776,7 +785,7 @@ const attentionOf = (listing: ChannelListing): ChannelAttention => {
 /** How long the overview waits on a channel's listing before answering without its count. */
 const OVERVIEW_WAIT = "500 millis";
 
-/** Enabled channels with their state; the sidebar badge sums `unreadCount`. */
+/** Enabled channels with their state and attention candidates. */
 const overview = Effect.fn("ForkInbox.overview")(function* () {
   const { hub } = yield* InboxRuntime;
   const channels = hub.list().filter((channel) => channel.enabled);
@@ -1928,6 +1937,9 @@ interface ApprovedBotSend {
   readonly onReceipt: () => void;
 }
 
+const sentBotChatMessageId = (channelId: string, messageId: string) =>
+  `msg_sent_${JSON.stringify([channelId, messageId])}`;
+
 const send = Effect.fn("ForkInbox.send")(function* (body: unknown, approval?: ApprovedBotSend) {
   const input = yield* decodeSendInput(body).pipe(
     Effect.mapError((cause) => badRequest("The message is missing fields.", undefined, cause)),
@@ -2025,11 +2037,10 @@ const send = Effect.fn("ForkInbox.send")(function* (body: unknown, approval?: Ap
     const bots = yield* BotRuntime;
     const store = bots.existingStore();
     if (store !== null) {
-      const id = `msg_sent_${JSON.stringify([input.channelId, messageId])}`;
       const recorded = yield* store
         .addChat(
           {
-            id,
+            id: sentBotChatMessageId(input.channelId, messageId),
             botId,
             role: "event",
             text,

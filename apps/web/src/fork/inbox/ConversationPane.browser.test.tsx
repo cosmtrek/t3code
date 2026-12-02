@@ -145,7 +145,7 @@ describe("ConversationPane bot handoff", () => {
     settledAt: null,
   } satisfies InboxDelegation;
 
-  it("folds Delegate into the default bot's control", async () => {
+  it("opens the handoff menu on hover with a default bot", async () => {
     const onHandOff = vi.fn();
     const onAddNote = vi.fn();
     const onDelegate = vi.fn();
@@ -168,15 +168,23 @@ describe("ConversationPane bot handoff", () => {
     await expect
       .element(screen.getByRole("button", { name: "Delegate", exact: true }))
       .not.toBeInTheDocument();
-    await screen.getByRole("button", { name: "Hand to Ops" }).click();
-    expect(onHandOff).toHaveBeenCalledWith(primary);
-    await screen.getByRole("button", { name: "Choose a bot" }).click();
+    await expect
+      .element(screen.getByRole("button", { name: "Hand to Ops" }))
+      .not.toBeInTheDocument();
+    await screen.getByText(message.text).hover();
+    const control = screen.getByRole("button", { name: "Delegate or hand to bot" });
+    await expect.element(control).toBeVisible();
+    await control.click();
+    expect(onHandOff).not.toHaveBeenCalled();
+    await expect
+      .element(browserPage.getByRole("menuitem", { name: "Ops", exact: true }))
+      .toBeVisible();
     await browserPage.getByRole("menuitem", { name: "Support (paused)" }).click();
     expect(onHandOff).toHaveBeenCalledWith(secondary);
-    await screen.getByRole("button", { name: "Choose a bot" }).click();
+    await control.click();
     await browserPage.getByRole("menuitem", { name: "Add instructions…" }).click();
     expect(onAddNote).toHaveBeenCalledWith(primary);
-    await screen.getByRole("button", { name: "Choose a bot" }).click();
+    await control.click();
     await browserPage.getByRole("menuitem", { name: "Delegate to thread…" }).click();
     expect(onDelegate).toHaveBeenCalledWith(message, []);
   });
@@ -223,11 +231,22 @@ describe("ConversationPane bot handoff", () => {
     expect(onDelegate).toHaveBeenCalledWith(message, []);
   });
 
-  it("shows a bot-handled marker and disables handing it back to an Agent", async () => {
-    await using screen = await render(pane(conversation, [handoff]));
-    await expect.element(screen.getByRole("button", { name: "Ops · Working" })).toBeVisible();
-    await expect.element(screen.getByLabelText("Handled by Ops")).toBeDisabled();
-  });
+  it.each([
+    ["Bot", handoff, "Ops · Working"],
+    ["Agent", { ...handoff, handler: null }, "Delegation · Delegated"],
+  ] as const)(
+    "opens an existing %s follow-up from the hover control",
+    async (_kind, followUp, marker) => {
+      const onSelect = vi.fn();
+      await using screen = await render(
+        pane(conversation, [followUp], undefined, undefined, onSelect),
+      );
+      await expect.element(screen.getByRole("button", { name: marker })).toBeVisible();
+      await screen.getByText(message.text).hover();
+      await screen.getByRole("button", { name: "Open follow-up" }).click();
+      expect(onSelect).toHaveBeenCalledWith(followUp);
+    },
+  );
 
   it("leads the row under the message with the follow-up markers, then the reactions", async () => {
     const reacted = {

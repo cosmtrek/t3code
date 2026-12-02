@@ -1,12 +1,13 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { BotIcon, ChevronRightIcon } from "lucide-react";
 
-import { resolveSidebarRowStatus } from "../../components/Sidebar.logic";
-import { useThreadShell } from "../../state/entities";
 import { BotAvatar } from "../bot/BotAvatar";
 import type { InboxDelegation } from "../types";
-import { FOLLOW_UP_STATE_WORDS, FollowUpStateWord, NEEDS_YOU_STATUSES } from "./DelegationPane";
+import {
+  FOLLOW_UP_STATE_WORDS,
+  FollowUpStateWord,
+  useFollowUpThreadStatus,
+} from "./DelegationPane";
 import { followUpMarkerState } from "./inboxView";
 
 /**
@@ -22,21 +23,8 @@ export function FollowUpMarker({
   readonly delegation: InboxDelegation;
   readonly onSelect: (delegation: InboxDelegation) => void;
 }) {
-  const live = delegation.thread !== null && delegation.thread.detachedAt === null;
-  const shell = useThreadShell(
-    live && !delegation.handler
-      ? scopeThreadRef(environmentId, ThreadId.make(delegation.thread!.threadId))
-      : null,
-  );
-  const status = shell
-    ? resolveSidebarRowStatus(shell)
-    : delegation.thread?.status === "running"
-      ? "working"
-      : null;
-  const state = followUpMarkerState(delegation, {
-    blocked: status !== null && NEEDS_YOU_STATUSES.has(status),
-    working: status === "working" || status === "preparing",
-  });
+  const status = useFollowUpThreadStatus(environmentId, delegation);
+  const state = followUpMarkerState(delegation, status);
   const bot = delegation.handler?.name ?? null;
   return (
     <button

@@ -7,6 +7,7 @@ import type {
   Mention,
 } from "../types";
 import type { MarkdownExtensions } from "../../markdown/wordsHast";
+import type { SidebarThreadStatus } from "../../components/Sidebar.logic";
 import { formatSince, formatSpan } from "../presentation";
 
 export type InboxFilter = "all" | "dm" | "groups" | "topics";
@@ -43,58 +44,58 @@ const FILTER_KINDS: Readonly<Record<Exclude<InboxFilter, "all">, ConversationKin
 export const matchesFilter = (filter: InboxFilter, kind: ConversationKind | undefined) =>
   filter === "all" || kind === FILTER_KINDS[filter];
 
-type DelegationAttention = Pick<InboxDelegation, "agentUnseen" | "hasDraft" | "thread" | "handler">;
-const NO_THREADS: ReadonlySet<string> = new Set();
+type DelegationAttention = Pick<InboxDelegation, "hasDraft" | "thread" | "handler" | "settledAt">;
 
-/**
- * A delegation that waits on the user: a result they have not seen, a draft, or its thread
- * blocked on them (`blockedThreadIds`: input, an approval, or a guest's request).
- */
-export const followUpNeedsYou = (
+export const NEEDS_YOU_STATUSES: ReadonlySet<SidebarThreadStatus> = new Set([
+  "approval",
+  "input",
+  "request",
+  "limited",
+  "failed",
+]);
+
+export function followUpNeedsYou(
   delegation: DelegationAttention,
-  blockedThreadIds: ReadonlySet<string> = NO_THREADS,
-) =>
-  delegation.hasDraft ||
-  (!delegation.handler &&
-    (delegation.agentUnseen ||
-      (delegation.thread !== null &&
-        delegation.thread.detachedAt === null &&
-        blockedThreadIds.has(delegation.thread.threadId))));
+  blockedThreads: ReadonlySet<string> | SidebarThreadStatus | null = null,
+): boolean {
+  if (delegation.settledAt !== null) return false;
+  if (delegation.hasDraft) return true;
+  const { thread, handler } = delegation;
+  if (handler || thread === null || thread.detachedAt !== null || thread.status === "deleted") {
+    return false;
+  }
+  return typeof blockedThreads === "string"
+    ? NEEDS_YOU_STATUSES.has(blockedThreads)
+    : (blockedThreads?.has(thread.threadId) ?? false);
+}
 
 /** The one word a follow-up's marker on its message says. */
 export type FollowUpMarkerState = "needs-you" | "working" | "done" | "delegated";
 
-export function botFollowUpWorkState(
-  delegation: Pick<InboxDelegation, "handlerStatus" | "settledAt">,
-): Exclude<FollowUpMarkerState, "needs-you"> {
-  if (delegation.settledAt !== null || delegation.handlerStatus === "done") return "done";
-  return delegation.handlerStatus === "waiting" ? "delegated" : "working";
-}
-
-/**
- * Folds a follow-up into the marker's word. `threadBlocked` and `threadWorking` are its live
- * thread's sidebar status: blocked on the user, or running.
- */
 export function followUpMarkerState(
   delegation: Pick<
     InboxDelegation,
-    "agentUnseen" | "hasDraft" | "thread" | "handler" | "handlerStatus" | "lastSentAt" | "settledAt"
+    "hasDraft" | "thread" | "handler" | "handlerStatus" | "lastSentAt" | "settledAt"
   >,
-  thread: { readonly blocked: boolean; readonly working: boolean },
+  status: SidebarThreadStatus | null,
 ): FollowUpMarkerState {
   if (delegation.settledAt !== null) return "done";
-  if (delegation.hasDraft) return "needs-you";
-  if (delegation.handler) return botFollowUpWorkState(delegation);
-  const live = delegation.thread !== null && delegation.thread.detachedAt === null;
-  if (delegation.agentUnseen || (live && thread.blocked)) return "needs-you";
-  if (live && thread.working) return "working";
-  return delegation.lastSentAt !== null ? "done" : "delegated";
+  if (followUpNeedsYou(delegation, status)) return "needs-you";
+  if (delegation.handler) {
+    if (delegation.handlerStatus === "done") return "done";
+    return delegation.handlerStatus === "waiting" ? "delegated" : "working";
+  }
+  const live = delegation.thread?.detachedAt === null;
+  if (live && (status === "working" || status === "preparing")) return "working";
+  return delegation.lastSentAt !== null || (live && delegation.thread.runCompletedAt !== null)
+    ? "done"
+    : "delegated";
 }
 
 /** The follow-up a conversation shows: one that needs you, else the newest open one. */
 export function topFollowUp(
   delegations: ReadonlyArray<InboxDelegation>,
-  blockedThreadIds: ReadonlySet<string> = NO_THREADS,
+  blockedThreadIds?: ReadonlySet<string>,
 ): InboxDelegation | undefined {
   const open = delegations.filter((delegation) => delegation.settledAt === null);
   return open.find((delegation) => followUpNeedsYou(delegation, blockedThreadIds)) ?? open[0];
@@ -102,30 +103,19 @@ export function topFollowUp(
 
 /**
  * The delegation to show beside a conversation when selecting it on a wide layout:
- * the one the user last left open for this conversation (if still present), else
- * an open follow-up that waits on them.
+ * a follow-up waiting on the user, preferring the remembered selection when it still qualifies.
  */
 export function delegationForConversationSelect(
   delegations: ReadonlyArray<InboxDelegation>,
   conversationId: string,
   rememberedDelegationId: string | undefined,
-  blockedThreadIds: ReadonlySet<string> = NO_THREADS,
+  blockedThreadIds?: ReadonlySet<string>,
 ): InboxDelegation | null {
-  if (rememberedDelegationId !== undefined) {
-    const remembered = delegations.find(
-      (candidate) =>
-        candidate.id === rememberedDelegationId && candidate.conversationId === conversationId,
-    );
-    if (remembered) return remembered;
-  }
-  return (
-    delegations.find(
-      (candidate) =>
-        candidate.conversationId === conversationId &&
-        candidate.settledAt === null &&
-        followUpNeedsYou(candidate, blockedThreadIds),
-    ) ?? null
+  const waiting = delegations.filter(
+    (candidate) =>
+      candidate.conversationId === conversationId && followUpNeedsYou(candidate, blockedThreadIds),
   );
+  return waiting.find((candidate) => candidate.id === rememberedDelegationId) ?? waiting[0] ?? null;
 }
 
 /**
@@ -135,7 +125,7 @@ export function delegationForConversationSelect(
 export function needsYou(
   conversation: Pick<InboxConversation, "kind" | "unread" | "mentioned" | "muted">,
   openDelegations: ReadonlyArray<DelegationAttention>,
-  blockedThreadIds: ReadonlySet<string> = NO_THREADS,
+  blockedThreadIds?: ReadonlySet<string>,
 ): boolean {
   return (
     (conversation.kind === "dm" && conversation.unread && conversation.muted !== true) ||
@@ -629,25 +619,6 @@ export function mentionSuggestions(
   return matches.length === 0 ? null : { start, people: matches.slice(0, MENTION_SUGGESTIONS) };
 }
 
-/** The messages as plain text, for pasting into another tool. */
-export function messagesAsText(
-  conversationName: string,
-  messages: ReadonlyArray<InboxMessage>,
-): string {
-  const lines = [`# ${nameOrUnknown(conversationName)}`, ""];
-  for (const message of messages) {
-    lines.push(`${nameOrUnknown(message.author.name)} · ${message.createdAt}`);
-    if (message.richSummary) lines.push(`[${message.richSummary}]`);
-    if (message.text.trim()) lines.push(message.text.trim());
-    for (const attachment of message.attachments)
-      lines.push(`[${attachment.kind}: ${attachment.name}]`);
-    lines.push("");
-  }
-  const openUrl = messages.find((message) => message.openUrl)?.openUrl;
-  if (openUrl) lines.push(openUrl);
-  return lines.join("\n").trim();
-}
-
 /** A link as its site and first path segment; the full address is in the tooltip. */
 export function shortLink(link: string): string {
   try {
@@ -659,20 +630,4 @@ export function shortLink(link: string): string {
   } catch {
     return link;
   }
-}
-
-/** Preview line for a delegation under its conversation, dropping a redundant "Name: " prefix. */
-export function delegationPreview(
-  conversationName: string,
-  preview: string | null,
-  threadTitle: string | null,
-): string {
-  const raw = preview?.trim() || threadTitle?.trim() || "";
-  if (raw.length === 0) return "Delegated messages";
-  const prefix = `${nameOrUnknown(conversationName)}: `;
-  if (raw.startsWith(prefix)) {
-    const stripped = raw.slice(prefix.length).trim();
-    if (stripped.length > 0) return stripped;
-  }
-  return raw;
 }
