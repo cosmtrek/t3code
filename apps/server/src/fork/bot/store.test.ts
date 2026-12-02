@@ -92,6 +92,43 @@ describe("BotStore", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("gives a failed turn's events back, and drops one that keeps failing", () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(":memory:");
+      yield* store.enqueue("bot", "worker stopped", true, AT);
+      const fail = (runId: string) =>
+        Effect.gen(function* () {
+          const held = yield* store.queued("bot");
+          yield* store.startTurn(
+            { botId: "bot", runId, threadId: "work", startedAt: AT },
+            [],
+            held.map((event) => event.id),
+          );
+          expect(yield* store.queued("bot")).toEqual([]);
+          return yield* store.endTurn("bot", runId, [], AT, true);
+        });
+      expect(yield* fail("run-1")).toEqual([]);
+      // Back, but waiting for the next wake, so a failure does not start another turn by itself.
+      expect(yield* store.queued("bot")).toMatchObject([{ text: "worker stopped", wakes: false }]);
+      expect(yield* fail("run-2")).toEqual([]);
+      expect(yield* fail("run-3")).toEqual(["worker stopped"]);
+      expect(yield* store.queued("bot")).toEqual([]);
+
+      yield* store.enqueue("bot", "routine due", true, AT);
+      const held = yield* store.queued("bot");
+      yield* store.startTurn(
+        { botId: "bot", runId: "run-4", threadId: "work", startedAt: AT },
+        [],
+        held.map((event) => event.id),
+      );
+      yield* store.enqueue("bot", "arrived meanwhile", false, AT);
+      expect(yield* store.endTurn("bot", "run-4", [], AT)).toEqual([]);
+      expect((yield* store.queued("bot")).map((event) => event.text)).toEqual([
+        "arrived meanwhile",
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("keeps one Sent receipt when a confirmed message is recorded again", () =>
     Effect.gen(function* () {
       const store = yield* BotStore.make(":memory:");
@@ -296,7 +333,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(14);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(15);
           expect(
             raw.prepare("SELECT attachments FROM chat WHERE id = 'reply'").get()?.attachments,
           ).toBeNull();

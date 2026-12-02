@@ -60,7 +60,9 @@ import {
   attachmentLabels,
   buildPacket,
   chatPreview,
+  contextFill,
   followUpAssigned,
+  FRESH_AT,
   RECENT_CHAT_LIMIT,
   type Notebook,
 } from "./packet.ts";
@@ -68,6 +70,7 @@ import { nextDueAt } from "./routines.ts";
 import { briefFor, listInstances } from "./connectors/registry.ts";
 import {
   connectorSettings,
+  EVENT_ATTEMPTS,
   type Bot,
   type BotSettings,
   type ChatMessage,
@@ -78,6 +81,8 @@ import {
 } from "./store.ts";
 
 const CHAT_PAGE = 50;
+
+const clipEvent = (event: string) => (event.length > 120 ? `${event.slice(0, 120)}…` : event);
 const MAX_CHAT_PAGE = 100;
 const NAME_CHARS = 60;
 const MESSAGE_CHARS = 20_000;
@@ -954,6 +959,19 @@ export const shellQuote = (word: string) =>
 const toolCommand = (runtime: BotRuntime["Service"], botId: string) =>
   `${shellQuote(runtime.cliPath)} --bot ${shellQuote(botId)}`;
 
+/** Whether the work thread's provider session is full enough that it should start over. */
+const workThreadFull = Effect.fn("ForkBot.workThreadFull")(function* (bot: Bot) {
+  if (bot.workThreadId === null || bot.workProjectId === null) return false;
+  const records = yield* (yield* ThreadManagement.ThreadManagementService)
+    .getProjectThreadRecords(
+      { projectId: ProjectId.make(bot.workProjectId), threadId: ThreadId.make(bot.workThreadId) },
+      ["providerTurns"],
+    )
+    .pipe(Effect.orElseSucceed(() => null));
+  const fill = records === null ? null : contextFill(records);
+  return fill !== null && fill.used / fill.max >= FRESH_AT;
+});
+
 /** Starts a turn when the user wrote or something that wakes the bot is queued, unless one runs. */
 const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
   const runtime = yield* BotRuntime;
@@ -983,12 +1001,14 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
       )).filter((message) => !waiting.some((candidate) => candidate.id === message.id));
       // A new day starts a fresh provider session; the full packet carries all a turn needs. So
       // does a move to another provider, rather than handing it this session's transcript.
+      // And so does a session near compaction, which would summarize the role and rules away.
       const seenModel = yield* store.seenModel(botId);
       const freshContext =
         (firstTurnToday && bot.lastTurnDay !== null) ||
         (bot.workThreadId !== null &&
           seenModel !== null &&
-          seenModel.instanceId !== bot.modelSelection.instanceId);
+          seenModel.instanceId !== bot.modelSelection.instanceId) ||
+        (yield* workThreadFull(bot));
       const seen =
         freshContext || bot.workProjectId === null
           ? null
@@ -1156,13 +1176,18 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
       const turn = yield* store.getTurn(botId);
       if (bot === null || turn === null || turn.runId !== runId) return false;
       const reply =
-        status === "completed" && !turn.said && bot.workProjectId !== null
+        status === "completed" && bot.workProjectId !== null
           ? yield* replyOf(bot.workProjectId, turn.threadId, runId).pipe(
               Effect.orElseSucceed(() => null),
             )
           : null;
-      const text = replyText(reply);
-      const silent = reply !== null && text === null;
+      const ending = replyText(reply);
+      const silent = reply !== null && ending === null;
+      // A `say` mid-turn does not swallow the reply; only one it already said word for word.
+      const text =
+        ending !== null && turn.said && (yield* store.turnPosted(botId, runId, ending))
+          ? null
+          : ending;
       const post =
         status !== "completed"
           ? { role: "error" as const, text: `The turn ended: ${status.replace("_", " ")}.` }
@@ -1185,7 +1210,7 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
         (yield* store.ranRoutine(botId, runId));
       const closing = (post: Pick<ChatPost, "role" | "text" | "event">) =>
         Effect.map(nowIso, (createdAt) => [{ id: newId("msg"), botId, createdAt, ...post }]);
-      yield* store.endTurn(
+      const dropped = yield* store.endTurn(
         botId,
         runId,
         posts.length > 0
@@ -1200,7 +1225,17 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
                 })
               : [],
         yield* nowIso,
+        status !== "completed",
       );
+      if (dropped.length > 0) {
+        yield* store.addChat({
+          id: newId("msg"),
+          botId,
+          role: "error",
+          text: `Dropped ${dropped.length} event${dropped.length === 1 ? "" : "s"} after ${EVENT_ATTEMPTS} failed turns: ${dropped.map((event) => clipEvent(event)).join("; ")}`,
+          createdAt: yield* nowIso,
+        });
+      }
       return true;
     }),
   );

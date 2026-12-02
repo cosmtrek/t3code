@@ -60,19 +60,19 @@ Upstream modules are imported, never edited: `ThreadManagementService`, `ThreadM
 
 `apps/server/src/fork/bot/`, provided by `fork/layer.ts` beside the inbox:
 
-| File           | Does                                                                               |
-| -------------- | ---------------------------------------------------------------------------------- |
-| `store.ts`     | `bots.sqlite`: bots, items, routines, memory, chat, threads, questions, queue      |
-| `notebook.ts`  | `role.md` per bot; renders the notebook for the wake packet                        |
-| `events.ts`    | Follows `streamDomainEvents` and `ChannelHub`; turns them into queued bot events   |
-| `reconcile.ts` | On startup, reads every bot-owned thread's shell and queues what was missed        |
-| `wake.ts`      | Per-bot queue, coalescing, one turn at a time, budget, pause, work-thread rotation |
-| `packet.ts`    | Pure: builds the wake packet from notebook, recent chat, and the event digest      |
-| `gate.ts`      | Pure: permission and ownership decision for one action                             |
-| `actions.ts`   | Runs an allowed action through the service methods above or the inbox's `send`     |
-| `routines.ts`  | Pure: next due time in local time; a 30-second check fires what is due             |
-| `http.ts`      | Routes for the UI and for the CLI; decode, one operation, map errors               |
-| `cli.ts`       | The `t3bot` tool CLI source, and writing it to `bots/bin/` at startup              |
+| File            | Does                                                                             |
+| --------------- | -------------------------------------------------------------------------------- |
+| `store.ts`      | `bots.sqlite`: bots, items, routines, memory, chat, threads, questions, queue    |
+| `BotFiles.ts`   | `role.md`, token, workspace, notes and skills on disk                            |
+| `BotRuntime.ts` | Opens the store once the first bot exists; locks and owned-thread maps           |
+| `events.ts`     | Follows `streamDomainEvents` and `ChannelHub`; turns them into queued bot events |
+| `operations.ts` | Wake loop, turns, reconcile, routines, chat; the operations the routes call      |
+| `tools.ts`      | What each `t3bot` command does: parsing, gate, effects                           |
+| `packet.ts`     | Pure: the wake packet, and the read-only block a worker thread gets              |
+| `gate.ts`       | Pure: permission decision for one action                                         |
+| `routines.ts`   | Pure: next due time in local time                                                |
+| `cli.ts`        | Writes the `t3bot` CLI (`toolCli.ts`) to `bots/bin/` at startup                  |
+| `../http.ts`    | Routes for the UI and the CLI; decode, one operation, map errors                 |
 
 ### On an installed T3
 
@@ -150,8 +150,8 @@ was down are not delivered. The queue, the running turn, and pending questions a
 
 1. Reads the shell of every bot-owned thread with `getThreadShell` and queues a `thread.stopped`
    or `thread.needs` for any whose state differs from what the bot last saw.
-2. For a bot whose recorded turn is no longer running, marks it idle and keeps its queue; the
-   recorded packet's events are queued again, since the turn may not have finished them.
+2. For a bot whose recorded turn is no longer running, finishes it as below; a turn that did not
+   complete gives its events back.
 3. Runs each routine whose due time passed while the server was down once, using
    `isMissedFixedTimeRun`, not once per missed slot. Its `routine.due` carries the latest
    missed due time, which the packet shows beside the time now.
@@ -182,21 +182,25 @@ was down are not delivered. The queue, the running turn, and pending questions a
    which joins the running provider turn, and recorded on the turn as answered by it. If T3
    reports no steerable turn (the run has not reached the provider yet, or is ending), it stays
    queued for the next turn.
-2. A turn: take the whole queue, build the packet, record both in `turns`, then `sendToThread`
+2. A turn: take the whole queue (rows stay, marked with the run), build the packet, record the
+   turn in `turns`, then `sendToThread`
    to the bot's work thread with `createdBy: "system"`, `creationSource: "server"`, and the
    message id chosen by the service so a retried dispatch is the same message.
-3. The turn's `run.updated` to a terminal status sets the bot idle and clears `turns`. If events
-   queued meanwhile, go to 2.
-4. The turn's last assistant message is its reply and is posted to the chat, unless the turn
-   already posted with `say` or `ask`, or ended with exactly `NO_REPLY`. A wake with nothing
+3. The turn's `run.updated` to a terminal status sets the bot idle and clears `turns`. A completed
+   turn deletes the events it took; one that did not gives them back, waiting for the next wake
+   rather than starting another turn, and an event held by 3 failed turns is dropped with an
+   error in the chat, so a poison event cannot loop. If events queued meanwhile, go to 2.
+4. The turn's last assistant message is its reply and is posted to the chat, unless it ended with
+   exactly `NO_REPLY` or repeats word for word what the turn already posted with `say`. A `say`
+   mid-turn does not swallow a different final reply. A wake with nothing
    new ends with `NO_REPLY` and stays silent. Making the reply the default, rather than asking
    for `say`, came from trying it: models report a finished thread in their last message and
    forget `say`.
-5. A failed turn is retried once with the same packet; a second failure posts an error to the
-   bot's chat and leaves the queue for the next wake.
+5. A failed turn posts an error to the bot's chat, and the next turn sends the full packet.
 
 **One work thread per bot.** It is launched once, in the scratch project so it has no project,
-with the bot's own `workspace/` as its folder, and stays. When it grows past a message limit, or on the first turn of a new day, the turn is sent
+with the bot's own `workspace/` as its folder, and stays. On the first turn of a new day, on a move to another provider, or when its session's
+reported context is 70% full (before the provider compacts the role and rules away), the turn is sent
 with `freshContext: true`, which starts a new provider session in the same thread. Nothing is
 lost, because every packet starts from the notebook. The thread never needs settling, and the
 sidebar leaves it out (`workThreadId` in the bot listing): the bot's row in the Bots group stands
@@ -275,8 +279,8 @@ t3bot memory add <text> | edit <id> <text> | remove <id>
 t3bot role add <rule>                   one rule appended to the role; gated, see below
 t3bot role edit -                       whole role via stdin; gated, see below
 t3bot thread start --item N --project P --follow now|attention|routine
-                   [--worktree] [--provider I] [--model M] -
-t3bot thread send [--fresh] <thread> <text>
+                   [--worktree] [--provider I] [--model M] [--context <spec>]... -
+t3bot thread send [--fresh [--context <spec>]...] <thread> <text>
 t3bot thread interrupt|settle <thread>
 t3bot thread read <thread> [--page]     any thread in scope, paged
 t3bot <instance> <operation> …         a connector, such as a chat channel by its id:
@@ -287,6 +291,14 @@ t3bot <instance> <operation> …         a connector, such as a chat channel by 
 (`freshContext`), so a long-running worker never compacts: its folder, branch, PR links, and
 transcript stay, and the bot writes a brief that stands on its own. `thread read` and `thread send`
 show how full the worker's context is, from its provider's reported usage, and say when to go fresh.
+
+Context flows one way, bot to worker, and only as much as the task needs. A thread the bot starts,
+or sends with `--fresh`, gets a `<bot_context readonly="true">` block before the bot's text: the
+`## For workers` section of the bot's role, and an index (name, size or description, absolute
+path) of the notes and skills named with `--context note:<file>`, `skill:<name>`, or a bare name.
+Contents are never inlined, nor the bot's token or CLI; the worker reads what it needs and is
+told not to write under the bot's workspace. A plain `thread send` adds nothing, since the
+worker's session already has it.
 
 Each call is one HTTP request and one service operation, and the CLI never waits on a turn.
 `--provider` and `--model` default to the bot's own; any provider instance the environment has

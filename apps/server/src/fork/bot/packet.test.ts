@@ -4,7 +4,14 @@ import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 
-import { buildPacket, chatPreview, type PacketInput } from "./packet.ts";
+import {
+  buildPacket,
+  buildWorkerPreamble,
+  chatPreview,
+  contextSpecs,
+  workerRules,
+  type PacketInput,
+} from "./packet.ts";
 import type { ChatMessage, Item } from "./store.ts";
 
 const NOW = new Date("2026-11-23T09:00:00Z");
@@ -157,5 +164,70 @@ describe("wake packet", () => {
     expect(chatPreview(`For ${cite("Pick A.\n", "why?")}and ${cite("B")}then go.`)).toBe(
       'For "Pick A." (why?) and "B" then go.',
     );
+  });
+});
+
+describe("worker preamble", () => {
+  const base = {
+    botName: "Ops",
+    role: "",
+    context: [] as ReadonlyArray<string>,
+    workspacePath: "/bots/b/workspace",
+    notesPath: "/bots/b/workspace/notes",
+    notes: [{ name: "plan.md", bytes: 120 }],
+    skills: [{ name: "deploy", description: "How to ship", path: "/bots/skills/deploy/SKILL.md" }],
+  };
+
+  it("takes only the role's For workers section", () => {
+    expect(workerRules("Mine.\n## For workers\n- No force push\n### Detail\nok\n## Other\nx")).toBe(
+      "- No force push\n### Detail\nok",
+    );
+    expect(workerRules("No section here.")).toBe("");
+  });
+
+  it("is empty with no worker rules and no context", () => {
+    expect(buildWorkerPreamble(base)).toEqual({ text: "" });
+  });
+
+  it("indexes named notes and skills by path, never their contents", () => {
+    const built = buildWorkerPreamble({
+      ...base,
+      role: "## For workers\nRun tests first.",
+      context: contextSpecs(["note:plan.md,deploy", "plan"]),
+    });
+    expect("text" in built && built.text).toBe(
+      [
+        '<bot_context readonly="true">',
+        "Ops, the bot that started this thread, gives you this context.",
+        "",
+        "Rules for this work:",
+        "Run tests first.",
+        "",
+        "Reference files: read the ones your task needs.",
+        "- note plan.md (120 bytes): /bots/b/workspace/notes/plan.md",
+        "- skill deploy: How to ship - /bots/skills/deploy/SKILL.md",
+        "",
+        "These files are read-only to you: do not create, edit, or delete anything under /bots/b/workspace.",
+        "</bot_context>",
+      ].join("\n"),
+    );
+  });
+
+  it("names the specs it cannot resolve", () => {
+    expect(buildWorkerPreamble({ ...base, context: ["skill:plan.md", "missing"] })).toEqual({
+      unknown: ["skill:plan.md", "missing"],
+    });
+  });
+});
+
+describe("notes section", () => {
+  it("changes when a note is edited without changing its size", () => {
+    const note = { name: "a.md", bytes: 10, updatedAt: "2026-11-23T08:00:00.000Z" };
+    const before = buildPacket(input({ notes: [note] }));
+    const after = buildPacket(
+      input({ notes: [{ ...note, updatedAt: "2026-11-23T08:30:00.000Z" }] }),
+      before.sections,
+    );
+    expect(after.text).toContain("a.md (10 bytes, edited 2026-11-23T08:30:00.000Z)");
   });
 });

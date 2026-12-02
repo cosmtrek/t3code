@@ -47,6 +47,8 @@ export interface Instance {
 
 export interface FlagSpec {
   readonly values?: ReadonlyArray<string>;
+  /** Value flags that may repeat; their values join with commas. */
+  readonly lists?: ReadonlyArray<string>;
   readonly booleans?: ReadonlyArray<string>;
 }
 

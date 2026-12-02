@@ -11,7 +11,6 @@ import {
   ProjectId,
   ThreadId,
   type ModelSelection,
-  type OrchestrationV2ThreadProjection,
   type RuntimeMode,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -38,7 +37,13 @@ import {
   appendRule,
   type BotCore,
 } from "./operations.ts";
-import { renderNotebook } from "./packet.ts";
+import {
+  buildWorkerPreamble,
+  contextFill,
+  contextSpecs,
+  FRESH_AT,
+  renderNotebook,
+} from "./packet.ts";
 import { describeSchedule, nextDueAt, parseSchedule } from "./routines.ts";
 import { connectorSettings, type FollowUp, type ItemStatus, type Permission } from "./store.ts";
 
@@ -60,10 +65,11 @@ const FLAGS: Readonly<Record<string, FlagSpec>> = {
   "routine add": ROUTINE_FLAGS,
   "routine edit": ROUTINE_FLAGS,
   "thread start": {
-    values: ["project", "item", "follow", "provider", "model", "title"],
+    values: ["project", "item", "follow", "provider", "model", "title", "context"],
+    lists: ["context"],
     booleans: ["worktree"],
   },
-  "thread send": { booleans: ["fresh"] },
+  "thread send": { values: ["context"], lists: ["context"], booleans: ["fresh"] },
   "thread read": { values: ["limit"] },
 };
 
@@ -90,17 +96,21 @@ export const HELP = `t3bot <command> - everything you do goes through these.
                                  how you should act is a rule for your role, not memory
 
   thread start --project <path|name|id> [--item <id>] [--follow now|attention|routine]
-               [--worktree] [--provider <instance>] [--model <model>] [--title t] <prompt>
+               [--worktree] [--provider <instance>] [--model <model>] [--title t]
+               [--context <spec>]... <prompt>
                runs on {threadModel} unless you pass --provider and --model
                starts a thread that works for you; it wakes you as --follow says:
                now = when it stops, attention (default) = when it fails or needs someone,
                routine = never, read it on your next routine
-  thread send [--fresh] <thread> <text>
+  thread send [--fresh [--context <spec>]...] <thread> <text>
                                  message a thread you own, unless the user took it over;
                --fresh starts it on a clean context, keeping its folder, branch and history
                in T3, so the text must stand on its own: the goal, what is done, the branch
                and files that matter, and the next step. It can read its earlier work with
                t3_thread_read on its own thread when its tools have it.
+               A started or --fresh thread first gets your role's "## For workers" section and
+               the files --context names (note:<file>, skill:<name>, or a bare name; repeat it
+               or separate with commas) as read-only paths, never their contents.
   thread read <thread> [--limit n]
                                  its messages, and how full its context is
   thread list
@@ -134,11 +144,10 @@ export function parseArgs(
     if (name !== undefined && spec.booleans?.includes(name) && inline === undefined) {
       flags.set(name, "true");
     } else if (name !== undefined && spec.values?.includes(name)) {
-      if (inline !== undefined) flags.set(name, inline);
-      else {
-        flags.set(name, argv[index + 1] ?? "");
-        index += 1;
-      }
+      const value = inline ?? argv[index + 1] ?? "";
+      if (inline === undefined) index += 1;
+      const earlier = spec.lists?.includes(name) ? flags.get(name) : undefined;
+      flags.set(name, earlier === undefined ? value : `${earlier},${value}`);
     } else positional.push(arg);
   }
   return { positional, flags };
@@ -343,28 +352,6 @@ const takenOverByUser = Effect.fn("ForkBot.takenOverByUser")(function* (
     latest.idleCompaction === undefined
   );
 });
-
-/** Share of a thread's context past which the bot is told to send with `--fresh`. */
-const FRESH_AT = 0.7;
-
-/**
- * How full a thread's current provider session is, from its latest reported usage; null when
- * its provider reports none. A fresh send starts a new session, which starts from empty.
- */
-function contextFill(
-  records: Pick<OrchestrationV2ThreadProjection, "thread" | "providerTurns">,
-): { readonly used: number; readonly max: number } | null {
-  const usage = records.providerTurns
-    .filter(
-      (turn) =>
-        turn.providerThreadId === records.thread.activeProviderThreadId &&
-        turn.tokenUsage !== undefined,
-    )
-    .map((turn) => turn.tokenUsage!)
-    .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0];
-  const max = usage?.autoCompactThreshold ?? usage?.maxTokens;
-  return usage === undefined || !max ? null : { used: usage.usedTokens, max };
-}
 
 const contextLine = (fill: ReturnType<typeof contextFill>) => {
   if (fill === null) return "Its provider does not report context size.";
@@ -639,6 +626,34 @@ export const makeToolOperations = ({
     }
   });
 
+  /** The read-only block a thread gets before the bot's first text to it. */
+  const workerPreamble = Effect.fn("ForkBot.workerPreamble")(function* (
+    botId: string,
+    botName: string,
+    context: string | undefined,
+  ) {
+    const runtime = yield* BotRuntime;
+    const { files, botsDir } = runtime;
+    const built = buildWorkerPreamble({
+      botName,
+      role: yield* files.readRole(botsDir, botId),
+      context: contextSpecs(context === undefined ? [] : [context]),
+      workspacePath: files.workspacePath(botsDir, botId),
+      notesPath: files.notesPath(botsDir, botId),
+      notes: yield* files.listNotes(botsDir, botId).pipe(Effect.orElseSucceed(() => [])),
+      skills: yield* files.listSkills(botsDir, botId),
+    });
+    if ("unknown" in built) {
+      return yield* fail(
+        `No note or skill ${built.unknown.map((spec) => `"${spec}"`).join(", ")}. Notebook and \`ls\` your notes folder show what you have.`,
+      );
+    }
+    return built.text;
+  });
+
+  const withPreamble = (preamble: string, text: string) =>
+    preamble === "" ? text : `${preamble}\n\n${text}`;
+
   /** Launches a thread the bot starts, under the id it already owns. */
   const launchOwned = Effect.fn("ForkBot.launchOwned")(function* (
     commandId: CommandId,
@@ -647,6 +662,7 @@ export const makeToolOperations = ({
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     prompt: string,
+    preamble: string,
     flags: ReadonlyMap<string, string>,
   ) {
     return yield* ThreadMessageIntake.launchThread({
@@ -662,7 +678,7 @@ export const makeToolOperations = ({
         : { type: "root" },
       initialMessage: {
         messageId: MessageId.make(NodeCrypto.randomUUID()),
-        text: prompt,
+        text: withPreamble(preamble, prompt),
         attachments: [],
       },
       createdBy: "system",
@@ -734,6 +750,7 @@ export const makeToolOperations = ({
         model: flags.get("model") ?? (flags.has("provider") ? "" : preset.model),
       } as ModelSelection;
       if (picked.model === "") return yield* fail("With --provider, give --model too.");
+      const preamble = yield* workerPreamble(botId, bot.name, flags.get("context"));
       // The preset keeps its options, effort among them; another starts at that model's defaults.
       const modelSelection =
         picked.instanceId === preset.instanceId && picked.model === preset.model ? preset : picked;
@@ -771,6 +788,7 @@ export const makeToolOperations = ({
             modelSelection,
             bot.settings.runtimeMode,
             prompt,
+            preamble,
             flags,
           ).pipe(
             Effect.onError(() =>
@@ -810,13 +828,19 @@ export const makeToolOperations = ({
       const text = textOf(rest.slice(1), stdin);
       if (text === "") return yield* fail("Write the message.");
       const fresh = flags.has("fresh");
+      if (!fresh && flags.has("context")) {
+        return yield* fail(
+          "--context goes with --fresh: a thread that keeps its context already has it.",
+        );
+      }
+      const preamble = fresh ? yield* workerPreamble(botId, bot.name, flags.get("context")) : "";
       const sent = yield* threads
         .sendToThread({
           projectId: ProjectId.make(owned.projectId),
           commandId: CommandId.make(newId("fork-bot")),
           threadId: ThreadId.make(threadId),
           messageId: MessageId.make(NodeCrypto.randomUUID()),
-          text,
+          text: withPreamble(preamble, text),
           attachments: [],
           // A fresh start cannot join a running turn, so it waits for that turn to end.
           ...(fresh ? { mode: "queue", freshContext: true } : { mode: "auto" }),

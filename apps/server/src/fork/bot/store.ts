@@ -387,7 +387,12 @@ const MIGRATIONS: ReadonlyArray<string> = [
    ALTER TABLE queue ADD COLUMN routine_message_id TEXT;
    ALTER TABLE items ADD COLUMN initial_instructions TEXT;
    CREATE INDEX chat_run_roles ON chat (bot_id, turn_run_id, role);`,
+  `ALTER TABLE queue ADD COLUMN taken_by TEXT;
+   ALTER TABLE queue ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;`,
 ];
+
+/** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
+export const EVENT_ATTEMPTS = 3;
 
 type Row = Record<string, NodeSqlite.SQLOutputValue>;
 
@@ -586,6 +591,9 @@ export class BotStore extends Context.Service<
     readonly hasChat: (
       ...args: Parameters<BotDatabase["hasChat"]>
     ) => Effect.Effect<ReturnType<BotDatabase["hasChat"]>, BotStoreError>;
+    readonly turnPosted: (
+      ...args: Parameters<BotDatabase["turnPosted"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["turnPosted"]>, BotStoreError>;
     readonly postedRenderIds: (
       ...args: Parameters<BotDatabase["postedRenderIds"]>
     ) => Effect.Effect<ReturnType<BotDatabase["postedRenderIds"]>, BotStoreError>;
@@ -997,6 +1005,17 @@ class BotDatabase {
     return this.db.prepare("SELECT 1 FROM chat WHERE id = ?").get(id) !== undefined;
   }
 
+  /** The turn already posted exactly this text, as when it said its reply before ending. */
+  turnPosted(botId: string, runId: string, value: string): boolean {
+    return (
+      this.db
+        .prepare(
+          "SELECT 1 FROM chat WHERE bot_id = ? AND turn_run_id = ? AND role = 'bot' AND trim(text) = ?",
+        )
+        .get(botId, runId, value.trim()) !== undefined
+    );
+  }
+
   /** The pages already posted since `since`, by attachment id. */
   postedRenderIds(botId: string, since: string): ReadonlySet<string> {
     const rows = this.db
@@ -1113,7 +1132,10 @@ class BotDatabase {
     return (this.db.prepare("SELECT * FROM turns").all() as Row[]).map(toTurn);
   }
 
-  /** Records the running turn, hands it the messages it answers, and takes the queue. */
+  /**
+   * Records the running turn, hands it the messages it answers, and takes the queue. The
+   * events stay stored until it ends, so a turn that fails gives them back.
+   */
   startTurn(
     turn: Omit<Turn, "said" | "answersUser">,
     messageIds: ReadonlyArray<string>,
@@ -1130,10 +1152,10 @@ class BotDatabase {
         `UPDATE chat SET turn_run_id = ? WHERE bot_id = ? AND id =
          (SELECT routine_message_id FROM queue WHERE id = ? AND bot_id = chat.bot_id)`,
       );
-      const take = this.db.prepare("DELETE FROM queue WHERE id = ? AND bot_id = ?");
+      const take = this.db.prepare("UPDATE queue SET taken_by = ? WHERE id = ? AND bot_id = ?");
       for (const id of eventIds) {
         markRoutine.run(turn.runId, turn.botId, id);
-        take.run(id, turn.botId);
+        take.run(turn.runId, id, turn.botId);
       }
       this.syncWorking(turn.botId, turn.startedAt);
     });
@@ -1164,16 +1186,44 @@ class BotDatabase {
     );
   }
 
-  /** Ends the turn and posts what it said, together, so a restart never posts it twice. */
-  endTurn(botId: string, runId: string, replies: ReadonlyArray<NewChatMessage>, at: string) {
-    this.transaction(() => {
+  /**
+   * Ends the turn and posts what it said, together, so a restart never posts it twice. A turn
+   * that failed gives its events back to wait for the next wake, up to `EVENT_ATTEMPTS` failures
+   * each; returns the texts of those dropped past that.
+   */
+  endTurn(
+    botId: string,
+    runId: string,
+    replies: ReadonlyArray<NewChatMessage>,
+    at: string,
+    failed = false,
+  ): ReadonlyArray<string> {
+    return this.transaction(() => {
       const ended = this.db
         .prepare("DELETE FROM turns WHERE bot_id = ? AND run_id = ?")
         .run(botId, runId);
+      let dropped: ReadonlyArray<string> = [];
       if (Number(ended.changes) > 0) {
         for (const reply of replies) this.addChat({ ...reply, turnRunId: runId });
+        if (failed) {
+          this.db
+            .prepare(
+              "UPDATE queue SET taken_by = NULL, wakes = 0, attempts = attempts + 1 WHERE bot_id = ? AND taken_by = ?",
+            )
+            .run(botId, runId);
+          dropped = (
+            this.db
+              .prepare(
+                "DELETE FROM queue WHERE bot_id = ? AND taken_by IS NULL AND attempts >= ? RETURNING text",
+              )
+              .all(botId, EVENT_ATTEMPTS) as Row[]
+          ).map((row) => text(row, "text"));
+        } else {
+          this.db.prepare("DELETE FROM queue WHERE bot_id = ? AND taken_by = ?").run(botId, runId);
+        }
       }
       this.syncWorking(botId, at);
+      return dropped;
     });
   }
 
@@ -1530,7 +1580,9 @@ class BotDatabase {
 
   queued(botId: string): ReadonlyArray<QueuedEvent> {
     return (
-      this.db.prepare("SELECT * FROM queue WHERE bot_id = ? ORDER BY id").all(botId) as Row[]
+      this.db
+        .prepare("SELECT * FROM queue WHERE bot_id = ? AND taken_by IS NULL ORDER BY id")
+        .all(botId) as Row[]
     ).map(toQueued);
   }
 
@@ -1821,6 +1873,12 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
       Effect.try({
         try: () => database.hasChat(...args),
         catch: (cause) => new BotStoreError({ operation: "hasChat", path: filePath, cause }),
+      }),
+    ),
+    turnPosted: Effect.fn("BotStore.turnPosted")((...args: Parameters<BotDatabase["turnPosted"]>) =>
+      Effect.try({
+        try: () => database.turnPosted(...args),
+        catch: (cause) => new BotStoreError({ operation: "turnPosted", path: filePath, cause }),
       }),
     ),
     postedRenderIds: Effect.fn("BotStore.postedRenderIds")(

@@ -3,7 +3,11 @@
  * earlier session left; within a session, only what changed. Pure, so its shape and caps are
  * tested without a server.
  */
-import { getProviderAttachmentLimitError, type ChatAttachment } from "@t3tools/contracts";
+import {
+  getProviderAttachmentLimitError,
+  type ChatAttachment,
+  type OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts";
 import {
   collectAssistantCitations,
   expandAssistantCitationsForProvider,
@@ -11,7 +15,7 @@ import {
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { describeSchedule } from "./routines.ts";
-import type { Skill } from "./BotFiles.ts";
+import type { NoteFile, Skill } from "./BotFiles.ts";
 import type {
   ChatMessage,
   InboxFollowUp,
@@ -31,6 +35,28 @@ const EVENT_LIMIT = 30;
 const STALE_AFTER_DAYS = 7;
 /** Note files named in the packet; the bot lists the folder for the rest. */
 const NOTES_LISTED = 20;
+
+/** Share of a thread's context past which it should start on a fresh one. */
+export const FRESH_AT = 0.7;
+
+/**
+ * How full a thread's current provider session is, from its latest reported usage; null when
+ * its provider reports none. A fresh send starts a new session, which starts from empty.
+ */
+export function contextFill(
+  records: Pick<OrchestrationV2ThreadProjection, "thread" | "providerTurns">,
+): { readonly used: number; readonly max: number } | null {
+  const usage = records.providerTurns
+    .filter(
+      (turn) =>
+        turn.providerThreadId === records.thread.activeProviderThreadId &&
+        turn.tokenUsage !== undefined,
+    )
+    .map((turn) => turn.tokenUsage!)
+    .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0];
+  const max = usage?.autoCompactThreshold ?? usage?.maxTokens;
+  return usage === undefined || !max ? null : { used: usage.usedTokens, max };
+}
 
 export const followUpAssigned = (
   itemId: number,
@@ -58,7 +84,7 @@ export interface PacketInput {
   readonly notebook: Notebook;
   /** The bot's notes folder and what is in it, newest first. */
   readonly notesPath: string;
-  readonly notes: ReadonlyArray<{ readonly name: string; readonly bytes: number }>;
+  readonly notes: ReadonlyArray<NoteFile>;
   /** Where it writes its own skills and shared ones, and those it has. */
   readonly skillsPath: string;
   readonly sharedSkillsPath: string;
@@ -253,6 +279,10 @@ export function buildPacket(input: PacketInput, seen: PacketSections | null = nu
       "  on; check again only what looks wrong or is missing.",
       "- Before giving a thread more work, see how full its context is with `thread read`; when",
       "  `thread send` or `thread read` says so, send with `--fresh` so it does not compact.",
+      "- A thread you start, or send with `--fresh`, gets a read-only block before your text: the",
+      "  `## For workers` section of your role (rules every worker must follow; keep it short),",
+      "  and the notes and skills you name with `--context note:<file>` or `skill:<name>`, by",
+      "  path only. Name only what the task needs; put everything else in the prompt itself.",
       ...input.connectors,
     ].join("\n"),
     notebook: renderNotebook(input.notebook),
@@ -260,7 +290,10 @@ export function buildPacket(input: PacketInput, seen: PacketSections | null = nu
       `Notes (${input.notesPath}):`,
       ...(input.notes.length === 0
         ? ["  (none)"]
-        : input.notes.slice(0, NOTES_LISTED).map((note) => `  ${note.name} (${note.bytes} bytes)`)),
+        : input.notes
+            .slice(0, NOTES_LISTED)
+            // The edit time is shown so an edit that keeps the size still refreshes this section.
+            .map((note) => `  ${note.name} (${note.bytes} bytes, edited ${note.updatedAt})`)),
     ].join("\n"),
     skills: [
       "Skills:",
@@ -330,4 +363,89 @@ export function buildPacket(input: PacketInput, seen: PacketSections | null = nu
       : []),
   ].join("\n");
   return { text, sections, attachments };
+}
+
+/** The role's `## For workers` section: rules the bot wants every thread it starts to follow. */
+const WORKER_RULES_CHARS = 1_500;
+
+export function workerRules(role: string): string {
+  const lines = role.split("\n");
+  const start = lines.findIndex((text) => /^##\s+for workers\s*$/i.test(text.trim()));
+  if (start === -1) return "";
+  const end = lines.findIndex((text, index) => index > start && /^#{1,2}\s/.test(text.trim()));
+  return clip(
+    lines
+      .slice(start + 1, end === -1 ? undefined : end)
+      .join("\n")
+      .trim(),
+    WORKER_RULES_CHARS,
+  );
+}
+
+export interface WorkerPreambleInput {
+  readonly botName: string;
+  readonly role: string;
+  /** `note:<file>`, `skill:<name>`, or a bare name, tried as a note and then as a skill. */
+  readonly context: ReadonlyArray<string>;
+  readonly workspacePath: string;
+  readonly notesPath: string;
+  readonly notes: ReadonlyArray<Pick<NoteFile, "name" | "bytes">>;
+  readonly skills: ReadonlyArray<Pick<Skill, "name" | "description" | "path">>;
+}
+
+/** Splits repeated or comma-separated `--context` values into specs. */
+export const contextSpecs = (values: ReadonlyArray<string>) =>
+  values.flatMap((value) => value.split(",").map((spec) => spec.trim())).filter(Boolean);
+
+/**
+ * What a thread a bot starts needs from the bot, and only that: its rules for workers, and an
+ * index of the notes and skills it named, by path, never their contents. Context flows one way;
+ * the worker reads, and never writes, the bot's workspace. Empty when there is nothing to add.
+ */
+export function buildWorkerPreamble(
+  input: WorkerPreambleInput,
+): { readonly text: string } | { readonly unknown: ReadonlyArray<string> } {
+  const references: string[] = [];
+  const unknown: string[] = [];
+  const noteLine = (name: string) => {
+    const note = input.notes.find(
+      (candidate) => candidate.name === name || candidate.name === `${name}.md`,
+    );
+    return note === undefined
+      ? null
+      : `- note ${note.name} (${note.bytes} bytes): ${input.notesPath}/${note.name}`;
+  };
+  const skillLine = (name: string) => {
+    const skill = input.skills.find((candidate) => candidate.name === name);
+    return skill === undefined
+      ? null
+      : `- skill ${skill.name}: ${clip(skill.description || "(no description)", 200)} - ${skill.path}`;
+  };
+  for (const spec of new Set(input.context)) {
+    const [kind, name] = /^(note|skill):(.+)$/.exec(spec)?.slice(1) ?? [null, spec];
+    const found =
+      kind === "note"
+        ? noteLine(name!)
+        : kind === "skill"
+          ? skillLine(name!)
+          : (noteLine(spec) ?? skillLine(spec));
+    if (found === null) unknown.push(spec);
+    else if (!references.includes(found)) references.push(found);
+  }
+  if (unknown.length > 0) return { unknown };
+  const rules = workerRules(input.role);
+  if (rules === "" && references.length === 0) return { text: "" };
+  return {
+    text: [
+      '<bot_context readonly="true">',
+      `${input.botName}, the bot that started this thread, gives you this context.`,
+      ...(rules === "" ? [] : ["", "Rules for this work:", rules]),
+      ...(references.length === 0
+        ? []
+        : ["", "Reference files: read the ones your task needs.", ...references]),
+      "",
+      `These files are read-only to you: do not create, edit, or delete anything under ${input.workspacePath}.`,
+      "</bot_context>",
+    ].join("\n"),
+  };
 }

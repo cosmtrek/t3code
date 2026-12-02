@@ -1257,10 +1257,19 @@ describe("bot turns", () => {
         expect(yield* unread()).toBe(0);
 
         // A failed turn may have lost what it was sent, so the one after resends it all.
+        // Nor does it lose the events it held: they wait for the next wake.
+        const store = h.runtime.existingStore()!;
+        yield* store.enqueue(botId, "thread t9 stopped: all green", false, "t");
         yield* h.sendAndDrain({ botId, text: "Still there?" });
+        expect(yield* store.queued(botId)).toEqual([]);
         yield* h.bot.finishRun(botId, h.runs[2]!.runId, "failed");
+        expect(h.runs).toHaveLength(3);
+        expect((yield* store.queued(botId)).map((event) => event.text)).toEqual([
+          "thread t9 stopped: all green",
+        ]);
         yield* h.sendAndDrain({ botId, text: "Hello?" });
         expect(h.packets[3]).toContain("Keep fork releases healthy.");
+        expect(h.packets[3]).toContain("thread t9 stopped: all green");
       }),
     ),
   );
@@ -1636,10 +1645,25 @@ describe("bot turns", () => {
         );
         expect(full.detail).toContain("Merge or remove notes first");
         yield* h.bot.runTool({ bot: botId, argv: ["say", "Noted: UTC+8."], stdin: "" });
-        yield* endRun(h, botId, 0, "I saved it with memory add and replied.");
+        // A `say` mid-turn does not swallow the reply it ends with.
+        yield* endRun(h, botId, 0, "Saved it to memory.");
         expect(yield* chatOf(h, botId)).toEqual([
           ["user", "Remember my timezone."],
           ["bot", "Noted: UTC+8."],
+          ["bot", "Saved it to memory."],
+        ]);
+        // Nor posts a reply twice when it ends with what it already said, or with NO_REPLY.
+        yield* h.sendAndDrain({ botId, text: "Thanks." });
+        yield* h.bot.runTool({ bot: botId, argv: ["say", "Any time."], stdin: "" });
+        yield* endRun(h, botId, 1, "Any time.");
+        yield* h.sendAndDrain({ botId, text: "Bye." });
+        yield* h.bot.runTool({ bot: botId, argv: ["say", "Bye."], stdin: "" });
+        yield* endRun(h, botId, 2, "NO_REPLY");
+        expect((yield* chatOf(h, botId)).slice(3)).toEqual([
+          ["user", "Thanks."],
+          ["bot", "Any time."],
+          ["user", "Bye."],
+          ["bot", "Bye."],
         ]);
         expect(
           (yield* h.runtime.existingStore()!.listMemory(botId)).map((note) => note.text),
@@ -2694,12 +2718,81 @@ describe("bot turns", () => {
           "on a clean context",
         );
         expect(h.packets.at(-1)).toBe("Goal: ship it");
+        expect(
+          (yield* httpFailure(tool("thread", "send", "--context", "plan", "t1", "More"))).detail,
+        ).toContain("--context goes with --fresh");
         // A fresh start never joins a running turn.
         expect(h.sends.map((send) => [send.mode, send.freshContext])).toEqual([
           ["auto", false],
           ["auto", false],
           ["queue", true],
         ]);
+      }),
+    ),
+  );
+
+  it.effect("gives threads it starts or sends fresh its worker rules and named files", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Ops", modelSelection: MODEL });
+        h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
+        const { files, botsDir } = h.runtime;
+        yield* files.ensureWorkspace(botsDir, botId);
+        yield* files.writeRole(
+          botsDir,
+          botId,
+          "Keep releases healthy.\n\n## For workers\nNever push to main.\n\n## Private\nToken lives in ~/x",
+        );
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            NodePath.join(files.notesPath(botsDir, botId), "plan.md"),
+            "secret plan",
+          ),
+        );
+        const tool = (...argv: string[]) => h.bot.runTool({ bot: botId, argv, stdin: "" });
+
+        yield* tool("thread", "start", "--project=Repo", "--context", "note:plan.md", "Ship it");
+        const launched = h.packets.at(-1)!;
+        expect(launched).toMatch(/^<bot_context readonly="true">/);
+        expect(launched).toContain("Never push to main.");
+        expect(launched).not.toContain("Token lives");
+        expect(launched).toContain(NodePath.join(files.notesPath(botsDir, botId), "plan.md"));
+        expect(launched).not.toContain("secret plan");
+        expect(launched).not.toContain("t3bot");
+        expect(launched).toContain(`under ${files.workspacePath(botsDir, botId)}`);
+        expect(launched.endsWith("</bot_context>\n\nShip it")).toBe(true);
+        const [thread] = yield* h.runtime.existingStore()!.listThreads(botId);
+
+        h.shells.set(thread!.threadId, { latestRunId: "r", status: "idle" });
+        yield* tool("thread", "send", thread!.threadId, "Plain");
+        expect(h.packets.at(-1)).toBe("Plain");
+        yield* tool("thread", "send", "--fresh", "--context=plan", thread!.threadId, "Again");
+        expect(h.packets.at(-1)).toContain("note plan.md");
+        expect(h.packets.at(-1)!.endsWith("\n\nAgain")).toBe(true);
+        expect(
+          (yield* httpFailure(
+            tool("thread", "start", "--project=Repo", "--context", "plan,skill:nope", "Go"),
+          )).detail,
+        ).toContain('No note or skill "skill:nope"');
+      }),
+    ),
+  );
+
+  it.effect("starts its own turn fresh when the work thread's context is nearly full", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        yield* h.sendAndDrain({ botId, text: "Hi" });
+        yield* endRun(h, botId, 0, "Hello.");
+        const workThreadId = (yield* h.runtime.existingStore()!.getBot(botId))!.workThreadId!;
+        h.usage.set(workThreadId, { usedTokens: 100_000, maxTokens: 200_000 });
+        yield* h.sendAndDrain({ botId, text: "Next" });
+        yield* endRun(h, botId, 1, "Ok.");
+        expect(h.sends.at(-1)).toEqual({ mode: "queue", freshContext: false });
+        h.usage.set(workThreadId, { usedTokens: 150_000, maxTokens: 200_000 });
+        yield* h.sendAndDrain({ botId, text: "And now?" });
+        expect(h.sends.at(-1)).toEqual({ mode: "queue", freshContext: true });
+        expect(h.packets.at(-1)).toContain("How to act: only through");
       }),
     ),
   );
