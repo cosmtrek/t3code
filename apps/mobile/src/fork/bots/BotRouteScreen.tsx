@@ -45,7 +45,6 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { IconButton } from "../../components/ui/IconButton";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -76,7 +75,7 @@ import { BotUserMarkdown } from "./BotUserMarkdown";
 import { BotAssistantMarkdown } from "./BotAssistantMarkdown";
 import { appendBotCitation } from "./botCitation";
 import { botDraftKey } from "./botDraftKey";
-import { BotCard, GROUP_RADIUS } from "./BotCard";
+import { BotCard, BotCardAction, GROUP_RADIUS } from "./BotCard";
 import { BotInboxCard } from "./BotInboxCard";
 import { failPendingBotSend, sendPendingBotMessage } from "./botComposerSend";
 import { BotComposer } from "./BotComposer";
@@ -600,10 +599,9 @@ function ChatRow({
   }
   const viewThread =
     workThreadId === null ? null : (
-      <IconButton
+      <BotCardAction
         accessibilityLabel="Open thread"
         icon="arrow.up.right.square"
-        tintColorClassName="accent-icon-muted"
         onPress={() => openThread(workThreadId)}
       />
     );
@@ -617,11 +615,10 @@ function ChatRow({
         time={botFailureTime(row.start, row.end, chatTime, minuteTime)}
         footerTime
         headerAction={
-          <View className="flex-row items-center">
+          <View className="flex-row items-center gap-3">
             {hasReports ? (
-              <IconButton
+              <BotCardAction
                 icon="doc.on.doc"
-                tintColorClassName="accent-icon-muted"
                 accessibilityLabel="Copy report"
                 onPress={() =>
                   copyTextWithHaptic(
@@ -650,7 +647,13 @@ function ChatRow({
   if (row.kind === "failure") {
     return (
       <BotCard
-        icon={<View className="size-1.5 rounded-full bg-danger" />}
+        icon={
+          <SymbolView
+            name="exclamationmark.circle"
+            size={13}
+            tintColorClassName="accent-danger-foreground"
+          />
+        }
         title={botFailureLabel(row.text, row.count)}
         time={botFailureTime(row.start, row.end, chatTime, minuteTime)}
         footerTime

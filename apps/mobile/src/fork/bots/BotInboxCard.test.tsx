@@ -10,6 +10,13 @@ import { BotInboxCard } from "./BotInboxCard";
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Pressable: ({
+    accessibilityLabel,
+    onPress,
+  }: {
+    accessibilityLabel: string;
+    onPress: () => void;
+  }) => <button type="button" aria-label={accessibilityLabel} onClick={onPress} />,
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children, numberOfLines }: { children?: ReactNode; numberOfLines?: number }) => (
@@ -18,15 +25,6 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
-}));
-vi.mock("../../components/ui/IconButton", () => ({
-  IconButton: ({
-    accessibilityLabel,
-    onPress,
-  }: {
-    accessibilityLabel: string;
-    onPress: () => void;
-  }) => <button type="button" aria-label={accessibilityLabel} onClick={onPress} />,
 }));
 vi.mock("../../lib/openExternalUrl", () => ({
   tryOpenExternalUrl: vi.fn(async () => true),

@@ -2,9 +2,8 @@ import type { BotChatRow } from "@t3tools/fork-client/bots";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { IconButton } from "../../components/ui/IconButton";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import { GROUP_RADIUS } from "./BotCard";
+import { BotCardAction, GROUP_RADIUS } from "./BotCard";
 
 export function BotInboxCard({
   row,
@@ -44,10 +43,9 @@ export function BotInboxCard({
           {channelName} · {conversationName}
         </Text>
         {openUrl ? (
-          <IconButton
+          <BotCardAction
             accessibilityLabel="Open original message"
             icon="arrow.up.right.square"
-            tintColorClassName="accent-icon-muted"
             onPress={() => void tryOpenExternalUrl(openUrl)}
           />
         ) : null}

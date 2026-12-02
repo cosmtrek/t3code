@@ -499,6 +499,7 @@ function BotRoutineCard({
               label="Copy report"
               size="icon-xs"
               variant="ghost"
+              className="-my-1 [&_svg]:size-3.75!"
             />
           ) : null}
           {viewThread}
@@ -553,6 +554,7 @@ function BotInboxCard({
         </span>
         <IconAction
           label="Open original message"
+          className="-my-1 [&_svg]:size-3.75!"
           render={
             <Link
               to="/inbox"
@@ -730,7 +732,11 @@ export function BotChat({
     workThreadId === null ? null : scopeThreadRef(environmentId, ThreadId.make(workThreadId));
 
   const viewThread = workThreadRef ? (
-    <IconAction label="Open thread" {...trigger((intent) => openThread(workThreadRef, intent))}>
+    <IconAction
+      label="Open thread"
+      className="-my-1 [&_svg]:size-3.75!"
+      {...trigger((intent) => openThread(workThreadRef, intent))}
+    >
       <ExternalLinkIcon />
     </IconAction>
   ) : null;
@@ -852,7 +858,7 @@ export function BotChat({
                 ) : row.kind === "failure" ? (
                   <BotCard
                     key={row.id}
-                    icon={<span className="block size-1.5 rounded-full bg-destructive" />}
+                    icon={<CircleAlertIcon className="size-3.5 text-destructive-foreground" />}
                     title={botFailureLabel(row.text, row.count)}
                     time={botCardTime(row.start, row.end)}
                     footerTime
