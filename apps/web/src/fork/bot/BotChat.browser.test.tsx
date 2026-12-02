@@ -23,6 +23,7 @@ import { forkRequest } from "../forkApiAccess";
 import { makeThreadFixture } from "../../test-fixtures";
 import { useThreadShell } from "../../state/entities";
 import { useEnvironmentShellStatus } from "../../state/shell";
+import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFormat";
 import { BotChat } from "./BotsPage";
 import { botComposerDraftId } from "./useBotComposerAttachments";
 import { botWorkspaceKey, useBotWorkspaceStore } from "./botWorkspaceStore";
@@ -350,11 +351,20 @@ it("keeps the bot draft out of thread environment cleanup", () => {
   store.clearDraftThread(target);
 });
 
-it("renders the routine report, failure and pause as Bot cards", async () => {
+it("puts stream card metadata in the footer and keeps Resume in the composer banner", async () => {
   const botId = "cards-bot";
   const base = botDetail(botId, []);
+  const failureEnd = "2026-11-28T10:01:00Z";
   const { messages } = setup(botId, {
     bot: { ...base.bot, workThreadId: "cards-work", paused: true },
+    questions: [
+      {
+        id: 1,
+        text: "send an update\n\nThe builds are green.",
+        createdAt,
+        expiresAt: "2026-11-29T10:00:00Z",
+      },
+    ],
   });
   messages.push(
     {
@@ -378,6 +388,34 @@ it("renders the routine report, failure and pause as Bot cards", async () => {
       createdAt,
       turnRunId: null,
     },
+    {
+      id: "failure-repeat",
+      role: "error",
+      text: "Could not start the turn.",
+      createdAt: failureEnd,
+      turnRunId: null,
+    },
+    {
+      id: "quiet-routine",
+      role: "event",
+      text: 'Routine "Check deploys" triggered',
+      createdAt,
+      turnRunId: null,
+    },
+    {
+      id: "quiet-marker",
+      role: "event",
+      text: "Nothing new to report",
+      createdAt,
+      turnRunId: null,
+    },
+    {
+      id: "event",
+      role: "event",
+      text: "Connected to builds",
+      createdAt,
+      turnRunId: null,
+    },
   );
   await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
   const routine = screen.getByRole("article", { name: "Check builds" });
@@ -386,13 +424,47 @@ it("renders the routine report, failure and pause as Bot cards", async () => {
   expect(report.element().closest('[data-assistant-citation-source="report"]')).not.toBeNull();
   await expect.element(routine.getByRole("button", { name: "Copy report" })).toBeVisible();
   await expect.element(routine.getByRole("button", { name: "Open thread" })).toBeVisible();
+  expect(routine.element().firstElementChild?.textContent).toBe("Check builds");
+  expect(routine.element().lastElementChild?.textContent).toMatch(/^.+ · By hand$/);
 
-  const failure = screen.getByRole("article", { name: "Could not start the turn." });
+  const quiet = screen.getByRole("article", { name: "Check deploys" });
+  await expect.element(quiet).toBeVisible();
+  expect(Array.from(quiet.element().children, (slot) => slot.localName)).toEqual([
+    "header",
+    "footer",
+  ]);
+  expect(quiet.element().firstElementChild?.textContent).toBe("Check deploys");
+  expect(quiet.element().lastElementChild?.textContent).toMatch(/^.+ · Nothing new$/);
+
+  const failure = screen.getByRole("article", {
+    name: "Could not start the turn. ×2",
+    exact: true,
+  });
   await expect
     .element(failure.getByRole("button", { name: "Copy report" }))
     .not.toBeInTheDocument();
-  expect(failure.element().lastElementChild?.textContent).toBeTruthy();
+  const failureFooter = failure.element().querySelector(":scope > footer");
+  expect(failureFooter?.textContent).toBe(
+    `${formatDayAwareTimestamp(createdAt, "24-hour")}–${formatShortTimestamp(failureEnd, "24-hour")}`,
+  );
   await expect.element(failure.getByRole("button", { name: "Open thread" })).toBeVisible();
+
+  const event = screen.getByRole("article", { name: "Connected to builds" });
+  await expect.element(event).toBeVisible();
+  expect(event.element().firstElementChild?.textContent).toBe("Connected to builds");
+  expect(event.element().querySelector(":scope > footer")?.textContent).toBeTruthy();
+
+  const approval = screen.getByRole("article", { name: "Needs you" });
+  await expect.element(approval.getByText("The builds are green.")).toBeVisible();
+  expect(approval.element().firstElementChild?.textContent).toBe("Needs you");
+  const approvalFooter = approval.element().querySelector(":scope > footer");
+  expect(approvalFooter?.textContent).toMatch(/^Lapses /);
+  expect(approval.getByRole("button", { name: "Decline" }).element().closest("footer")).toBe(
+    approvalFooter,
+  );
+  expect(approval.getByRole("button", { name: "Approve" }).element().closest("footer")).toBe(
+    approvalFooter,
+  );
 
   const paused = screen.getByRole("article", { name: /^Paused\./ });
   await paused.getByRole("button", { name: "Resume" }).click();
@@ -427,20 +499,29 @@ it("renders Handoff with an Inbox message link and Sent with the confirmed outgo
       text: "The second build is ready.",
       createdAt,
       turnRunId: null,
-      event: { kind: "sent", ...source, messageId: "outgoing-message" },
+      event: { kind: "sent", ...source, channelName: "Lark", messageId: "outgoing-message" },
     },
   );
   await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
   const handoff = screen.getByRole("article", { name: "Handoff" });
-  await expect.element(handoff.getByText("Lark · Builds")).toBeVisible();
+  await expect.element(handoff.getByText(/^.+ · Lark · Builds$/)).toBeVisible();
   await expect.element(handoff.getByText("Question from Ada")).toBeVisible();
   await expect.element(handoff.getByText("Check both builds.")).toBeVisible();
   await expect
     .element(handoff.getByRole("link", { name: "Open original message" }))
     .toHaveAttribute("href", expect.stringContaining("messageId=source-message"));
+  expect(handoff.element().firstElementChild?.textContent).toBe("Handoff");
+  expect(handoff.element().querySelector(":scope > footer")?.textContent).toMatch(
+    /^.+ · Lark · Builds$/,
+  );
   const receipt = screen.getByRole("article", { name: "Sent" });
   await expect.element(receipt.getByText("The second build is ready.")).toBeVisible();
-  expect(receipt.element().querySelector("time")?.dateTime).toBe(createdAt);
+  expect(receipt.element().firstElementChild?.textContent).toBe("Sent");
+  expect(receipt.element().querySelector('[data-slot="badge"]')).toBeNull();
+  const receiptFooter = receipt.element().querySelector(":scope > footer");
+  const receiptTime = receiptFooter?.querySelector("time");
+  expect(receiptTime?.dateTime).toBe(createdAt);
+  expect(receiptFooter?.textContent).toBe(`${receiptTime?.textContent} · Lark`);
 });
 
 it("replaces the embedded thread tab, and the bot title opens and closes Profile", async () => {

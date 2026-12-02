@@ -9,7 +9,9 @@ import { BotInboxCard } from "./BotInboxCard";
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div className={className}>{children}</div>
+  ),
   Pressable: ({
     accessibilityLabel,
     onPress,
@@ -24,7 +26,9 @@ vi.mock("../../components/ui/AppText", () => ({
   ),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({
-  SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
+  SymbolView: ({ name, tintColorClassName }: { name: string; tintColorClassName?: string }) => (
+    <span data-symbol={name} className={tintColorClassName} />
+  ),
 }));
 vi.mock("../../lib/openExternalUrl", () => ({
   tryOpenExternalUrl: vi.fn(async () => true),
@@ -63,8 +67,12 @@ it("opens a Handoff when the adapter supplied a URL and shows confirmed Sent tex
     );
 
   showHandoff(handoff);
-  expect(container.textContent).toContain("Lark · Builds");
-  expect(container.textContent).toContain("Check the build.");
+  const [handoffHeader, handoffBody, handoffFooter] = Array.from(
+    container.firstElementChild!.children,
+  );
+  expect(handoffHeader?.textContent).toBe("Handoff");
+  expect(handoffBody?.textContent).toBe("The build is ready.Check the build.");
+  expect(handoffFooter?.textContent).toBe("10:00 · Lark · Builds");
   expect(container.querySelector("button")).toBeNull();
 
   const openUrl = "https://chat.example.com/messages/origin";
@@ -77,9 +85,31 @@ it("opens a Handoff when the adapter supplied a URL and shows confirmed Sent tex
   expect(tryOpenExternalUrl).toHaveBeenCalledWith(openUrl);
 
   act(() =>
-    root.render(<BotInboxCard row={{ kind: "sent", id: message.id, message }} time="10:00" />),
+    root.render(
+      <BotInboxCard
+        row={{
+          kind: "sent",
+          id: message.id,
+          message: {
+            ...message,
+            event: {
+              kind: "sent",
+              channelId: handoff.channelId,
+              conversationId: handoff.conversationId,
+              messageId: "outgoing",
+            },
+          },
+        }}
+        time="10:00"
+      />,
+    ),
   );
-  expect(container.textContent).toContain("Sent");
-  expect(container.textContent).toContain("10:00");
-  expect(container.querySelector("[data-lines='2']")?.textContent).toBe(message.text);
+  const [sentHeader, sentBody, sentFooter] = Array.from(container.firstElementChild!.children);
+  expect(sentHeader?.textContent).toBe("Sent");
+  expect(sentHeader?.querySelector('[data-symbol="checkmark"]')?.className).toBe(
+    "accent-adaptive-emerald-700-300",
+  );
+  expect(sentHeader?.querySelector('[class*="bg-adaptive-emerald"]')).toBeNull();
+  expect(sentBody?.querySelector("[data-lines='2']")?.textContent).toBe(message.text);
+  expect(sentFooter?.textContent).toBe("10:00");
 });

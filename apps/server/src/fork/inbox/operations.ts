@@ -2037,6 +2037,7 @@ const send = Effect.fn("ForkInbox.send")(function* (body: unknown, approval?: Ap
             event: {
               kind: "sent",
               channelId: input.channelId,
+              channelName: channel.config?.displayName ?? channel.name,
               conversationId: input.conversationId,
               messageId,
             },

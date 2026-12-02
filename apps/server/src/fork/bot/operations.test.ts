@@ -2563,11 +2563,23 @@ describe("bot turns", () => {
           expect(receipts).toMatchObject([
             {
               text: "Inbox send",
-              event: { kind: "sent", channelId, conversationId, messageId: expect.any(String) },
+              event: {
+                kind: "sent",
+                channelId,
+                channelName: expect.any(String),
+                conversationId,
+                messageId: expect.any(String),
+              },
             },
             {
               text: "Approved reply\n\n-- Bot",
-              event: { kind: "sent", channelId, conversationId, messageId: expect.any(String) },
+              event: {
+                kind: "sent",
+                channelId,
+                channelName: expect.any(String),
+                conversationId,
+                messageId: expect.any(String),
+              },
             },
           ]);
           expect((yield* store.queued(botId)).at(-1)?.text).toContain(

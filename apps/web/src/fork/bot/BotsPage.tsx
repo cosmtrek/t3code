@@ -22,6 +22,7 @@ import {
   EllipsisIcon,
   ExternalLinkIcon,
   FileTextIcon,
+  InboxIcon,
   InfoIcon,
   MessageSquareWarningIcon,
   PauseIcon,
@@ -481,16 +482,16 @@ function BotRoutineCard({
   readonly viewThread: ReactNode;
 }) {
   const hasReports = row.reports.length > 0;
+  const note = botRoutineNote(row);
+  const time = botCardTime(row.start, row.end);
   return (
     <BotCard
       icon={<ClockIcon className="size-3.5" />}
       title={row.title}
-      note={botRoutineNote(row)}
-      time={botCardTime(row.start, row.end)}
-      footerTime
-      headerAction={
-        <div className="flex shrink-0 items-center gap-1">
-          {hasReports ? (
+      meta={note ? `${time} · ${note}` : time}
+      headerActions={
+        hasReports ? (
+          <>
             <MessageCopyButton
               text={row.reports
                 .map((report) => report.text)
@@ -501,9 +502,11 @@ function BotRoutineCard({
               variant="ghost"
               className="-my-1 [&_svg]:size-3.75!"
             />
-          ) : null}
-          {viewThread}
-        </div>
+            {viewThread}
+          </>
+        ) : (
+          viewThread
+        )
       }
     >
       {hasReports ? (
@@ -524,34 +527,33 @@ function BotInboxCard({
   readonly row: Extract<BotChatRow, { kind: "handoff" | "sent" }>;
   readonly environmentId: EnvironmentId;
 }) {
-  const formatTimestamp = useFormatTimestamp();
-  const preview = <p className="line-clamp-2 text-xs text-muted-foreground">{row.message.text}</p>;
+  const time = botCardTime(row.message.createdAt, row.message.createdAt);
+  const preview = row.message.text.trim() ? (
+    <p className="line-clamp-2 text-xs text-muted-foreground">{row.message.text}</p>
+  ) : null;
   if (row.kind === "sent") {
     return (
-      <article aria-label="Sent" className={SURFACE}>
-        <div className="flex items-center gap-2">
-          <Badge variant="success" size="sm">
-            <CheckIcon />
-            Sent
-          </Badge>
-          <time
-            dateTime={row.message.createdAt}
-            className="text-xs text-muted-foreground/70 tabular-nums"
-          >
-            {formatTimestamp(row.message.createdAt)}
-          </time>
-        </div>
+      <BotCard
+        icon={<CheckIcon className="size-3.5 text-success-foreground" />}
+        title="Sent"
+        meta={
+          <>
+            <time dateTime={row.message.createdAt}>{time}</time>
+            {row.message.event.channelName ? ` · ${row.message.event.channelName}` : null}
+          </>
+        }
+      >
         {preview}
-      </article>
+      </BotCard>
     );
   }
   const source = row.message.event;
   return (
-    <article aria-label="Handoff" className={SURFACE}>
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-xs font-medium">
-          {source.channelName} · {source.conversationName}
-        </span>
+    <BotCard
+      icon={<InboxIcon className="size-3.5" />}
+      title="Handoff"
+      meta={`${time} · ${source.channelName} · ${source.conversationName}`}
+      headerActions={
         <IconAction
           label="Open original message"
           className="-my-1 [&_svg]:size-3.75!"
@@ -569,12 +571,17 @@ function BotInboxCard({
         >
           <ExternalLinkIcon />
         </IconAction>
-      </div>
-      {preview}
-      {source.instructions ? (
-        <p className="text-xs whitespace-pre-wrap wrap-anywhere">{source.instructions}</p>
+      }
+    >
+      {preview || source.instructions ? (
+        <>
+          {preview}
+          {source.instructions ? (
+            <p className="text-xs whitespace-pre-wrap wrap-anywhere">{source.instructions}</p>
+          ) : null}
+        </>
       ) : null}
-    </article>
+    </BotCard>
   );
 }
 
@@ -842,7 +849,7 @@ export function BotChat({
                     key={row.id}
                     icon={<InfoIcon className="size-3.5" />}
                     title={row.text}
-                    time={formatTimestamp(row.createdAt)}
+                    meta={botCardTime(row.createdAt, row.createdAt)}
                   />
                 ) : row.kind === "routine" ? (
                   <BotRoutineCard
@@ -860,9 +867,8 @@ export function BotChat({
                     key={row.id}
                     icon={<CircleAlertIcon className="size-3.5 text-destructive-foreground" />}
                     title={botFailureLabel(row.text, row.count)}
-                    time={botCardTime(row.start, row.end)}
-                    footerTime
-                    headerAction={viewThread}
+                    meta={botCardTime(row.start, row.end)}
+                    headerActions={viewThread}
                   />
                 ) : (
                   <Fragment key={row.message.id}>
@@ -908,19 +914,22 @@ export function BotChat({
         >
           {data?.bot.paused ? (
             <div className="mb-2">
-              <BotCard
-                icon={<PauseIcon className="size-3.5" />}
-                title="Paused. New messages and routines wait until you resume."
-                headerAction={
-                  <button
-                    type="button"
-                    className={cn(PILL, "shrink-0")}
-                    onClick={() => void setPaused(false)}
-                  >
-                    Resume
-                  </button>
-                }
-              />
+              <article
+                aria-label="Paused. New messages and routines wait until you resume."
+                className="flex min-w-0 items-center gap-2 rounded-xl bg-foreground/5 px-3 py-1.5 text-xs"
+              >
+                <PauseIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate font-medium">
+                  Paused. New messages and routines wait until you resume.
+                </span>
+                <button
+                  type="button"
+                  className={cn(PILL, "shrink-0")}
+                  onClick={() => void setPaused(false)}
+                >
+                  Resume
+                </button>
+              </article>
             </div>
           ) : null}
           <BotComposer
@@ -2056,8 +2065,8 @@ function QuestionCard({
     <BotCard
       icon={<MessageSquareWarningIcon className="size-3.5" />}
       title="Needs you"
-      time={`Lapses ${new Date(question.expiresAt).toLocaleString()}`}
-      actions={
+      meta={`Lapses ${new Date(question.expiresAt).toLocaleString()}`}
+      footerActions={
         <>
           <Button
             size="xs"

@@ -4,64 +4,54 @@ import { Platform, Pressable, View } from "react-native";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { MOBILE_SHAPE } from "../../lib/designTokens";
-import { cn } from "../../lib/cn";
 
 export const GROUP_RADIUS = MOBILE_SHAPE.group[Platform.OS === "android" ? "android" : "ios"];
 
 export function BotCard({
   icon,
   title,
-  note,
-  time,
-  footerTime,
-  headerAction,
+  headerActions,
   children,
-  actions,
+  meta,
+  footerActions,
 }: {
-  readonly icon?: ReactNode;
+  readonly icon: ReactNode;
   readonly title: string;
-  readonly note?: string | null;
-  readonly time?: string;
-  readonly footerTime?: boolean;
-  readonly headerAction?: ReactNode;
+  readonly headerActions?: ReactNode;
   readonly children?: ReactNode;
-  readonly actions?: ReactNode;
+  readonly meta?: ReactNode;
+  readonly footerActions?: ReactNode;
 }) {
   return (
     <View
-      className={cn(
-        "border-continuous bg-grouped-card",
-        children || actions || footerTime ? "gap-2 px-3.5 py-3" : "px-3 py-1.5",
-      )}
+      className="gap-2 border-continuous bg-grouped-card px-3.5 py-3"
       style={{ borderRadius: GROUP_RADIUS }}
     >
       <View className="flex-row items-center gap-2">
-        {icon ?? <SymbolView name="bell" size={13} tintColorClassName="accent-icon-muted" />}
-        <View className="min-w-0 flex-1 flex-row items-baseline gap-1.5">
-          <Text numberOfLines={1} className="min-w-0 shrink font-t3-medium text-xs text-foreground">
-            {title}
-          </Text>
-          {note ? (
-            <Text numberOfLines={1} className="max-w-[65%] text-xs text-foreground-muted">
-              · {note}
+        {icon}
+        <Text numberOfLines={1} className="min-w-0 flex-1 font-t3-medium text-xs text-foreground">
+          {title}
+        </Text>
+        {headerActions ? (
+          <View className="shrink-0 flex-row items-center gap-3">{headerActions}</View>
+        ) : null}
+      </View>
+      {children ? <View className="gap-2">{children}</View> : null}
+      {meta || footerActions ? (
+        <View className="flex-row items-center gap-2">
+          {meta ? (
+            <Text
+              numberOfLines={1}
+              className="min-w-0 flex-1 text-xs text-foreground-muted tabular-nums opacity-70"
+            >
+              {meta}
             </Text>
           ) : null}
+          {footerActions ? (
+            <View className="ml-auto shrink-0 flex-row items-center gap-2">{footerActions}</View>
+          ) : null}
         </View>
-        {time && !footerTime ? (
-          <Text
-            numberOfLines={1}
-            className="max-w-[55%] text-xs text-foreground-muted tabular-nums opacity-70"
-          >
-            {time}
-          </Text>
-        ) : null}
-        {headerAction}
-      </View>
-      {children}
-      {time && footerTime ? (
-        <Text className="text-xs text-foreground-muted tabular-nums opacity-70">{time}</Text>
       ) : null}
-      {actions ? <View className="flex-row items-center justify-end gap-2">{actions}</View> : null}
     </View>
   );
 }

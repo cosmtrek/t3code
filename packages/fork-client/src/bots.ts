@@ -88,7 +88,11 @@ export type BotChatEvent =
       readonly instructions?: string;
       readonly openUrl?: string;
     })
-  | (BotChatSource & { readonly kind: "sent" });
+  | (BotChatSource & {
+      readonly kind: "sent";
+      /** Absent on receipts recorded before the channel name was kept. */
+      readonly channelName?: string;
+    });
 
 export interface BotChatMessage {
   readonly id: string;
@@ -452,7 +456,13 @@ export type BotChatRow =
         readonly event: Extract<BotChatEvent, { readonly kind: "handoff" }>;
       };
     }
-  | { readonly kind: "sent"; readonly id: string; readonly message: BotChatMessage }
+  | {
+      readonly kind: "sent";
+      readonly id: string;
+      readonly message: BotChatMessage & {
+        readonly event: Extract<BotChatEvent, { readonly kind: "sent" }>;
+      };
+    }
   | {
       readonly kind: "event";
       readonly id: string;
@@ -524,7 +534,7 @@ export function groupBotChat(
       continue;
     }
     if (event?.kind === "sent") {
-      rows.push({ kind: "sent", id: message.id, message });
+      rows.push({ kind: "sent", id: message.id, message: { ...message, event } });
       continue;
     }
     if (event?.kind === "routine-quiet") continue;

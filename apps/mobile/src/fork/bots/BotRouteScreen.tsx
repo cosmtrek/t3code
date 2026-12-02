@@ -593,7 +593,7 @@ function ChatRow({
       <BotCard
         icon={<SymbolView name="info.circle" size={13} tintColorClassName="accent-icon-muted" />}
         title={row.text}
-        time={chatTime(row.createdAt)}
+        meta={chatTime(row.createdAt)}
       />
     );
   }
@@ -607,16 +607,16 @@ function ChatRow({
     );
   if (row.kind === "routine") {
     const hasReports = row.reports.length > 0;
+    const note = botRoutineNote(row);
+    const time = botFailureTime(row.start, row.end, chatTime, minuteTime);
     return (
       <BotCard
         icon={<SymbolView name="clock" size={13} tintColorClassName="accent-icon-muted" />}
         title={row.title}
-        note={botRoutineNote(row)}
-        time={botFailureTime(row.start, row.end, chatTime, minuteTime)}
-        footerTime
-        headerAction={
-          <View className="flex-row items-center gap-3">
-            {hasReports ? (
+        meta={note ? `${time} · ${note}` : time}
+        headerActions={
+          hasReports ? (
+            <>
               <BotCardAction
                 icon="doc.on.doc"
                 accessibilityLabel="Copy report"
@@ -629,9 +629,11 @@ function ChatRow({
                   )
                 }
               />
-            ) : null}
-            {viewThread}
-          </View>
+              {viewThread}
+            </>
+          ) : (
+            viewThread
+          )
         }
       >
         {hasReports ? (
@@ -655,9 +657,8 @@ function ChatRow({
           />
         }
         title={botFailureLabel(row.text, row.count)}
-        time={botFailureTime(row.start, row.end, chatTime, minuteTime)}
-        footerTime
-        headerAction={viewThread}
+        meta={botFailureTime(row.start, row.end, chatTime, minuteTime)}
+        headerActions={viewThread}
       />
     );
   }
@@ -893,8 +894,8 @@ function QuestionCard(props: {
         />
       }
       title="Needs you"
-      time={`Lapses ${new Date(props.question.expiresAt).toLocaleString()}`}
-      actions={
+      meta={`Lapses ${new Date(props.question.expiresAt).toLocaleString()}`}
+      footerActions={
         <>
           <Button
             size="compact"
