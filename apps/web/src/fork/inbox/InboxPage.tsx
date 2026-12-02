@@ -721,7 +721,8 @@ function EnvironmentInboxView({
             readOnly={readOnly}
             capabilities={channel.capabilities}
             refreshOn={(event) => invalidatesInbox(event, channel.id, conversation.id)}
-            drawer={drawer}
+            // With a delegation open, the chat shares the width only on a wide screen.
+            className={delegationOpen ? "hidden @5xl/inbox:flex" : "flex"}
             handlers={{
               onBack: () => {
                 setConversationId(null);
@@ -745,14 +746,13 @@ function EnvironmentInboxView({
               onEngage: () => void readConversation(conversation),
             }}
           />
-        ) : (
-          (drawer ?? (
-            <section className="hidden min-h-0 min-w-0 flex-1 flex-col @2xl/inbox:flex">
-              <PaneHeader edge="detail" />
-              <InboxEmpty icon={<MessageSquareIcon />} title="No conversation selected" />
-            </section>
-          ))
+        ) : delegationOpen ? null : (
+          <section className="hidden min-h-0 min-w-0 flex-1 flex-col @2xl/inbox:flex">
+            <PaneHeader edge="detail" />
+            <InboxEmpty icon={<MessageSquareIcon />} title="No conversation selected" />
+          </section>
         )}
+        {drawer}
       </div>
 
       {handoffNote ? (
@@ -882,7 +882,7 @@ export function DelegationHeader({
 }) {
   const { handler, thread, settledAt } = delegation;
   return (
-    <PaneHeader edge="drawer">
+    <PaneHeader edge="detail">
       <h3 className="flex min-w-0 flex-1 items-center gap-2 px-1 text-sm font-medium">
         {handler ? (
           <BotAvatar name={handler.name} />

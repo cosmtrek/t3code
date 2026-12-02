@@ -208,7 +208,7 @@ export function ConversationPane({
   capabilities,
   handlers,
   refreshOn,
-  drawer,
+  className,
 }: {
   readonly environmentId: EnvironmentId;
   readonly conversation: InboxConversation;
@@ -224,10 +224,10 @@ export function ConversationPane({
   readonly capabilities: ReadonlyArray<string>;
   readonly handlers: ConversationPaneHandlers;
   readonly refreshOn: ForkRefreshFilter;
-  readonly drawer?: ReactNode;
+  readonly className?: string;
 }) {
-  const messagePaneRef = useRef<HTMLDivElement>(null);
-  const shown = useShown(messagePaneRef);
+  const sectionRef = useRef<HTMLElement>(null);
+  const shown = useShown(sectionRef);
   const conversationKey = `${conversation.channelId}\u0000${conversation.id}`;
   const [request, setRequest] = useState<ReplyRequest | null>(null);
   // A reply box opened later for this conversation would apply it again over a sent or saved reply.
@@ -241,7 +241,11 @@ export function ConversationPane({
       replyTo: replyTargetOf(conversation.kind, message, modesOf(message), mode),
     });
   return (
-    <section aria-label="Conversation" className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <section
+      ref={sectionRef}
+      aria-label="Conversation"
+      className={cn("min-h-0 min-w-0 flex-1 flex-col", className)}
+    >
       <PaneHeader edge="detail">
         <Button
           size="icon-xs"
@@ -274,43 +278,32 @@ export function ConversationPane({
           onDiscardDrafts={handlers.onDiscardDrafts}
         />
       </PaneHeader>
-      <div className="flex min-h-0 flex-1">
-        <div
-          ref={messagePaneRef}
-          className={cn(
-            "min-h-0 min-w-0 flex-1 flex-col",
-            drawer ? "hidden @5xl/inbox:flex" : "flex",
-          )}
-        >
-          {shown ? (
-            <ConversationMessages
-              key={conversationKey}
-              environmentId={environmentId}
-              conversation={conversation}
-              delegations={delegations}
-              focus={focus}
-              newSince={newSince}
-              readOnly={readOnly}
-              handlers={handlers}
-              replyModesOf={modesOf}
-              onReply={replyTo}
-              refreshOn={refreshOn}
-            />
-          ) : (
-            <div className="flex-1" />
-          )}
-          <Composer
-            key={`composer\u0000${conversationKey}`}
-            environmentId={environmentId}
-            conversation={conversation}
-            request={request}
-            disabled={readOnly}
-            capabilities={capabilities}
-            onEngage={handlers.onEngage}
-          />
-        </div>
-        {drawer}
-      </div>
+      {shown ? (
+        <ConversationMessages
+          key={conversationKey}
+          environmentId={environmentId}
+          conversation={conversation}
+          delegations={delegations}
+          focus={focus}
+          newSince={newSince}
+          readOnly={readOnly}
+          handlers={handlers}
+          replyModesOf={modesOf}
+          onReply={replyTo}
+          refreshOn={refreshOn}
+        />
+      ) : (
+        <div className="flex-1" />
+      )}
+      <Composer
+        key={`composer\u0000${conversationKey}`}
+        environmentId={environmentId}
+        conversation={conversation}
+        request={request}
+        disabled={readOnly}
+        capabilities={capabilities}
+        onEngage={handlers.onEngage}
+      />
     </section>
   );
 }

@@ -170,7 +170,7 @@ function inboxContainer(width: number) {
 }
 
 describe("Inbox follow-up drawer", () => {
-  it("keeps the header toggle in place, opens from the marker, and highlights the source", async () => {
+  it("opens the drawer as a full-height column, opens from the marker, and highlights the source", async () => {
     await page.viewport(1280, 800);
     const setDelegations = setup("inbox-header", []);
     await using screen = await render(<InboxPage />, { container: inboxContainer(1150) });
@@ -186,13 +186,17 @@ describe("Inbox follow-up drawer", () => {
     await expect.element(header).toHaveAttribute("aria-expanded", "false");
     const dot = () => screen.container.querySelector("[data-follow-up-attention]");
     expect(dot()).not.toBeInTheDocument();
-    const closed = header.element().getBoundingClientRect().toJSON();
     await header.click();
     await expect.element(drawer).toBeVisible();
     await expect.element(header).toHaveAttribute("aria-expanded", "true");
-    await vi.waitFor(() =>
-      expect(header.element().getBoundingClientRect().toJSON()).toEqual(closed),
-    );
+    // The drawer is a full-height column: its header shares the top row with the chat's.
+    const topOf = (region: string) =>
+      screen
+        .getByRole("region", { name: region, exact: true })
+        .element()
+        .querySelector("header")!
+        .getBoundingClientRect().top;
+    await vi.waitFor(() => expect(topOf("Delegation")).toBe(topOf("Conversation")));
     await header.click();
     await expect.element(drawer).not.toBeInTheDocument();
 

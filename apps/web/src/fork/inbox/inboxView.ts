@@ -301,7 +301,7 @@ const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/;
 const THEMATIC_BREAK = /^\s*(?:[-*_]\s*){3,}$/;
 
 /** Markdown as the words it shows, for a one-line preview where its syntax would read as noise. */
-export function markdownWords(text: string): string {
+function markdownWords(text: string): string {
   return text
     .split("\n")
     .filter((line) => !FENCE.test(line) && !TABLE_RULE.test(line) && !THEMATIC_BREAK.test(line))

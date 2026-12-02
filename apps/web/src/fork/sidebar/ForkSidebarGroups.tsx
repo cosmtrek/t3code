@@ -744,7 +744,7 @@ function InboxGroup({ inScope }: { readonly inScope: (environmentId: Environment
                 onClick={() => open(null)}
                 className="flex h-7 w-full cursor-pointer items-center rounded-md px-2.5 ps-9 text-left text-xs text-secondary-label outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
-                {more > 0 ? `${more} more` : "All conversations"}
+                {more > 0 ? `${more} more` : "All caught up"}
               </button>
             </li>
           ) : null}

@@ -125,7 +125,7 @@ it.each([0, 1, SIDEBAR_INBOX_ROWS, SIDEBAR_INBOX_ROWS + 1])(
     setup(count);
     await using screen = await render(<ForkSidebarGroups bots={[]} projectScope={[]} />);
     const footer = screen.getByRole("button", {
-      name: count === 0 ? "All conversations" : "1 more",
+      name: count === 0 ? "All caught up" : "1 more",
       exact: true,
     });
     if (count === 0 || count > SIDEBAR_INBOX_ROWS) {
@@ -134,7 +134,7 @@ it.each([0, 1, SIDEBAR_INBOX_ROWS, SIDEBAR_INBOX_ROWS + 1])(
     } else {
       await expect.element(footer).not.toBeInTheDocument();
       await expect
-        .element(screen.getByRole("button", { name: "All conversations", exact: true }))
+        .element(screen.getByRole("button", { name: "All caught up", exact: true }))
         .not.toBeInTheDocument();
     }
   },
