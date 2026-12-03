@@ -73,6 +73,8 @@ const REACTION_EMOJI: Readonly<Record<string, string>> = { OK: "👌", THUMBSUP:
 const EXAMPLE_REPLY_DELAY_MS = 30_000;
 /** Small pages, so the inbox's paging runs against the example too. */
 const EXAMPLE_PAGE_SIZE = 2;
+/** Enough messages to fill the first screen, still fewer than the busier conversations hold. */
+const EXAMPLE_MESSAGE_PAGE_SIZE = 6;
 const OPEN_URL_BASE = "https://chat.example.com";
 
 function hoursAgo(now: number, hours: number) {
@@ -111,12 +113,12 @@ function seed(now: number): ExampleConversation[] {
           null,
           2.5,
           JORDAN,
-          "Hey, the nightly export job failed again. Can you take a look before the 4pm sync?",
+          "Hey, the nightly export job failed again. Can you take a look before our sync?",
         ),
         message(
           "m-2",
           null,
-          2.4,
+          2.45,
           JORDAN,
           "Logs are in the dashboard: https://dashboard.example.com/jobs/export-nightly",
           { links: ["https://dashboard.example.com/jobs/export-nightly"] },
@@ -154,14 +156,11 @@ function seed(now: number): ExampleConversation[] {
         ),
         message(
           "m-22",
-          "m-20",
+          "m-21",
           6.5,
           SAM,
-          "@Alex Rivera same drop here, chart below. cc @Priya Shah",
-          {
-            mentionsSelf: true,
-            attachments: [{ key: "chart", kind: "image", name: "cache-hit-rate.svg" }],
-          },
+          "@Alex Rivera can the proposal cover the export job's retries too? cc @Priya Shah",
+          { mentionsSelf: true },
         ),
         message("m-30", null, 8, SAM, "Reminder: on-call handover is at 10am tomorrow.", {
           reactions: [
@@ -223,7 +222,7 @@ function seed(now: number): ExampleConversation[] {
           "m-50",
           0.8,
           SAM,
-          "##### Infra\nFine with **Thursday**; run `deploy check` per [the runbook](https://wiki.example.com/freeze).",
+          "**Infra:** fine with **Thursday**; run `deploy check` per [the runbook](https://wiki.example.com/freeze).",
           { inThread: true },
         ),
         message("m-54", "m-50", 0.5, JORDAN, "Great, I'll post the new date in #releases.", {
@@ -264,11 +263,11 @@ function lastOf<T>(items: ReadonlyArray<T>): T | undefined {
   return items[items.length - 1];
 }
 
-function paginate<T>(items: ReadonlyArray<T>, url: URL) {
+function paginate<T>(items: ReadonlyArray<T>, url: URL, pageSize = EXAMPLE_PAGE_SIZE) {
   const requested = Number(url.searchParams.get("limit"));
   const limit = Math.min(
-    EXAMPLE_PAGE_SIZE,
-    Number.isInteger(requested) && requested > 0 ? requested : EXAMPLE_PAGE_SIZE,
+    pageSize,
+    Number.isInteger(requested) && requested > 0 ? requested : pageSize,
   );
   const offset = Number(url.searchParams.get("cursor") ?? "0");
   const start = Number.isInteger(offset) && offset > 0 ? offset : 0;
@@ -589,7 +588,7 @@ export const createExampleChannel = Effect.fn("ExampleChannel.make")(function* (
         url.searchParams.get("order") === "desc"
           ? items.toSorted((left, right) => right.createdAt.localeCompare(left.createdAt))
           : items;
-      return json(200, paginate(ordered, url));
+      return json(200, paginate(ordered, url, EXAMPLE_MESSAGE_PAGE_SIZE));
     }
     if (head === "media" && segments.length === 3 && tail === "chart") {
       const owner = conversations.some((item) =>
