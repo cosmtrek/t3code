@@ -62,7 +62,7 @@ import {
   type Topic,
   type OlderPages,
 } from "./inboxView";
-import { AuthorAvatar, isSystemNotice, MessageView } from "./MessageView";
+import { AuthorAvatar, isSystemNotice, MessageView, needsYouMark } from "./MessageView";
 import { PaneHeader } from "./PaneHeader";
 import { readMentionable, sendReply } from "./sendReply";
 import { ReplyBox, useSendKey } from "./ReplyBox";
@@ -599,6 +599,7 @@ function ConversationMessages({
       previous !== undefined &&
       previous.message.author.id === row.message.author.id &&
       !isSystemNotice(previous.message) &&
+      !needsYouMark(row.message) &&
       Date.parse(row.message.createdAt) - Date.parse(previous.message.createdAt) <
         CONTINUED_WITHIN_MS;
     const Row = post ? "div" : "li";

@@ -60,8 +60,6 @@ export function MessageView({
   // A topic post is long-form, so Markdown typed as plain text renders as the agent's would.
   const typedMarkdown = post && message.format !== "markdown" && looksLikeMarkdown(message.text);
   const markdown = message.format === "markdown" || typedMarkdown;
-  // The adapter's list marks my mention in the text itself; without it the header says so.
-  const selfMarked = message.mentions?.some((mention) => mention.isSelf) ?? false;
   const media = (
     <>
       {message.attachments.map((attachment) => {
@@ -208,17 +206,13 @@ export function MessageView({
         <AuthorAvatar name={message.author.name} />
       )}
       <div className="flex min-w-0 flex-col items-start gap-1">
-        {!continued || (message.mentionsSelf && !selfMarked) ? (
+        {!continued ? (
           <header className="flex max-w-full min-w-0 items-baseline gap-2">
-            {!continued ? (
-              <>
-                <span className="truncate text-sm font-semibold text-foreground">{author}</span>
-                <time className={timeClass} dateTime={message.createdAt}>
-                  {timestamp}
-                </time>
-              </>
-            ) : null}
-            {message.mentionsSelf && !selfMarked ? (
+            <span className="truncate text-sm font-semibold text-foreground">{author}</span>
+            <time className={timeClass} dateTime={message.createdAt}>
+              {timestamp}
+            </time>
+            {needsYouMark(message) ? (
               <span className="shrink-0 text-xs font-medium text-primary">@you</span>
             ) : null}
           </header>
@@ -392,6 +386,13 @@ function MentionedText({ text, mentions }: { readonly text: string; readonly men
     ),
   );
 }
+
+/**
+ * Mentions me without the adapter marking my name in the text, so the header says "@you".
+ * Such a message keeps its header rather than joining the one above it.
+ */
+export const needsYouMark = (message: InboxMessage) =>
+  message.mentionsSelf && !(message.mentions?.some((mention) => mention.isSelf) ?? false);
 
 /** Feishu's adapter writes join/leave notices as author "1" with only a summary line. */
 const SYSTEM_AUTHOR_ID = "1";

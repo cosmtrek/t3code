@@ -146,6 +146,31 @@ it("resumes the author header after a break between messages from the same sende
   }
 });
 
+it("keeps the author header on a follow-on message that mentions me only by flag", async () => {
+  pages.current = {
+    ...page,
+    messages: [
+      message,
+      {
+        ...message,
+        id: "m2",
+        createdAt: "2026-11-30T10:01:00.000Z",
+        text: "@Ricko online",
+        mentionsSelf: true,
+      },
+    ],
+  };
+  try {
+    await using screen = await render(pane(conversation));
+    const rows = screen.getByRole("article");
+    await expect.element(rows).toHaveLength(2);
+    await expect.element(rows.nth(1).getByText("Ada", { exact: true })).toBeVisible();
+    await expect.element(rows.nth(1).getByText("@you", { exact: true })).toBeVisible();
+  } finally {
+    pages.current = page;
+  }
+});
+
 it("shows a topic whose post is not loaded under its author, as a post would read", async () => {
   const reply = (id: string, minute: number, text: string) => ({
     ...message,
