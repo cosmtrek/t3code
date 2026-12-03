@@ -40,8 +40,11 @@ list of follow-ups beside the conversation list, or tabs over the one list.
 
 A follow-up (code: delegation) is a set of messages someone handles for the user. **Delegate**
 starts an Agent thread with the messages and the project as context. **Hand to Bot** gives the
-messages to a [Bot](#bot-follow-ups). Both actions are in the Bot icon menu on the message.
-Each creates a marker under the first message. The marker and the message's Bot icon open its
+messages to a [Bot](#bot-follow-ups). The Bot icon on the message opens one **Delegate** dialog
+for both: pick the handler (a bot, or an Agent thread), the messages, and optional instructions,
+then send. Every handoff goes through this dialog, so a stray click never hands anything off, and
+leaving the instructions blank keeps it to one keystroke. The dialog starts on the handler chosen
+last, or the channel's first running bot. Each creates a marker under the first message. The marker and the message's Bot icon open its
 follow-up in the same drawer.
 
 - **Settle** closes the follow-up and its drawer. The draft editor offers **Send and settle** beside
@@ -53,9 +56,8 @@ follow-up in the same drawer.
 
 ### Bot follow-ups
 
-Choose a bot from the message's Bot menu, or use **Add instructions…** to include a note.
-**Delegate to thread…** starts a follow-up with an Agent. Once the message has a follow-up, the
-same icon opens its drawer. **Open in Bot** leads to the Bot chat and its worker threads.
+Choose the bot in the Delegate dialog; the instructions become its note. Once the message has a
+follow-up, the same icon opens its drawer. **Open in Bot** leads to the Bot chat and its worker threads.
 
 The bot's draft appears both in the Inbox reply box and as a send approval in the Bot chat. A new
 draft replaces the previous approval. You can edit and send from Inbox or approve the draft as
