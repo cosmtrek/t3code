@@ -174,8 +174,8 @@ function seed(now: number): ExampleConversation[] {
           null,
           7,
           SAM,
-          "Jordan: [Image] The export job retries are exhausted before the upstream recovers, so every nightly run after an incident fails the same way. We either raise the retry budget or move the job after the upstream maintenance window, and I don't think we have a full picture of the upstream schedule yet.\nPriya: I'll ask the upstream team for their maintenance calendar.",
-          { richSummary: "Forwarded · Chat between Jordan and Priya · 2 messages" },
+          "Jordan: [Image] The export job retries are exhausted before the upstream recovers, so every nightly run after an incident fails the same way. We either raise the retry budget or move the job after the upstream maintenance window, and I don't think we have a full picture of the upstream schedule yet.\nPriya: I'll ask the upstream team for their maintenance calendar.\nCI Bot: [Card]\n  Nightly export failed. Run 418 stopped after 5 retries; the upstream was down for 40 minutes.\n  Owner: data platform. Nightly export failed. Run 418 stopped",
+          { richSummary: "Forwarded · Chat between Jordan and Priya · 3 messages" },
         ),
         message("m-32", null, 4.6, JORDAN, "", {
           attachments: [{ key: "chart", kind: "image", name: "cache-hit-rate.svg" }],

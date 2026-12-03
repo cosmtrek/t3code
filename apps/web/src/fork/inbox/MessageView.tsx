@@ -15,12 +15,16 @@ import { INLINE_ACTION } from "../ui/styles";
 import { forkUrl, renewForkAccess, renewStaleForkAccess, useForkAccess } from "../forkApiAccess";
 import type { InboxMessage } from "../types";
 import {
+  cardText,
+  forwardEntries,
+  isCardSummary,
   looksLikeMarkdown,
   mentionMarkdownExtensions,
   mentionParts,
   nameOrUnknown,
   nestChatListMarkdown,
   shortLink,
+  type ForwardEntry,
   type QuoteImage,
 } from "./inboxView";
 
@@ -313,12 +317,17 @@ function RichCard({
   readonly mentions: Mentions;
   readonly openUrl: string | null;
 }) {
-  const body = text.trim();
+  const entries = forwardEntries(title, text);
+  const body = isCardSummary(title) ? cardText(text) : text.trim();
   return (
     // One rail holds the title and the content, so the card reads as a single quoted block.
     <div className="flex max-w-full min-w-0 flex-col gap-1 border-s-2 border-border ps-2.5 text-sm">
       <p className="font-medium whitespace-pre-wrap wrap-anywhere">{title}</p>
-      {body ? (
+      {entries ? (
+        <Collapsed>
+          <ForwardedMessages entries={entries} links={links} mentions={mentions} />
+        </Collapsed>
+      ) : body ? (
         <Collapsed>
           <p className="text-muted-foreground whitespace-pre-wrap wrap-anywhere">
             <LinkedText text={body} links={links} mentions={mentions} />
@@ -338,6 +347,43 @@ function RichCard({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** A forwarded chat as the chat app lists it: each speaker, then what they said or sent. */
+function ForwardedMessages({
+  entries,
+  links,
+  mentions,
+}: {
+  readonly entries: ReadonlyArray<ForwardEntry>;
+  readonly links: ReadonlyArray<string>;
+  readonly mentions: Mentions;
+}) {
+  return (
+    <ol className="flex min-w-0 flex-col gap-1">
+      {entries.map((entry, index) => (
+        // oxlint-disable-next-line react/no-array-index-key -- entries are positional and never reorder
+        <li key={index} className="min-w-0 whitespace-pre-wrap wrap-anywhere">
+          <span className="font-medium text-foreground">{entry.author}</span>
+          {entry.card === null ? (
+            <span className="text-muted-foreground">
+              {": "}
+              <LinkedText text={entry.text} links={links} mentions={mentions} />
+            </span>
+          ) : (
+            <span className="mt-0.5 flex min-w-0 flex-col gap-0.5 rounded-lg bg-foreground/5 px-2.5 py-1.5">
+              <span className="text-2xs font-medium text-muted-foreground">Card</span>
+              {entry.card ? (
+                <span className="text-muted-foreground">
+                  <LinkedText text={entry.card} links={links} mentions={mentions} />
+                </span>
+              ) : null}
+            </span>
+          )}
+        </li>
+      ))}
+    </ol>
   );
 }
 

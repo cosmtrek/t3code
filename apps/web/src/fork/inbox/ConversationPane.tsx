@@ -428,9 +428,8 @@ function ConversationMessages({
 
   const loadOlder = async () => {
     const cursor = merged?.nextCursor ?? null;
-    const joinId = merged?.older?.joinId ?? newest.data?.messages[0]?.id;
-    if (cursor === null || joinId === undefined || loadingOlder.current) return;
-    const base = merged?.older?.messages ?? [];
+    if (merged === null || cursor === null || loadingOlder.current) return;
+    const base = merged.messages;
     loadingOlder.current = true;
     setOlderStatus({ loading: true, error: null });
     const page = await forkRequest<ConversationResponse>(
@@ -449,7 +448,6 @@ function ConversationMessages({
     setOlder({
       messages: [...page.messages.filter((message) => !known.has(message.id)), ...base],
       nextCursor: page.nextCursor,
-      joinId,
     });
     setOlderStatus({ loading: false, error: null });
   };
@@ -461,7 +459,9 @@ function ConversationMessages({
     const container = scrollRef.current;
     if (container === null) return;
     if (restoreFromBottom.current !== null) {
-      container.scrollTop = container.scrollHeight - restoreFromBottom.current;
+      const top = container.scrollHeight - restoreFromBottom.current;
+      // Writing scrollTop stops a fling; the browser's scroll anchoring has often kept it already.
+      if (Math.abs(container.scrollTop - top) >= 1) container.scrollTop = top;
       restoreFromBottom.current = null;
     } else if (atBottom.current) {
       container.scrollTop = container.scrollHeight;
@@ -738,13 +738,19 @@ function ConversationMessages({
         onScroll={(event) => {
           const container = event.currentTarget;
           atBottom.current = isAtBottom(container);
+          // Older messages may land before the next render; keep the place the reader has now.
+          if (restoreFromBottom.current !== null) {
+            restoreFromBottom.current = container.scrollHeight - container.scrollTop;
+          }
           const place = placeOf(container);
           if (place !== undefined) places.set(key, place);
           const viewBottom = container.scrollTop + container.clientHeight;
-          setAway({
-            far: container.scrollHeight - viewBottom > JUMP_AFTER_PX,
-            newBelow: newLine.current !== null && newLine.current.offsetTop > viewBottom,
-          });
+          const far = container.scrollHeight - viewBottom > JUMP_AFTER_PX;
+          const newBelow = newLine.current !== null && newLine.current.offsetTop > viewBottom;
+          // Re-rendering the whole chat on every scroll frame is what makes scrolling stutter.
+          setAway((current) =>
+            current.far === far && current.newBelow === newBelow ? current : { far, newBelow },
+          );
           if (container.scrollTop < LOAD_OLDER_PX && !olderStatus.error) void loadOlder();
         }}
       >

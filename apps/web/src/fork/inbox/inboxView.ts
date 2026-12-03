@@ -356,26 +356,35 @@ export interface ConversationPage {
   readonly nextCursor: string | null;
 }
 
-/** Pages loaded above the newest one; `joinId` is the newest page's oldest message then. */
-export interface OlderPages extends ConversationPage {
-  readonly joinId: string;
-}
+/** Everything shown when the reader last loaded earlier messages, oldest first. */
+export type OlderPages = ConversationPage;
 
 /**
- * The newest page, read again on every change, below the older pages the reader loaded. Once
- * the newest page no longer holds the message the older ones were loaded above, more arrived
- * than a page holds: the older ones are dropped rather than shown across a gap.
+ * The newest page, read again on every change, below what the reader loaded before. A new
+ * message pushes the newest page's oldest one out of it, so the earlier list keeps that message
+ * for as long as the two still overlap. Once they no longer do, more arrived than a page holds:
+ * the earlier messages are dropped rather than shown across a gap.
  */
 export function mergeConversationPages(
   newest: ConversationPage,
   older: OlderPages | null,
 ): ConversationPage & { readonly older: OlderPages | null } {
-  if (older === null || !newest.messages.some((message) => message.id === older.joinId)) {
+  const seen = new Set(newest.messages.map((message) => message.id));
+  const start = newest.messages[0];
+  if (
+    older === null ||
+    start === undefined ||
+    !older.messages.some((message) => seen.has(message.id))
+  ) {
     return { ...newest, older: null };
   }
-  const seen = new Set(newest.messages.map((message) => message.id));
+  const startAt = Date.parse(start.createdAt);
+  // A message gone from inside the newest page's span was deleted, not pushed out.
+  const earlier = older.messages.filter(
+    (message) => !seen.has(message.id) && Date.parse(message.createdAt) <= startAt,
+  );
   return {
-    messages: [...older.messages.filter((message) => !seen.has(message.id)), ...newest.messages],
+    messages: [...earlier, ...newest.messages],
     nextCursor: older.nextCursor,
     older,
   };
@@ -648,4 +657,64 @@ export function shortLink(link: string): string {
   } catch {
     return link;
   }
+}
+
+/** One message of a forwarded chat; `card` holds the body of a card the adapter flattened. */
+export interface ForwardEntry {
+  readonly author: string;
+  readonly text: string;
+  readonly card: string | null;
+}
+
+const FORWARD_SUMMARY = /^(?:合并转发|Forwarded)/;
+const FORWARD_SPEAKER = /^([^\s:：][^:：\n]{0,39})[:：](?!\/\/) ?(.*)$/;
+const FORWARD_INDENT = /^[ \t　]{1,2}/;
+const CARD_MARK = /^\[(?:卡片|Card)\]\s*/;
+/** A card message's summary, as the adapter marks it. */
+export const isCardSummary = (summary: string) => CARD_MARK.test(summary);
+/** Feishu sends this in place of a card it cannot render through the API. */
+const CARD_FALLBACK = "请升级至最新版本客户端，以查看内容";
+/** Shorter repeats can be the card's own words, such as "OK OK". */
+const MIN_REPEATED_PREVIEW = 8;
+
+/**
+ * A forward's text as the adapter flattens it: `Name: text` per message, with further lines
+ * indented. Null when the summary is not a forward's or the text is not in that shape.
+ */
+export function forwardEntries(summary: string, text: string): ReadonlyArray<ForwardEntry> | null {
+  if (!FORWARD_SUMMARY.test(summary)) return null;
+  const entries: Array<{ author: string; lines: string[] }> = [];
+  for (const line of text.trim().split("\n")) {
+    const speaker = FORWARD_INDENT.test(line) ? null : FORWARD_SPEAKER.exec(line);
+    if (speaker) entries.push({ author: speaker[1]!.trim(), lines: [speaker[2]!] });
+    else if (entries.length === 0) return null;
+    else entries.at(-1)!.lines.push(line.replace(FORWARD_INDENT, ""));
+  }
+  if (entries.length === 0) return null;
+  return entries.map(({ author, lines }) => {
+    const body = lines.join("\n").trim();
+    const card = CARD_MARK.exec(body);
+    return card
+      ? { author, text: "", card: cardText(body.slice(card[0].length)) }
+      : { author, text: body, card: null };
+  });
+}
+
+/**
+ * A card's text without Feishu's upgrade notice, and without the preview line the adapter
+ * appends, which repeats how the card starts.
+ */
+export function cardText(text: string): string {
+  const body = text.replaceAll(CARD_FALLBACK, "").trim();
+  const kept: number[] = [];
+  for (let index = 0; index < body.length; index += 1) {
+    if (!/\s/.test(body[index]!)) kept.push(index);
+  }
+  const compact = kept.map((index) => body[index]).join("");
+  for (let size = Math.floor(compact.length / 2); size >= MIN_REPEATED_PREVIEW; size -= 1) {
+    if (compact.endsWith(compact.slice(0, size))) {
+      return body.slice(0, kept[compact.length - size]).trimEnd();
+    }
+  }
+  return body;
 }

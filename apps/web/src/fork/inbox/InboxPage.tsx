@@ -359,8 +359,7 @@ function EnvironmentInboxView({
         return current[key] === target.id ? current : { ...current, [key]: target.id };
       }
       if (current[key] !== target.id) return current;
-      const { [key]: _, ...rest } = current;
-      return rest;
+      return Object.fromEntries(Object.entries(current).filter(([entry]) => entry !== key));
     });
   };
   const closeDelegation = () => {

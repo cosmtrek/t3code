@@ -20,6 +20,8 @@ import {
   mentionSuggestions,
   mentionsIn,
   mergeConversationPages,
+  cardText,
+  forwardEntries,
   nestChatListMarkdown,
   needsYou,
   minuteToMs,
@@ -438,24 +440,88 @@ describe("anchorOf", () => {
 });
 
 describe("mergeConversationPages", () => {
-  const message = (id: string) => ({ id }) as InboxMessage;
-  const newest = { messages: [message("m3"), message("m4")], nextCursor: "c3" };
+  const message = (id: string, minute: number) =>
+    ({ id, createdAt: `2026-12-01T10:0${minute}:00.000Z` }) as InboxMessage;
+  const [m1, m2, m3, m4, m5, m6] = [1, 2, 3, 4, 5, 6].map((minute) =>
+    message(`m${minute}`, minute),
+  );
+  const newest = { messages: [m3!, m4!], nextCursor: "c3" };
 
-  it("puts older pages above the newest one, once each", () => {
-    const older = {
-      messages: [message("m1"), message("m2"), message("m3")],
-      nextCursor: "c1",
-      joinId: "m3",
-    };
+  it("puts the earlier list above the newest page, once each", () => {
+    const older = { messages: [m1!, m2!, m3!, m4!], nextCursor: "c1" };
     expect(mergeConversationPages(newest, older)).toMatchObject({
-      messages: ["m1", "m2", "m3", "m4"].map(message),
+      messages: [m1, m2, m3, m4],
       nextCursor: "c1",
     });
   });
 
-  it("drops older pages once the newest page no longer reaches them", () => {
-    const older = { messages: [message("m1")], nextCursor: null, joinId: "m2" };
-    expect(mergeConversationPages(newest, older)).toEqual({ ...newest, older: null });
+  it("keeps earlier messages when a new one pushes the newest page forward", () => {
+    const older = { messages: [m1!, m2!, m3!, m4!], nextCursor: "c1" };
+    const moved = { messages: [m4!, m5!], nextCursor: "c4" };
+    expect(mergeConversationPages(moved, older)).toMatchObject({
+      messages: [m1, m2, m3, m4, m5],
+      nextCursor: "c1",
+    });
+  });
+
+  it("drops a message deleted from inside the newest page", () => {
+    const older = { messages: [m1!, m2!, m3!, m4!, m5!], nextCursor: "c1" };
+    const page = { messages: [m3!, m5!], nextCursor: "c3" };
+    expect(mergeConversationPages(page, older).messages).toEqual([m1, m2, m3, m5]);
+  });
+
+  it("drops the earlier list once the newest page no longer overlaps it", () => {
+    const older = { messages: [m1!, m2!, m3!, m4!], nextCursor: "c1" };
+    const far = { messages: [m5!, m6!], nextCursor: "c5" };
+    expect(mergeConversationPages(far, older)).toEqual({ ...far, older: null });
+  });
+});
+
+describe("forwardEntries", () => {
+  const fallback = "请升级至最新版本客户端，以查看内容";
+
+  it("splits a forward into speakers, with indented lines continuing a message", () => {
+    const text = [
+      "黄钟涛: @Mew 过一下代码",
+      "  https://example.com/review/1",
+      "Mew: 任务已完成",
+      "黄钟涛：第一行",
+      "  ",
+      "  这些不是问题",
+    ].join("\n");
+    expect(forwardEntries("合并转发 · Review 共3条", text)).toEqual([
+      { author: "黄钟涛", text: "@Mew 过一下代码\nhttps://example.com/review/1", card: null },
+      { author: "Mew", text: "任务已完成", card: null },
+      { author: "黄钟涛", text: "第一行\n\n这些不是问题", card: null },
+    ]);
+  });
+
+  it("shows a forwarded card's body without the upgrade notice or the repeated preview", () => {
+    const text = [
+      "Mew: [卡片]",
+      `  ${fallback}代码审查 需修改。 MR !2887 审的是 v7。 位置 问题 a.ts:147 不会结束等待。代码审查需修改。MR !2887`,
+      "Mew: [卡片]",
+      `  ${fallback}收到，这几项我不再跟进。`,
+    ].join("\n");
+    expect(forwardEntries("合并转发 · Review 共2条", text)).toEqual([
+      {
+        author: "Mew",
+        text: "",
+        card: "代码审查 需修改。 MR !2887 审的是 v7。 位置 问题 a.ts:147 不会结束等待。",
+      },
+      { author: "Mew", text: "", card: "收到，这几项我不再跟进。" },
+    ]);
+  });
+
+  it("leaves other rich messages and unshaped text alone", () => {
+    expect(forwardEntries("[Card] Release 2.14.0", "Status: ready")).toBeNull();
+    expect(forwardEntries("Forwarded · 2 messages", "  no speaker here")).toBeNull();
+  });
+});
+
+describe("cardText", () => {
+  it("keeps short repeats that are the card's own words", () => {
+    expect(cardText("OK OK")).toBe("OK OK");
   });
 });
 

@@ -34,6 +34,8 @@ const page: ConversationResponse = {
 };
 
 const pages = { current: page };
+/** What a request for an earlier page answers. */
+const earlierPage = { current: page };
 
 vi.mock(import("../useForkResource"), async (original) => ({
   ...(await original()),
@@ -54,7 +56,7 @@ vi.mock(import("../forkApiAccess"), async (original) => ({
       sent.push(init?.body);
       return { failedAttachments: [], unresolvedMentions: [] };
     }
-    return page;
+    return earlierPage.current;
   }) as never,
 }));
 vi.mock(import("./DelegationPane"), async (original) => ({
@@ -346,4 +348,57 @@ describe("ConversationPane quotes", () => {
       pages.current = page;
     }
   });
+});
+
+it("keeps the earlier messages the reader loaded when a new message arrives", async () => {
+  const at = (id: string, minute: number, text: string): InboxMessage => ({
+    ...message,
+    id,
+    createdAt: `2026-11-30T10:0${minute}:00.000Z`,
+    text,
+  });
+  pages.current = {
+    ...page,
+    messages: [at("m3", 3, "Third"), at("m4", 4, "Fourth")],
+    nextCursor: "c3",
+  };
+  earlierPage.current = {
+    ...page,
+    messages: [at("m1", 1, "First"), at("m2", 2, "Second")],
+    nextCursor: null,
+  };
+  await using screen = await render(pane(conversation));
+  await screen.getByRole("button", { name: "Load earlier messages" }).click();
+  await expect.element(screen.getByText("First")).toBeInTheDocument();
+
+  // The newest page now starts one later, so "Third" is no longer in it.
+  pages.current = { ...pages.current, messages: [at("m4", 4, "Fourth"), at("m5", 5, "Fifth")] };
+  await screen.rerender(pane(conversation));
+  await expect.element(screen.getByText("Fifth")).toBeInTheDocument();
+  for (const text of ["First", "Second", "Third"]) {
+    await expect.element(screen.getByText(text, { exact: true })).toBeInTheDocument();
+  }
+  pages.current = page;
+  earlierPage.current = page;
+});
+
+it("lists a forward by speaker and shows a forwarded card without the upgrade notice", async () => {
+  pages.current = {
+    ...page,
+    messages: [
+      {
+        ...message,
+        richSummary: "合并转发 · Review 共2条",
+        text: "黄钟涛: @Mew 过一下代码\nMew: [卡片]\n  请升级至最新版本客户端，以查看内容代码审查 需修改。 MR !2887 还要再看。代码审查需修改。MR !2887",
+      },
+    ],
+  };
+  await using screen = await render(pane(conversation));
+  await expect.element(screen.getByText(/@Mew 过一下代码/)).toBeInTheDocument();
+  await expect.element(screen.getByText("Card", { exact: true })).toBeInTheDocument();
+  await expect
+    .element(screen.getByText("代码审查 需修改。 MR !2887 还要再看。", { exact: true }))
+    .toBeInTheDocument();
+  await expect.element(screen.getByText(/请升级至最新版本客户端/)).not.toBeInTheDocument();
+  pages.current = page;
 });
