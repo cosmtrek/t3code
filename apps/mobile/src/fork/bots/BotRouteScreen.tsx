@@ -684,7 +684,7 @@ function UserChatLine(props: ChatLineProps) {
   const { message, onRetry } = props;
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   const linkCustomization = useBotThreadLinkStatus(message.text, props.environmentId);
-  const userStyle = useResolveClassNames("text-sm text-user-bubble-foreground bg-user-bubble");
+  const userStyle = useResolveClassNames("text-user-bubble-foreground bg-user-bubble");
   const userCodeStyle = useResolveClassNames("text-md-user-code-text bg-md-user-code-bg");
   const userFenceStyle = useResolveClassNames("bg-md-user-fence-bg");
   const userInlineCodeStyle = useResolveClassNames("text-user-bubble-foreground-muted");
@@ -721,8 +721,6 @@ function UserChatLine(props: ChatLineProps) {
               codeColor: String(userCodeStyle.color),
               codeBackgroundColor: String(userCodeStyle.backgroundColor),
               codeBlockBackgroundColor: String(userFenceStyle.backgroundColor),
-              fontSize: Number(userStyle.fontSize),
-              lineHeight: Number(userStyle.lineHeight),
             }}
             onLinkPress={props.onLinkPress}
             linkCustomization={linkCustomization}
