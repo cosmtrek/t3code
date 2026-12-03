@@ -78,22 +78,26 @@ place while open. The sidebar counts qualifying conversations once each. The fil
 the list by kind (DMs, groups, topic groups).
 
 A list row shows one word for a follow-up that needs the user. The message preview takes the whole
-second line. Opening a conversation reads it. The message marker shows who handles it and a short
-state. A Bot icon next to the conversation menu toggles the drawer when there are unsettled
-follow-ups. Its corner dot signals that at least one follow-up needs the user.
+second line. Opening a conversation reads it. The message marker shows a short state and includes
+the handler in its accessible label. A Bot icon next to the conversation menu toggles the drawer
+when there are unsettled follow-ups. Its corner dot signals that at least one follow-up needs the
+user.
 
 ### Where things open
 
 - A conversation opens at its usual reading position, with a marker under each follow-up's
   first message. The drawer opens automatically when the user selects a conversation with a
   follow-up that needs them and there is room to show both.
-- The drawer header names the handler and offers **Open in Bot** or **Open thread**, **Settle**
-  (or **Reopen** for history), and **Close**. An actionable card comes first, then **From message**
-  and **Latest**. Reply drafts can be sent, edited, or discarded there. Agent approvals and input
-  open the linked thread for a response.
-- **From message** scrolls to the original message and highlights it. On narrower layouts it
-  returns to the conversation first. Handing off or delegating keeps the user in the conversation.
-  A successful **Settle** clears the remembered follow-up selection.
+- The drawer header aligns with the conversation header. It shows the handler's avatar or icon and
+  name, with icon actions for **Open in Bot** or **Open thread**, **Settle** (or **Reopen** for
+  history), and **Close**.
+- Drafts and other actionable cards come first. Drafts can be sent, edited, or discarded there.
+  Agent approvals and input open the linked thread for a response. The source card shows the
+  sender, time, and a two-line preview. Below it, the follow-up card shows the time and status,
+  with the result when it is done: the Bot's note, or the Agent thread's last reply.
+- Selecting the source card scrolls to the original message and highlights it. On narrower
+  layouts it returns to the conversation first. Handing off or delegating keeps the user in the
+  conversation. A successful **Settle** clears the remembered follow-up selection.
 
 Every reply the user edits, typed or drafted by the agent, goes through one reply box
 (`ReplyBox`), shaped like T3 Code's composer. Enter sends, as in the chat app, unless the user's
@@ -119,7 +123,7 @@ always means the same thing across the app:
 | `primary`                                   | Selected, focused, or about you: the open message, mentions of you, the new-messages line, Send                        |
 | `muted-foreground` (`ghost-muted` buttons)  | Secondary actions and metadata: expand and collapse, load earlier, times, counts                                       |
 | `info`, `success`, `warning`, `destructive` | Status: a draft waiting to send (`success`), needs attention (`warning`), failed (`destructive`). Use `Badge` variants |
-| `border`                                    | Structure: cards, thread lines, separators                                                                             |
+| `border`                                    | Structure: thread lines and separators                                                                                 |
 
 Chat apps color many things in their brand blue. Translate by role, not by hue: Feishu's blue
 "5 replies" link is a secondary action, so in the inbox it is muted, and it gains emphasis only
@@ -147,9 +151,8 @@ Icons follow T3 Code too, so a glyph means the same thing on every page:
 Feishu shows a reply count under a message and opens the replies inline. The inbox keeps that
 behavior and builds it from T3 Code parts:
 
-- The toggle is a `Button` with `variant="ghost-muted"` and `size="xs"`: `MessageSquareIcon`,
-  "5 replies" or "Hide replies", and a chevron that flips. Both states stay muted, in group chats
-  and topic groups alike.
+- The toggle is a compact row with a reply count and a chevron that shows whether the thread is
+  open. Both states stay muted, in group chats and topic groups alike.
 - A thread that mentions you adds `<Badge size="sm">@you</Badge>`, so the one thing worth noticing
   stands out. Every "about you" mark (`[@you]` in the list, `@you` on a message, a mention of you
   in the text) is `primary`.

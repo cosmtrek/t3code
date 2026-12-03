@@ -83,12 +83,15 @@ const detail = (hasDraft: boolean): DelegationDetail => ({
 });
 
 describe("DelegationPane for a Bot follow-up", () => {
-  it("shows where it came from and the latest progress", async () => {
+  it("shows the source and the completed Bot result", async () => {
     const onShowMessage = vi.fn();
     await using screen = await render(
       <DelegationPane
         environmentId={environmentId}
-        detail={detail(false)}
+        detail={{
+          ...detail(false),
+          delegation: { ...detail(false).delegation, handlerStatus: "done" },
+        }}
         draftReply={null}
         sendingOff={false}
         onShowMessage={onShowMessage}
@@ -96,11 +99,12 @@ describe("DelegationPane for a Bot follow-up", () => {
         onDiscardDraft={() => {}}
       />,
     );
-    await screen.getByRole("button", { name: "From message" }).click();
+    await screen.getByRole("button", { name: "Show source message" }).click();
     expect(onShowMessage).toHaveBeenCalledOnce();
     await expect.element(screen.getByText("Which one should ship?", { exact: true })).toBeVisible();
-    await expect.element(screen.getByText("Latest", { exact: true })).toBeVisible();
-    await expect.element(screen.getByText(/The second one is the fix\./)).toBeVisible();
+    const result = screen.getByRole("article", { name: "Result" });
+    await expect.element(result.getByText(/The second one is the fix\./)).toBeVisible();
+    await expect.element(result.getByText(/ · Done$/)).toBeVisible();
     await expect.element(screen.getByText("Picked up", { exact: true })).not.toBeInTheDocument();
     await expect
       .element(screen.getByText("Worker thread", { exact: true }))
@@ -126,7 +130,7 @@ describe("DelegationPane for a Bot follow-up", () => {
         onDiscardDraft={() => {}}
       />,
     );
-    await expect.element(screen.getByText("Latest", { exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("article", { name: "Follow-up" })).toBeVisible();
     await expect.element(screen.getByText(item.initialInstructions, { exact: true })).toBeVisible();
     await expect.element(screen.getByText("Picked up", { exact: true })).not.toBeInTheDocument();
   });
@@ -144,14 +148,14 @@ describe("DelegationPane for a Bot follow-up", () => {
         onDiscardDraft={() => {}}
       />,
     );
-    const draft = screen.getByRole("region", { name: "Draft" });
-    const source = screen.getByRole("button", { name: "From message" });
-    const latest = screen.getByText("Latest", { exact: true });
-    await expect.element(latest).toBeVisible();
+    const draft = screen.getByRole("article", { name: "Draft reply" });
+    const source = screen.getByRole("button", { name: "Show source message" });
+    const progress = screen.getByRole("article", { name: "Follow-up" });
+    await expect.element(progress).toBeVisible();
     expect(draft.element().compareDocumentPosition(source.element())).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
-    expect(source.element().compareDocumentPosition(latest.element())).toBe(
+    expect(source.element().compareDocumentPosition(progress.element())).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
     await expect.element(draft.getByText("Needs you", { exact: true })).not.toBeInTheDocument();
@@ -210,14 +214,16 @@ describe("DelegationPane for an agent follow-up", () => {
       } as ReturnType<typeof useQuietThreadShell>);
       try {
         await using screen = await render(<AgentPane detail={agentDetail} />);
-        const card = screen.getByRole("region", { name: title });
+        const card = screen.getByRole("article", { name: title });
         const link = card.getByRole("link", { name: action });
         await expect.element(link).toHaveAttribute("href", "/env/agent");
-        const source = screen.getByRole("button", { name: "From message" });
+        const source = screen.getByRole("button", { name: "Show source message" });
         expect(card.element().compareDocumentPosition(source.element())).toBe(
           Node.DOCUMENT_POSITION_FOLLOWING,
         );
-        await expect.element(screen.getByText("Latest", { exact: true })).not.toBeInTheDocument();
+        await expect
+          .element(screen.getByRole("article", { name: "Follow-up" }))
+          .not.toBeInTheDocument();
       } finally {
         vi.mocked(useQuietThreadShell).mockReturnValue(null);
       }
@@ -246,7 +252,7 @@ describe("Delegation pane header", () => {
       delegation: { ...agentDetail.delegation, settledAt: "2026-11-30T10:05:00.000Z" },
       action: "Reopen",
       open: "Open thread",
-      name: "Agent thread",
+      name: "Agent",
       href: "/env/agent",
     },
     {
@@ -270,7 +276,8 @@ describe("Delegation pane header", () => {
         />,
       );
       const banner = screen.getByRole("banner");
-      await expect.element(banner.getByRole("heading", { name })).toBeVisible();
+      await expect.element(banner.getByRole("heading", { name, exact: true })).toBeVisible();
+      expect(banner.element().textContent ?? "").not.toContain("Agent thread");
       expect(banner.element().textContent ?? "").not.toMatch(
         /Needs you|Working|Done|Waiting|Draft/,
       );

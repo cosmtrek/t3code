@@ -277,9 +277,9 @@ function EnvironmentInboxView({
   });
   const delegationWidth = useResizableWidth({
     storageKey: "t3code:inbox-delegation-width",
-    defaultWidth: 448,
-    minWidth: 320,
-    maxWidth: 720,
+    defaultWidth: 320,
+    minWidth: 304,
+    maxWidth: 340,
     edge: "left",
   });
   const remember = useRemembered(environmentId);
@@ -889,7 +889,7 @@ export function DelegationHeader({
         ) : (
           <BotIcon aria-hidden className="size-4 shrink-0" />
         )}
-        <span className="truncate">{handler?.name ?? thread?.title ?? "Agent"}</span>
+        <span className="truncate">{handler?.name ?? "Agent"}</span>
       </h3>
       {handler ? (
         <IconAction

@@ -1,16 +1,18 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
+import { botInitial } from "@t3tools/fork-client/bots";
 import { DownloadIcon, ExternalLinkIcon, LinkIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { useClientSettings } from "../../hooks/useSettings";
+import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFormat";
 import { cn } from "../../lib/utils";
 import { Collapsed } from "../ui/disclosure";
 import { INLINE_ACTION } from "../ui/styles";
 import { forkUrl, renewForkAccess, renewStaleForkAccess, useForkAccess } from "../forkApiAccess";
-import { useFormatTimestamp } from "../presentation";
 import type { InboxMessage } from "../types";
 import {
   looksLikeMarkdown,
@@ -27,38 +29,26 @@ export function MessageView({
   environmentId,
   channelId,
   message,
-  showAuthor,
   continued = false,
-  inThread = false,
   quote,
   children,
-  toolbar,
-  layout = "bubble",
+  post = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly channelId: string;
   readonly message: InboxMessage;
-  readonly showAuthor: boolean;
   /** Follows the same author's message closely, so it drops its header as the chat app does. */
   readonly continued?: boolean;
-  /** A reply under its root hangs off the thread line, so every author sits on its side. */
-  readonly inThread?: boolean;
   /** The message this one answers, shown above it as the chat app does. */
   readonly quote?: string | null;
   /** Leads the row under the message, ahead of its reactions: the follow-ups that start there. */
   readonly children?: ReactNode;
-  /** Actions shown beside the message, on its side away from the edge. */
-  readonly toolbar?: ReactNode;
-  /** `post` is a topic group's: full width, left-aligned, the text without a bubble. */
-  readonly layout?: "bubble" | "post";
+  readonly post?: boolean;
 }) {
-  const post = layout === "post";
   const access = useForkAccess(environmentId);
-  const formatTimestamp = useFormatTimestamp();
-  const self = message.author.isSelf;
-  const atEnd = self && !inThread;
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const hasText = message.text.trim().length > 0;
-  // A link the text already shows is a link there, not a second line under the bubble.
+  // A link the text already shows is a link there, not a second line under the message.
   const extraLinks = message.links.filter((link) => !message.text.includes(link));
   const unsupported =
     !hasText &&
@@ -66,16 +56,7 @@ export function MessageView({
     message.attachments.length === 0 &&
     message.links.length === 0;
   const reactions = message.reactions ?? [];
-  // Bare media keeps no frame, as the chat app shows a lone image; a topic post's text has none.
-  const frame: "self" | "muted" | "unsupported" | "none" = message.richSummary
-    ? "muted"
-    : unsupported
-      ? "unsupported"
-      : post || (!hasText && !quote)
-        ? "none"
-        : self
-          ? "self"
-          : "muted";
+  const timestamp = formatDayAwareTimestamp(message.createdAt, timestampFormat);
   // A topic post is long-form, so Markdown typed as plain text renders as the agent's would.
   const typedMarkdown = post && message.format !== "markdown" && looksLikeMarkdown(message.text);
   const markdown = message.format === "markdown" || typedMarkdown;
@@ -170,7 +151,7 @@ export function MessageView({
           className="text-sm"
         />
       ) : hasText ? (
-        <p className="max-w-full text-sm whitespace-pre-wrap wrap-anywhere">
+        <p className="max-w-full text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
           <LinkedText text={message.text} links={message.links} mentions={message.mentions} />
           {message.editedAt ? <EditedMark /> : null}
         </p>
@@ -202,93 +183,60 @@ export function MessageView({
       <p className="self-center px-3 text-center text-xs text-muted-foreground">
         {message.richSummary} ·{" "}
         <time className="text-muted-foreground/70 tabular-nums" dateTime={message.createdAt}>
-          {formatTimestamp(message.createdAt)}
+          {timestamp}
         </time>
       </p>
     );
   }
+  const author = nameOrUnknown(message.author.name);
+  const timeClass = "shrink-0 text-2xs text-muted-foreground/70 tabular-nums";
   return (
-    <article
-      className={cn(
-        "relative flex min-w-0 flex-col gap-1",
-        post
-          ? "items-start self-stretch"
-          : // Room beside the bubble for the toolbar, as the chat app leaves it.
-            [
-              toolbar ? "max-w-[min(85%,calc(100%-9rem))]" : "max-w-[85%]",
-              atEnd ? "items-end self-end" : "items-start self-start",
-            ],
-      )}
-    >
-      <header
-        className={cn(
-          "flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground",
-          // As the chat app: a run of one speaker, and my own side, carry no header.
-          (continued || (atEnd && !post)) && !(message.mentionsSelf && !selfMarked) && "sr-only",
-        )}
-      >
-        {showAuthor && (post || !atEnd) ? (
-          <span className="truncate font-medium text-foreground">
-            {nameOrUnknown(message.author.name)}
-          </span>
-        ) : null}
-        <time
-          className={cn(
-            "shrink-0 text-muted-foreground/70 tabular-nums",
-            !post &&
-              "opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100",
-          )}
-          dateTime={message.createdAt}
-        >
-          {formatTimestamp(message.createdAt)}
-        </time>
-        {message.mentionsSelf && !selfMarked ? (
-          <span className="shrink-0 font-medium text-primary">@you</span>
-        ) : null}
-      </header>
-      {/* The toolbar sits level with the bubble's top, not the name above it. */}
-      <div className="relative max-w-full min-w-0">
-        {toolbar ? (
-          <div className={cn("absolute top-0 z-10", atEnd ? "end-full me-1" : "start-full ms-1")}>
-            {toolbar}
-          </div>
-        ) : null}
-        {frame === "none" ? (
-          <>
-            {quote ? <QuoteLine text={quote} /> : null}
-            {body}
-          </>
-        ) : (
-          // Quote, content, and media are one message, so they share one frame as the chat app draws it.
-          <div
+    <article className="grid min-w-0 grid-cols-[2rem_minmax(0,1fr)] items-start gap-2.5">
+      {continued ? (
+        <div className="flex min-h-5 items-center">
+          <time
             className={cn(
-              "flex max-w-full min-w-0 flex-col items-start gap-1.5 text-sm",
-              frame === "unsupported"
-                ? "rounded-lg bg-foreground/5 px-3 py-1.5"
-                : [
-                    "rounded-lg px-3 py-2",
-                    frame === "self"
-                      ? "bg-primary/12 text-foreground"
-                      : "bg-message text-message-foreground",
-                  ],
+              timeClass,
+              "opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100",
             )}
+            dateTime={message.createdAt}
           >
-            {quote ? <QuoteLine text={quote} /> : null}
-            {body}
-          </div>
-        )}
-      </div>
-      {children || reactions.length > 0 ? (
-        <div
-          className={cn(
-            "flex max-w-full min-w-0 flex-wrap items-center gap-1",
-            atEnd && !post && "justify-end",
-          )}
-        >
-          {children}
-          {reactions.length > 0 ? <Reactions reactions={reactions} /> : null}
+            {formatShortTimestamp(message.createdAt, timestampFormat)}
+          </time>
         </div>
-      ) : null}
+      ) : (
+        <span
+          aria-hidden
+          className="flex size-8 items-center justify-center rounded-md bg-foreground/8 text-xs font-semibold text-foreground/75"
+        >
+          {botInitial(message.author.name)}
+        </span>
+      )}
+      <div className="flex min-w-0 flex-col items-start gap-1">
+        {!continued || (message.mentionsSelf && !selfMarked) ? (
+          <header className="flex max-w-full min-w-0 items-baseline gap-2">
+            {!continued ? (
+              <>
+                <span className="truncate text-sm font-semibold text-foreground">{author}</span>
+                <time className={timeClass} dateTime={message.createdAt}>
+                  {timestamp}
+                </time>
+              </>
+            ) : null}
+            {message.mentionsSelf && !selfMarked ? (
+              <span className="shrink-0 text-xs font-medium text-primary">@you</span>
+            ) : null}
+          </header>
+        ) : null}
+        {quote ? <QuoteLine text={quote} /> : null}
+        {body}
+        {children || reactions.length > 0 ? (
+          <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1">
+            {children}
+            {reactions.length > 0 ? <Reactions reactions={reactions} /> : null}
+          </div>
+        ) : null}
+      </div>
     </article>
   );
 }
@@ -443,7 +391,7 @@ function MentionedText({ text, mentions }: { readonly text: string; readonly men
 /** Feishu's adapter writes join/leave notices as author "1" with only a summary line. */
 const SYSTEM_AUTHOR_ID = "1";
 
-function isSystemNotice(message: InboxMessage): boolean {
+export function isSystemNotice(message: InboxMessage): boolean {
   return (
     message.author.id === SYSTEM_AUTHOR_ID &&
     message.text.trim().length === 0 &&

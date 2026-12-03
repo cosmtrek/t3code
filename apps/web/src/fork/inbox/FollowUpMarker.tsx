@@ -1,19 +1,11 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { BotIcon, ChevronRightIcon } from "lucide-react";
+import { BotIcon } from "lucide-react";
 
-import { BotAvatar } from "../bot/BotAvatar";
+import { cn } from "../../lib/utils";
 import type { InboxDelegation } from "../types";
-import {
-  FOLLOW_UP_STATE_WORDS,
-  FollowUpStateWord,
-  useFollowUpThreadStatus,
-} from "./DelegationPane";
+import { FOLLOW_UP_STATE_WORDS, useFollowUpThreadStatus } from "./DelegationPane";
 import { followUpMarkerState } from "./inboxView";
 
-/**
- * A follow-up's marker under its first message, ahead of the reactions and the same height as
- * them: who handles it and its state. It opens the follow-up's panel.
- */
 export function FollowUpMarker({
   environmentId,
   delegation,
@@ -25,27 +17,20 @@ export function FollowUpMarker({
 }) {
   const status = useFollowUpThreadStatus(environmentId, delegation);
   const state = followUpMarkerState(delegation, status);
-  const bot = delegation.handler?.name ?? null;
+  const draft = delegation.settledAt === null && delegation.hasDraft;
+  const label = draft ? "Draft" : FOLLOW_UP_STATE_WORDS[state];
   return (
     <button
       type="button"
-      aria-label={`${bot ?? "Delegation"} · ${FOLLOW_UP_STATE_WORDS[state]}`}
-      className="inline-flex h-6 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full bg-foreground/5 ps-1.5 pe-1 text-xs transition-colors duration-120 outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      aria-label={`${delegation.handler?.name ?? "Delegation"}: ${label}`}
+      className={cn(
+        "inline-flex h-6 max-w-full cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-1.5 text-xs outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        draft ? "font-medium text-success" : "text-muted-foreground hover:text-foreground",
+      )}
       onClick={() => onSelect(delegation)}
     >
-      {bot !== null ? (
-        <>
-          <BotAvatar name={bot} size="sm" />
-          <span className="min-w-0 truncate font-medium text-foreground">{bot}</span>
-          <span aria-hidden className="text-muted-foreground/70">
-            ·
-          </span>
-        </>
-      ) : (
-        <BotIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-      )}
-      <FollowUpStateWord state={state} />
-      <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground/70" />
+      <BotIcon aria-hidden className="size-3.5 shrink-0" />
+      {label}
     </button>
   );
 }

@@ -125,6 +125,27 @@ describe("ConversationPane reply box", () => {
   });
 });
 
+it("resumes the author header after a break between messages from the same sender", async () => {
+  pages.current = {
+    ...page,
+    messages: [
+      message,
+      { ...message, id: "m2", createdAt: "2026-11-30T10:02:00.000Z", text: "Same run" },
+      { ...message, id: "m3", createdAt: "2026-11-30T10:08:00.000Z", text: "After a break" },
+    ],
+  };
+  try {
+    await using screen = await render(pane(conversation));
+    const rows = screen.getByRole("article");
+    await expect.element(rows).toHaveLength(3);
+    await expect.element(rows.nth(0).getByText("Ada", { exact: true })).toBeVisible();
+    await expect.element(rows.nth(1).getByText("Ada", { exact: true })).not.toBeInTheDocument();
+    await expect.element(rows.nth(2).getByText("Ada", { exact: true })).toBeVisible();
+  } finally {
+    pages.current = page;
+  }
+});
+
 describe("ConversationPane bot handoff", () => {
   const primary = { id: "primary", name: "Ops", paused: false };
   const secondary = { id: "secondary", name: "Support", paused: true };
@@ -232,8 +253,8 @@ describe("ConversationPane bot handoff", () => {
   });
 
   it.each([
-    ["Bot", handoff, "Ops · Working"],
-    ["Agent", { ...handoff, handler: null }, "Delegation · Delegated"],
+    ["Bot", handoff, "Ops: Working"],
+    ["Agent", { ...handoff, handler: null }, "Delegation: Delegated"],
   ] as const)(
     "opens an existing %s follow-up from the hover control",
     async (_kind, followUp, marker) => {
@@ -268,17 +289,17 @@ describe("ConversationPane bot handoff", () => {
       await using screen = await render(
         pane(conversation, [handoff, agent], undefined, undefined, onSelect),
       );
-      const bot = screen.getByRole("button", { name: "Ops · Working" });
-      const needsYou = screen.getByRole("button", { name: "Delegation · Needs you" });
+      const bot = screen.getByRole("button", { name: "Ops: Working" });
+      const draft = screen.getByRole("button", { name: "Delegation: Draft" });
       const reactions = screen.getByRole("list", { name: "Reactions" });
       await expect.element(bot).toBeVisible();
       await expect.element(reactions).toHaveTextContent("👍Bo, Cy");
       const row = bot.element().parentElement!;
-      expect([...row.children].indexOf(needsYou.element())).toBeGreaterThan(0);
+      expect([...row.children].indexOf(draft.element())).toBeGreaterThan(0);
       expect(row.lastElementChild).toBe(reactions.element());
-      // Reactions sit under the bubble, not inside it.
+      // Reactions sit in their own row below the message text.
       expect(row.contains(screen.getByText("Which one?").element())).toBe(false);
-      await needsYou.click();
+      await draft.click();
       expect(onSelect).toHaveBeenCalledWith(agent);
     } finally {
       pages.current = page;

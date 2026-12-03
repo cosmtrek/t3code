@@ -203,8 +203,8 @@ describe("Inbox follow-up drawer", () => {
     await act(() => setDelegations([{ ...followUp, hasDraft: true }]));
     expect(dot()).toBeVisible();
     await expect.element(drawer).not.toBeInTheDocument();
-    await screen.getByRole("button", { name: "Ops · Needs you" }).click();
-    await drawer.getByRole("button", { name: "From message" }).click();
+    await screen.getByRole("button", { name: "Ops: Draft" }).click();
+    await drawer.getByRole("button", { name: "Show source message" }).click();
     await vi.waitFor(() =>
       expect(screen.container.querySelector('[data-message-id="m1"]')).toHaveClass("bg-primary/6"),
     );
@@ -266,7 +266,7 @@ describe("Inbox follow-up drawer", () => {
     });
     await page.getByRole("menuitem", { name: bot.name, exact: true }).click();
 
-    await expect.element(screen.getByRole("button", { name: "Ops · Working" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Ops: Working" })).toBeVisible();
     await expect.element(drawer).not.toBeInTheDocument();
   });
 });

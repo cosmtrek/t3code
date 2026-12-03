@@ -26,7 +26,6 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
-import { INLINE_ACTION, SURFACE } from "../ui/styles";
 import { forkRequest } from "../forkApiAccess";
 import type {
   ConversationKind,
@@ -63,7 +62,7 @@ import {
   type Topic,
   type OlderPages,
 } from "./inboxView";
-import { MessageView } from "./MessageView";
+import { isSystemNotice, MessageView } from "./MessageView";
 import { PaneHeader } from "./PaneHeader";
 import { readMentionable, sendReply } from "./sendReply";
 import { ReplyBox, useSendKey } from "./ReplyBox";
@@ -147,10 +146,8 @@ const nextReplyNonce = () => ++replyNonce;
 
 /** Replies a folded topic shows under its post, as the chat app does. */
 const FOLDED_REPLIES = 2;
-const REPLIES_TOGGLE = cn(
-  INLINE_ACTION,
-  "inline-flex items-center gap-1 rounded-sm text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-);
+const REPLIES_TOGGLE =
+  "inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md bg-foreground/5 px-1.5 text-xs text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 /** Older messages load once the reader scrolls this close to the top. */
 const LOAD_OLDER_PX = 200;
@@ -571,7 +568,7 @@ function ConversationMessages({
           />
         ))
       : null;
-  const focusRing = (row: ConversationRow) => row.message.id === focusMessageId && "bg-primary/6";
+
   const isOpen = (id: string, replies: ReadonlyArray<ConversationRow>) => {
     const holdsFocus = replies.some((reply) => reply.message.id === focusMessageId);
     // A thread opens by itself for the message a delegation points at.
@@ -584,75 +581,49 @@ function ConversationMessages({
       return next;
     });
 
-  const item = (
+  const messageRow = (
     row: ConversationRow,
     previous: ConversationRow | undefined,
     later: ReadonlyArray<ConversationRow>,
-    rootId: string | null = null,
+    rootId: string | null,
+    post = false,
   ) => {
-    const sameAuthor = previous?.message.author.id === row.message.author.id;
     const continued =
-      sameAuthor &&
-      Date.parse(row.message.createdAt) - Date.parse(previous!.message.createdAt) <
+      previous !== undefined &&
+      previous.message.author.id === row.message.author.id &&
+      !isSystemNotice(previous.message) &&
+      Date.parse(row.message.createdAt) - Date.parse(previous.message.createdAt) <
         CONTINUED_WITHIN_MS;
+    const Row = post ? "div" : "li";
     return (
-      <li
+      <Row
         key={row.message.id}
         data-message-id={row.message.id}
         className={cn(
-          // The negative margins take back the padding that gives the highlight room.
-          "group/message relative -mx-2 -mb-1.5 flex min-w-0 scroll-mt-4 flex-col rounded-lg px-3 py-2",
-          // Speakers part with a gap; one speaker's run stays tight.
-          previous === undefined ? "-mt-1.5" : sameAuthor ? "-mt-1" : "mt-1.5",
-          focusRing(row),
+          "group/message relative flex min-w-0 scroll-mt-4 flex-col rounded-lg px-2.5",
+          continued ? "py-0.5" : "mt-1 py-1.5",
+          row.message.id === focusMessageId ? "bg-primary/6" : "hover:bg-foreground/5",
         )}
       >
         <MessageView
           environmentId={environmentId}
           channelId={conversation.channelId}
           message={row.message}
-          showAuthor={!sameAuthor}
           continued={continued}
-          inThread={rootId !== null}
-          // Under its root, a reply to the root itself needs no quote.
+          post={post}
+          // A reply to its own thread's root has the context already.
           quote={rootId !== null && row.message.replyTo?.id === rootId ? null : row.quote}
-          toolbar={toolbarFor(row, later)}
         >
           {markersFor(row)}
         </MessageView>
-      </li>
+        {post || !isSystemNotice(row.message) ? (
+          <div className="absolute end-2 -top-3 z-10 has-data-popup-open:z-20">
+            {toolbarFor(row, later)}
+          </div>
+        ) : null}
+      </Row>
     );
   };
-
-  /** A topic group's message: the post, or a reply inside it, with its actions at its corner. */
-  const postBlock = (
-    row: ConversationRow,
-    later: ReadonlyArray<ConversationRow>,
-    rootId: string | null,
-  ) => (
-    <div
-      key={row.message.id}
-      data-message-id={row.message.id}
-      className={cn(
-        // Padding the margin takes back gives the highlight room without moving the post.
-        "group/message relative -m-2 flex min-w-0 scroll-mt-4 flex-col rounded-lg p-2",
-        focusRing(row),
-      )}
-    >
-      <MessageView
-        layout="post"
-        environmentId={environmentId}
-        channelId={conversation.channelId}
-        message={row.message}
-        showAuthor
-        // Inside a topic, a reply to the topic itself needs no quote.
-        quote={row.message.replyTo?.id === rootId ? null : row.quote}
-      >
-        {markersFor(row)}
-      </MessageView>
-      <div className="absolute top-0.5 end-2 z-10">{toolbarFor(row, later)}</div>
-    </div>
-  );
 
   /** A topic as the chat app shows it: the post, then its newest replies until opened. */
   const topic = ({ id, post, heading, replies }: Topic) => {
@@ -661,15 +632,15 @@ function ConversationMessages({
     // The adapter's count includes replies older than the pages read.
     const earlier = Math.max(post?.message.replyCount ?? 0, replies.length) - folded.length;
     return (
-      <li key={id} className={cn(SURFACE, "min-w-0")}>
+      <li key={id} className="min-w-0">
         {post ? (
-          postBlock(post, replies, null)
+          messageRow(post, undefined, replies, null, true)
         ) : (
           <p className="truncate text-xs text-muted-foreground">{heading ?? "An earlier topic"}</p>
         )}
         {replies.length > 0 ? (
           // Flush with the post's text, so the topic reads as one column.
-          <div className="flex min-w-0 flex-col items-start gap-1.5">
+          <div className="ms-13 flex min-w-0 flex-col items-start gap-1.5">
             {open ? (
               <>
                 <button
@@ -683,8 +654,10 @@ function ConversationMessages({
                   </span>
                   <ChevronDownIcon className="size-3.5 rotate-180" />
                 </button>
-                <div className="flex min-w-0 flex-col gap-3 self-stretch pt-1">
-                  {replies.map((reply, at) => postBlock(reply, replies.slice(at + 1), id))}
+                <div className="-ms-9 flex min-w-0 flex-col self-stretch border-s border-border/70 ps-2">
+                  {replies.map((reply, at) =>
+                    messageRow(reply, replies[at - 1], replies.slice(at + 1), id, true),
+                  )}
                 </div>
               </>
             ) : (
@@ -709,7 +682,7 @@ function ConversationMessages({
                   <button
                     key={reply.message.id}
                     type="button"
-                    className="group/reply flex w-full min-w-0 cursor-pointer items-baseline gap-1.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    className="group/reply flex min-h-6 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-left text-xs outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                     onClick={() => toggle(id)}
                   >
                     <span className="max-w-1/3 shrink-0 truncate font-medium text-foreground">
@@ -786,9 +759,9 @@ function ConversationMessages({
           <p className="px-4 pt-3 text-xs text-warning">{skippedNotice(newest.data.skipped)}</p>
         ) : null}
         {conversation.kind === "topic_group" ? (
-          <ol className="flex flex-col gap-4 px-4 py-4">{topicsOf(rows).map(topic)}</ol>
+          <ol className="flex flex-col gap-4 px-2 py-4">{topicsOf(rows).map(topic)}</ol>
         ) : (
-          <ol className="flex flex-col px-3 py-3">
+          <ol className="flex flex-col px-2 py-3">
             {rows.map((row, index) => {
               const open = isOpen(row.message.id, row.thread);
               const replies = Math.max(row.message.replyCount ?? 0, row.thread.length);
@@ -818,34 +791,34 @@ function ConversationMessages({
                       <span className="h-px flex-1 bg-primary/40" />
                     </li>
                   ) : null}
-                  {item(
+                  {messageRow(
                     row,
                     timeBreak || index === firstNew ? undefined : previous,
                     rows.slice(index + 1),
                     null,
                   )}
                   {row.thread.length > 0 ? (
-                    <li className="ms-1 mt-1 flex min-w-0 flex-col gap-3">
+                    <li className="ms-13 flex min-w-0 flex-col gap-1">
                       <span className="flex min-w-0 flex-wrap items-center gap-1">
-                        <Button
-                          size="xs"
-                          variant="ghost-muted"
+                        <button
+                          type="button"
+                          className={REPLIES_TOGGLE}
                           aria-expanded={open}
                           onClick={() => toggle(row.message.id)}
                         >
-                          <span className="text-muted-foreground/70 tabular-nums">
+                          <span className="tabular-nums">
                             {replies} {replies === 1 ? "reply" : "replies"}
                           </span>
                           {!open && row.thread.some((reply) => reply.message.mentionsSelf) ? (
                             <Badge size="sm">@you</Badge>
                           ) : null}
-                          <ChevronDownIcon className={cn(open && "rotate-180")} />
-                        </Button>
+                          <ChevronDownIcon className={cn("size-3.5", open && "rotate-180")} />
+                        </button>
                       </span>
                       {open ? (
-                        <ol className="ms-2 flex flex-col border-s border-border/70 ps-2">
+                        <ol className="-ms-9 flex flex-col border-s border-border/70 ps-2">
                           {row.thread.map((reply, at) =>
-                            item(
+                            messageRow(
                               reply,
                               row.thread[at - 1],
                               row.thread.slice(at + 1),
@@ -903,7 +876,7 @@ function MessageToolbar({
 }) {
   const both = replyModes !== null && replyModes.length > 1;
   return (
-    <div className="hidden gap-0.5 rounded-md border bg-popover p-0.5 shadow-sm group-focus-within/message:flex group-hover/message:flex has-data-popup-open:flex">
+    <div className="pointer-events-none flex gap-0.5 rounded-full border bg-popover px-1 py-0.5 opacity-0 shadow-sm group-focus-within/message:pointer-events-auto group-focus-within/message:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 has-data-popup-open:pointer-events-auto has-data-popup-open:opacity-100">
       <IconAction
         label="Reply"
         disabled={readOnly}
