@@ -69,8 +69,12 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
           df -h /
 
+      # Release notes compare against the previous android tag.
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Setup Node
         uses: actions/setup-node@v6
@@ -165,9 +169,13 @@ jobs:
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" "$APK_PATH" --clobber --repo "$GITHUB_REPOSITORY"
           else
+            notes="$RUNNER_TEMP/release-notes.md"
+            scripts/fork-android-release-notes.sh "$T3CODE_MOBILE_VERSION" "$APP_VARIANT" "$GITHUB_SHA" \
+              "$T3CODE_ANDROID_PACKAGE, versionCode ${{ github.run_number }}" > "$notes"
+            cat "$notes" >> "$GITHUB_STEP_SUMMARY"
             gh release create "$tag" "$APK_PATH" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
               --title "Android $APP_VARIANT $T3CODE_MOBILE_VERSION" \
-              --notes "$T3CODE_ANDROID_PACKAGE, versionCode ${{ github.run_number }}. Open the APK link on the phone to install."
+              --notes-file "$notes"
           fi
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$(basename "$APK_PATH")"
           echo "- APK: $url" >> "$GITHUB_STEP_SUMMARY"
