@@ -1322,6 +1322,7 @@ function ArtifactTemplateCard(props: {
 export const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly markdown: string;
   readonly environmentId: EnvironmentId;
+  readonly preserveUnresolvedThreadLinks?: boolean;
   readonly citationSource?: Pick<AssistantCitation, "threadId" | "messageId">;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
   readonly markdownStyles: MarkdownStyleSet;
@@ -1339,6 +1340,7 @@ export const AssistantMarkdownContent = memo(function AssistantMarkdownContent(p
       hasThreadLinks(props.markdown) ? props.environmentId : null,
       linkedThreadEnvironmentIds(props.markdown, props.environmentId),
     ),
+    { preserveUnresolved: props.preserveUnresolvedThreadLinks ?? false },
   );
   const [quoteSelection, setQuoteSelection] = useState<{
     markdown: string;

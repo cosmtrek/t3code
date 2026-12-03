@@ -108,6 +108,7 @@ export function BotAssistantMarkdown(props: {
     <AssistantMarkdownContent
       markdown={props.markdown}
       environmentId={environmentId}
+      preserveUnresolvedThreadLinks
       // As the web bot page cites: the bot's chat stands in for the thread that owns the post.
       citationSource={{
         threadId: ThreadId.make(props.botId),
