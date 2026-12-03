@@ -1,11 +1,12 @@
 import "~/index.css";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { OpenFileInPanelContext } from "../openFileInPanel";
 import { BotFilePanel, useBotFiles } from "./BotFilePanel";
 import { useBotWorkspaceStore } from "./botWorkspaceStore";
 
@@ -179,4 +180,45 @@ it("keeps overflowing tabs on one scrollable row without growing the header", as
   strip.scrollLeft = 0;
   strip.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, cancelable: true }));
   expect(strip.scrollLeft).toBeGreaterThan(0);
+});
+
+function EmbeddedThreadHarness() {
+  const files = useBotFiles(EnvironmentId.make("test"), "bot", "work-thread", "/workspace");
+  return (
+    <>
+      <OpenFileInPanelContext value={files.open}>
+        <ChatMarkdown
+          text="[SKILL.md](/repo/skills/SKILL.md#L3)"
+          cwd="/repo"
+          environmentId={EnvironmentId.make("test")}
+          threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("w") }}
+        />
+      </OpenFileInPanelContext>
+      <BotFilePanel
+        files={files}
+        cwd="/workspace"
+        name="Bot"
+        hasThread
+        overlay={false}
+        onHide={() => undefined}
+        onCloseFile={files.close}
+      >
+        <p>Items content</p>
+      </BotFilePanel>
+    </>
+  );
+}
+
+it("opens a file link from an embedded thread in the bot panel, from that thread's folder", async () => {
+  const previous = useRightPanelStore.getState().byThreadKey;
+  using _store = {
+    [Symbol.dispose]: () => useRightPanelStore.setState({ byThreadKey: previous }),
+  };
+  useRightPanelStore.setState({ byThreadKey: {} });
+  useBotWorkspaceStore.setState({ byBot: {} });
+  await using _screen = await render(<EmbeddedThreadHarness />);
+  await page.getByRole("link").filter({ hasText: "SKILL.md" }).click();
+  await expect
+    .element(page.getByRole("tabpanel"))
+    .toHaveTextContent("/repo/skills/SKILL.md:3:1:thread");
 });
