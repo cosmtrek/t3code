@@ -1400,6 +1400,33 @@ describe("bot turns", () => {
     ),
   );
 
+  it.effect("removes a routine the user deletes, and only that bot's", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const { botId: otherId } = yield* h.bot.createBot({ name: "Other", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const routine = {
+          title: "PR check",
+          prompt: "Check open PRs.",
+          schedule: { type: "daily", time: "09:00" },
+          nextDueAt: null,
+        } as const;
+        const dropped = yield* store.addRoutine(botId, routine);
+        const other = yield* store.addRoutine(otherId, routine);
+
+        const wrongBot = yield* httpFailure(h.bot.removeRoutine({ botId, routineId: other }));
+        expect(wrongBot.status).toBe(404);
+        yield* h.bot.removeRoutine({ botId, routineId: dropped });
+        expect(yield* store.listRoutines(botId)).toEqual([]);
+        expect((yield* store.listRoutines(otherId)).map((entry) => entry.id)).toEqual([other]);
+
+        const missing = yield* httpFailure(h.bot.removeRoutine({ botId, routineId: dropped }));
+        expect(missing.status).toBe(404);
+      }),
+    ),
+  );
+
   it.effect("attributes queued routine titles and reports to the run that consumed them", () =>
     withHarness((h) =>
       Effect.gen(function* () {

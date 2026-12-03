@@ -13,7 +13,7 @@ import {
 } from "@t3tools/fork-client/bots";
 import { invalidatesBot } from "@t3tools/fork-client/sse";
 import { useRef, useState, type ReactNode } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Alert, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -594,7 +594,16 @@ function ProfileTab({
   readonly onOpenFile: (file: NotebookFile) => void;
 }) {
   const { notebook, skills } = profile;
-  const runError = sectionError("run");
+  const runError = sectionError("run") ?? sectionError("remove");
+  const confirmRemove = (routineId: number, title: string) =>
+    Alert.alert(`Delete "${title}"?`, "The routine will stop running.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: () => onAction({ type: "remove", routineId }),
+      },
+    ]);
   return (
     <>
       {profile.role.trim() ? (
@@ -632,10 +641,14 @@ function ProfileTab({
                   </Text>
                 </View>
                 <Menu
-                  actions={[{ id: "run", title: "Run now", attributes: { disabled } }]}
+                  actions={[
+                    { id: "run", title: "Run now", attributes: { disabled } },
+                    { id: "remove", title: "Delete", attributes: { disabled, destructive: true } },
+                  ]}
                   onPressAction={({ nativeEvent }) => {
                     if (nativeEvent.event === "run")
                       onAction({ type: "run", routineId: routine.id });
+                    if (nativeEvent.event === "remove") confirmRemove(routine.id, routine.title);
                   }}
                 >
                   <Pressable

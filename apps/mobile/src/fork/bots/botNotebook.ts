@@ -31,6 +31,7 @@ export function botNotebookErrorInSection(
     case "reopen":
       return tab === "items" && view.done.length > 0;
     case "run":
+    case "remove":
       return tab === "profile" && view.routineCount > 0;
   }
 }
@@ -41,6 +42,7 @@ export function invalidatesBotNotebook(event: ForkEvent, botId: string) {
 
 export type BotNotebookAction =
   | { readonly type: "run"; readonly routineId: number }
+  | { readonly type: "remove"; readonly routineId: number }
   | { readonly type: "reopen"; readonly itemId: number }
   | { readonly type: "handback"; readonly threadId: string };
 
@@ -62,6 +64,9 @@ export async function runBotNotebookAction(input: {
     switch (action.type) {
       case "run":
         await post("/bots/routine/run", { botId, routineId: action.routineId });
+        break;
+      case "remove":
+        await post("/bots/routine/remove", { botId, routineId: action.routineId });
         break;
       case "reopen":
         await post("/bots/item/reopen", { botId, itemId: action.itemId });

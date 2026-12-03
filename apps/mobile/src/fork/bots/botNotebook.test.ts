@@ -148,5 +148,10 @@ it("rechecks operation permission, serializes writes, and releases the lock on f
   });
   await runBotNotebookAction({ ...input, action: { type: "reopen", itemId: 20 } });
   expect(post).toHaveBeenLastCalledWith("/bots/item/reopen", { botId: "our-bot", itemId: 20 });
+  await runBotNotebookAction({ ...input, action: { type: "remove", routineId: 10 } });
+  expect(post).toHaveBeenLastCalledWith("/bots/routine/remove", {
+    botId: "our-bot",
+    routineId: 10,
+  });
   expect(onError).toHaveBeenLastCalledWith(null);
 });

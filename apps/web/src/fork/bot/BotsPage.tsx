@@ -1597,6 +1597,12 @@ function NotebookPanel({
     void post(`thread:${threadId}`, "/bots/thread/handback", { threadId });
   const runNow = (routineId: number) =>
     void post(`routine:${routineId}`, "/bots/routine/run", { routineId });
+  const removeRoutine = async (routineId: number, title: string) => {
+    const message = `Delete the routine "${title}"? It will stop running.`;
+    const confirmed =
+      (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
+    if (confirmed) await post(`routine:${routineId}`, "/bots/routine/remove", { routineId });
+  };
   const forget = async (memoryId: number) => {
     const message = "Forget this memory? The bot will no longer know it.";
     const confirmed =
@@ -1659,7 +1665,7 @@ function NotebookPanel({
               {notebook.routines.map((routine) => {
                 const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
                 return (
-                  <div key={routine.id} className="flex min-w-0 items-center gap-2">
+                  <div key={routine.id} className="group/routine flex min-w-0 items-center gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm">{routine.title}</div>
                       <div className="truncate text-xs text-muted-foreground">
@@ -1667,13 +1673,24 @@ function NotebookPanel({
                         {next ? ` · next ${next}` : ""}
                       </div>
                     </div>
-                    <IconAction
-                      label="Run now"
-                      disabled={pending !== null}
-                      onClick={() => runNow(routine.id)}
-                    >
-                      <PlayIcon />
-                    </IconAction>
+                    <span className="flex">
+                      <span className="flex opacity-0 group-hover/routine:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+                        <IconAction
+                          label="Delete routine"
+                          disabled={pending !== null}
+                          onClick={() => void removeRoutine(routine.id, routine.title)}
+                        >
+                          <Trash2Icon />
+                        </IconAction>
+                      </span>
+                      <IconAction
+                        label="Run now"
+                        disabled={pending !== null}
+                        onClick={() => runNow(routine.id)}
+                      >
+                        <PlayIcon />
+                      </IconAction>
+                    </span>
                   </div>
                 );
               })}

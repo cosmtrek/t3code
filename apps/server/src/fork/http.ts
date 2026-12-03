@@ -559,6 +559,12 @@ const routes = (
     ),
     route(
       "POST",
+      `${BOTS}/routine/remove`,
+      AuthOrchestrationOperateScope,
+      body.pipe(Effect.flatMap(bot.removeRoutine)),
+    ),
+    route(
+      "POST",
       `${BOTS}/item/reopen`,
       AuthOrchestrationOperateScope,
       body.pipe(Effect.flatMap(bot.reopenItem)),

@@ -1346,6 +1346,21 @@ const runRoutineNow = Effect.fn("ForkBot.runRoutineNow")(function* (input: unkno
   return {};
 });
 
+/** The user removes a routine; it stops firing and leaves the profile. */
+const removeRoutine = Effect.fn("ForkBot.removeRoutine")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(RunRoutineInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  if (!(yield* (yield* runtime.store).removeRoutine(bot.id, decoded.routineId))) {
+    return yield* new BotRejection({
+      code: "not_found",
+      message: "That routine does not exist.",
+    });
+  }
+  runtime.publish(bot.id, "profile");
+  return {};
+});
+
 const ItemInput = Schema.Struct({ botId: Schema.String, itemId: Schema.Number });
 
 /** Brings a set-aside item back to the bot's open list. */
@@ -1683,6 +1698,7 @@ const makeCore = Effect.gen(function* () {
       notify: bind(notify),
       fireDueRoutines: bind(fireDueRoutines),
       runRoutineNow: bind(runRoutineNow),
+      removeRoutine: bind(removeRoutine),
       reopenItem: bind(reopenItem),
       forgetMemory: bind(forgetMemory),
       moveMemoryToRole: bind(moveMemoryToRole),
