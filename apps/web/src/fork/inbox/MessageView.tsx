@@ -189,14 +189,14 @@ export function MessageView({
     );
   }
   const author = nameOrUnknown(message.author.name);
-  const timeClass = "shrink-0 text-2xs text-muted-foreground/70 tabular-nums";
+  const timeClass = "shrink-0 text-xs text-muted-foreground tabular-nums";
   return (
     <article className="grid min-w-0 grid-cols-[2rem_minmax(0,1fr)] items-start gap-2.5">
       {continued ? (
-        <div className="flex min-h-5 items-center">
+        <div className="flex h-5.5 items-center justify-end">
           <time
             className={cn(
-              timeClass,
+              "shrink-0 text-2xs whitespace-nowrap text-muted-foreground tabular-nums",
               "opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100",
             )}
             dateTime={message.createdAt}
@@ -377,7 +377,7 @@ function MentionedText({ text, mentions }: { readonly text: string; readonly men
         // oxlint-disable-next-line react/no-array-index-key -- parts are positional and never reorder
         key={index}
         className={
-          part.mention.self ? "rounded bg-primary px-1 text-primary-foreground" : "text-primary"
+          part.mention.self ? "rounded bg-primary/12 px-1 font-medium text-primary" : "text-primary"
         }
       >
         {part.text}

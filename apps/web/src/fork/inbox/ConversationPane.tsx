@@ -587,6 +587,7 @@ function ConversationMessages({
     later: ReadonlyArray<ConversationRow>,
     rootId: string | null,
     post = false,
+    replies: ReactNode = null,
   ) => {
     const continued =
       previous !== undefined &&
@@ -602,7 +603,7 @@ function ConversationMessages({
         className={cn(
           "group/message relative flex min-w-0 scroll-mt-4 flex-col rounded-lg px-2.5",
           continued ? "py-0.5" : "mt-1 py-1.5",
-          row.message.id === focusMessageId ? "bg-primary/6" : "hover:bg-foreground/5",
+          row.message.id === focusMessageId ? "bg-primary/6" : "hover:bg-foreground/3",
         )}
       >
         <MessageView
@@ -615,6 +616,7 @@ function ConversationMessages({
           quote={rootId !== null && row.message.replyTo?.id === rootId ? null : row.quote}
         >
           {markersFor(row)}
+          {replies}
         </MessageView>
         {post || !isSystemNotice(row.message) ? (
           <div className="absolute end-2 -top-3 z-10 has-data-popup-open:z-20">
@@ -636,7 +638,9 @@ function ConversationMessages({
         {post ? (
           messageRow(post, undefined, replies, null, true)
         ) : (
-          <p className="truncate text-xs text-muted-foreground">{heading ?? "An earlier topic"}</p>
+          <p className="ms-13 truncate px-1.5 text-sm font-medium text-foreground">
+            {heading ?? "An earlier topic"}
+          </p>
         )}
         {replies.length > 0 ? (
           // Flush with the post's text, so the topic reads as one column.
@@ -796,37 +800,36 @@ function ConversationMessages({
                     timeBreak || index === firstNew ? undefined : previous,
                     rows.slice(index + 1),
                     null,
+                    false,
+                    row.thread.length > 0 ? (
+                      <button
+                        type="button"
+                        className={REPLIES_TOGGLE}
+                        aria-expanded={open}
+                        onClick={() => toggle(row.message.id)}
+                      >
+                        <span className="tabular-nums">
+                          {replies} {replies === 1 ? "reply" : "replies"}
+                        </span>
+                        {!open && row.thread.some((reply) => reply.message.mentionsSelf) ? (
+                          <Badge size="sm">@you</Badge>
+                        ) : null}
+                        <ChevronDownIcon className={cn("size-3.5", open && "rotate-180")} />
+                      </button>
+                    ) : null,
                   )}
-                  {row.thread.length > 0 ? (
-                    <li className="ms-13 flex min-w-0 flex-col gap-1">
-                      <span className="flex min-w-0 flex-wrap items-center gap-1">
-                        <button
-                          type="button"
-                          className={REPLIES_TOGGLE}
-                          aria-expanded={open}
-                          onClick={() => toggle(row.message.id)}
-                        >
-                          <span className="tabular-nums">
-                            {replies} {replies === 1 ? "reply" : "replies"}
-                          </span>
-                          {!open && row.thread.some((reply) => reply.message.mentionsSelf) ? (
-                            <Badge size="sm">@you</Badge>
-                          ) : null}
-                          <ChevronDownIcon className={cn("size-3.5", open && "rotate-180")} />
-                        </button>
-                      </span>
-                      {open ? (
-                        <ol className="-ms-9 flex flex-col border-s border-border/70 ps-2">
-                          {row.thread.map((reply, at) =>
-                            messageRow(
-                              reply,
-                              row.thread[at - 1],
-                              row.thread.slice(at + 1),
-                              row.message.id,
-                            ),
-                          )}
-                        </ol>
-                      ) : null}
+                  {open && row.thread.length > 0 ? (
+                    <li className="ms-13 flex min-w-0 flex-col">
+                      <ol className="-ms-9 flex flex-col border-s border-border/70 ps-2">
+                        {row.thread.map((reply, at) =>
+                          messageRow(
+                            reply,
+                            row.thread[at - 1],
+                            row.thread.slice(at + 1),
+                            row.message.id,
+                          ),
+                        )}
+                      </ol>
                     </li>
                   ) : null}
                 </Fragment>

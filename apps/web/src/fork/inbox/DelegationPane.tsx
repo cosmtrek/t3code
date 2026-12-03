@@ -196,7 +196,7 @@ export function DelegationPane({
   ];
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
       {draftReply !== null ? (
         <div className="max-h-3/4 shrink-0 overflow-auto">
           <DraftCard
@@ -214,8 +214,7 @@ export function DelegationPane({
           icon={<threadAction.icon className="size-3.5" />}
           title={threadAction.label}
           meta={metadata(threadAction.label)}
-        >
-          <div>
+          footerActions={
             <Button
               size="xs"
               render={
@@ -227,11 +226,17 @@ export function DelegationPane({
             >
               {threadAction.action}
             </Button>
-          </div>
-        </BotCard>
+          }
+        />
       ) : null}
       <div className="flex min-h-0 flex-col gap-2 overflow-y-auto [&>*]:shrink-0">
-        {origin ? <SourceCard message={origin} onShowMessage={onShowMessage} /> : null}
+        {origin ? (
+          <SourceCard message={origin} onShowMessage={onShowMessage} />
+        ) : (
+          <p className="px-1 text-xs text-muted-foreground">
+            The source message is no longer available.
+          </p>
+        )}
         {progress || (draftReply === null && threadAction === null) ? (
           <BotCard
             icon={<MessageSquareTextIcon className="size-3.5" />}
@@ -241,7 +246,13 @@ export function DelegationPane({
             {progress ? (
               <Collapsed>
                 {result ? (
-                  <ChatMarkdown text={result} cwd={undefined} className="text-sm" />
+                  <ChatMarkdown
+                    text={result}
+                    cwd={undefined}
+                    headingLevelOffset={3}
+                    // A reply's headings sit under the card title, so none outranks it.
+                    className="text-sm [&_:is(h1,h2,h3)]:text-sm!"
+                  />
                 ) : (
                   <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
                     {progress}
@@ -340,42 +351,48 @@ function DraftCard({
     setSending(false);
   };
   return (
-    <BotCard icon={<PencilLineIcon className="size-3.5" />} title="Draft reply" meta={meta}>
+    <BotCard
+      icon={<PencilLineIcon className="size-3.5" />}
+      title="Draft reply"
+      meta={meta}
+      footerActions={
+        <>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            disabled={sending}
+            onClick={onDiscard}
+          >
+            Discard
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            disabled={sending}
+            onClick={() => setEditing(true)}
+          >
+            Edit
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            disabled={!canSend || sending || draft.trim().length === 0}
+            onClick={() => void send()}
+          >
+            Send
+          </Button>
+        </>
+      }
+    >
       {target !== null ? (
         <p className="min-w-0 truncate text-xs text-muted-foreground">{target}</p>
       ) : null}
       <Collapsed>
-        <p className="text-sm whitespace-pre-wrap wrap-anywhere">{draft}</p>
+        <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">{draft}</p>
       </Collapsed>
       {error !== null ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
-      <div className="flex flex-wrap items-center gap-1">
-        <Button
-          type="button"
-          size="xs"
-          disabled={!canSend || sending || draft.trim().length === 0}
-          onClick={() => void send()}
-        >
-          Send
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost-muted"
-          disabled={sending}
-          onClick={() => setEditing(true)}
-        >
-          Edit
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost-muted"
-          disabled={sending}
-          onClick={onDiscard}
-        >
-          Discard
-        </Button>
-      </div>
     </BotCard>
   );
 }
