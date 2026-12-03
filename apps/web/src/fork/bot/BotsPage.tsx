@@ -422,8 +422,8 @@ export function CreateBotDialog({
                   />
                 </label>
                 <p id={briefHintId} className="mt-1 text-2xs text-muted-foreground">
-                  Sent as the first message. The bot can propose role rules for your approval and
-                  save details to memory.
+                  Sent as the first message. The bot adds the rules you give it to its role and
+                  saves details to memory.
                 </p>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">

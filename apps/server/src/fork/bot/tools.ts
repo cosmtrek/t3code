@@ -117,7 +117,6 @@ export const HELP = `t3bot <command> - everything you do goes through these.
   role                           print your role: who you are, what you own, your rules
   role add <rule>                add one rule the user gave you to the end of your role
   role edit -                    replace your whole role with stdin
-                                 both wait for the user's approval
 
   item add [--note <next step>] <title>
   item edit <id> [--title t] [--status open|waiting|done] [--note t]
@@ -357,24 +356,6 @@ export interface ToolCall {
   readonly onSentReceipt?: () => void;
 }
 
-/**
- * Null when the call may run now. Otherwise it is refused, or stored as a question whose answer
- * runs this exact call, and the bot is told so.
- */
-/** What a new role adds and drops, so approving it does not mean rereading the whole role. */
-function roleChanges(before: string, after: string): string {
-  const lines = (text: string) => text.split("\n").filter((line) => line.trim() !== "");
-  const was = new Set(lines(before));
-  const now = new Set(lines(after));
-  const added = lines(after).filter((line) => !was.has(line));
-  const removed = lines(before).filter((line) => !now.has(line));
-  if (before.trim() === "") return after;
-  return [
-    ...(added.length > 0 ? ["Adds:", ...added] : []),
-    ...(removed.length > 0 ? [...(added.length > 0 ? [""] : []), "Removes:", ...removed] : []),
-  ].join("\n");
-}
-
 const askForApproval = Effect.fn("ForkBot.askForApproval")(function* (
   call: ToolCall,
   what: string,
@@ -396,6 +377,10 @@ const askForApproval = Effect.fn("ForkBot.askForApproval")(function* (
   return `Not done yet: the user must approve this (question ${id}). Approving runs exactly this command; you hear the answer on a later turn, and the question lapses after 24 hours. Say why you need it in your reply, then end your turn.`;
 });
 
+/**
+ * Null when the call may run now. Otherwise it is refused, or stored as a question whose answer
+ * runs this exact call, and the bot is told so.
+ */
 const gate = Effect.fn("ForkBot.gate")(function* (
   call: ToolCall,
   permission: Permission,
@@ -691,15 +676,6 @@ export const makeToolOperations = ({
           );
         }
         if (role.trim() === current.trim()) return "Role unchanged.";
-        // Its role is the user's word on what it does, so changing it always asks.
-        const asked = yield* gate(
-          input,
-          "ask",
-          false,
-          sub === "add" ? "add to its role" : "change its role",
-          sub === "add" ? text : roleChanges(current, role),
-        );
-        if (asked !== null) return asked;
         yield* runtime.files.writeRole(runtime.botsDir, botId, role);
         return touched(sub === "add" ? "Rule added to your role." : "Role replaced.");
       }

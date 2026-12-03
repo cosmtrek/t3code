@@ -51,7 +51,7 @@ Nothing is shared between bots except skills a bot writes to the shared folder (
 
 Name the bot and tell it what to do in the creation dialog or later in its chat. A job description
 entered during creation is sent as the first chat message and starts the bot's first turn. The bot
-can propose role rules for your approval and keep track of details in its notebook.
+adds the rules you give it to its role and keeps track of details in its notebook.
 
 ## The notebook
 
@@ -69,8 +69,8 @@ edit every part of it on the Bots page.
 | Skills   | How-tos the bot writes for itself as `SKILL.md` folders, its own or shared with every bot           |
 
 The line between role and memory is who decides. A rule the user states ("always", "never", "ask me
-before") goes in the role, which the bot changes only with the user's approval: `role add` appends
-one rule, so approving it means reading one line. What the bot learns about the world goes in
+before") goes in the role: the bot appends it with `role add`, one rule at a time, and the change
+takes effect without a question. What the bot learns about the world goes in
 memory, which it keeps up itself. Steps for how to do a task go in a skill, even when the user gave
 them. A rule the bot filed as memory has **Move to role** on the Bots page. The
 [bot-notebook eval](../../evals/bot-notebook/) checks this split.
@@ -204,7 +204,7 @@ and enforced by the service; what a bot may never do is not a setting. An `ask` 
 
 Only actions the bot service performs can be gated. Defaults: reading, notebook edits other than
 its role, and work in its own threads are allowed, in the permission mode the user gave the bot,
-full access included. Editing its role, sending a chat message, and going over budget are ask.
+full access included. Sending a chat message and going over budget are ask.
 Messaging threads it does not own and changing its own permissions are denied. The full table is in [bot-architecture.md](./bot-architecture.md#permissions).
 
 A question that would run an action expires 24 hours after it was asked, and the action does not
@@ -219,7 +219,7 @@ Every bot has a pause switch and a budget (turns per day, concurrent threads, re
 A paused bot keeps its events and runs nothing until resumed.
 
 Settings let you choose the permission mode, set the daily turn and concurrent thread limits, and
-configure chat channels. Editing its role always asks. To stop a bot, pause it.
+configure chat channels. To stop a bot, pause it.
 
 ## Ownership
 

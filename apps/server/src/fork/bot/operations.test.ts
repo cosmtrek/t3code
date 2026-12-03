@@ -924,7 +924,7 @@ describe("bot listings and invalidation", () => {
         yield* h.bot.markSeen({ botId });
         expect(publish).toHaveBeenCalledExactlyOnceWith(botId, "chat");
         yield* h.bot.runTool({ bot: botId, argv: ["role", "edit", "-"], stdin: "Watch CI." });
-        expect(publish).toHaveBeenLastCalledWith(botId, "chat");
+        expect(publish).toHaveBeenLastCalledWith(botId, "profile");
         yield* h.bot.saveRole({ botId, role: "Watch CI." });
         expect(publish).toHaveBeenLastCalledWith(botId, "profile");
         const settings = { turnsPerDay: 2, maxThreads: 3 };
@@ -1780,20 +1780,26 @@ describe("bot turns", () => {
         Effect.gen(function* () {
           const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
           const store = h.runtime.existingStore()!;
-          const roleOf = () =>
-            NodeFSP.readFile(NodePath.join(h.runtime.botsDir, botId, "role.md"), "utf8");
-          const edit = (role: string) =>
-            h.bot.runTool({ bot: botId, argv: ["role", "edit", "-"], stdin: role });
+          h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
+          yield* h.bot.saveSettings({ botId, settings: { turnsPerDay: 200, maxThreads: 1 } });
+          const start = (prompt: string) =>
+            h.bot.runTool({
+              bot: botId,
+              argv: ["thread", "start", "--project=Repo", "--follow", "routine", prompt],
+              stdin: "",
+            });
+          const threads = () => store.listThreads(botId).pipe(Effect.map((all) => all.length));
+          expect(yield* start("Fix CI.")).toContain("started in Repo");
 
-          // Editing its role asks by default: nothing changes until the user approves.
-          expect(yield* edit("Watch CI.")).toContain("the user must approve");
+          // Going over budget asks: nothing starts until the user approves.
+          expect(yield* start("Watch CI.")).toContain("the user must approve");
           const [question] = yield* store.openQuestions(botId);
           expect(question).toMatchObject({
             createdAt: "1970-01-01T00:00:00.000Z",
             expiresAt: "1970-01-02T00:00:00.000Z",
           });
           expect(question?.text).toContain("Watch CI.");
-          expect(yield* Effect.promise(() => roleOf().catch(() => ""))).toBe("");
+          expect(yield* threads()).toBe(1);
           // The sidebar shows a waiting question apart from unread posts.
           const counts = () =>
             h.bot.listBots().pipe(
@@ -1805,11 +1811,9 @@ describe("bot turns", () => {
           expect(yield* counts()).toEqual({ questions: 1, unread: 0 });
           yield* h.bot.answerQuestion({ botId, questionId: question!.id, approve: true });
           expect((yield* counts()).questions).toBe(0);
-          expect(yield* Effect.promise(roleOf)).toBe("Watch CI.");
+          expect(yield* threads()).toBe(2);
           // The answer wakes the bot.
-          expect(h.packets.at(-1)).toContain(
-            "approved your question 1, and it ran: Role replaced.",
-          );
+          expect(h.packets.at(-1)).toContain("approved your question 1, and it ran:");
           // A question is answered once.
           const again = yield* httpFailure(
             h.bot.answerQuestion({ botId, questionId: question!.id, approve: true }),
@@ -1817,7 +1821,7 @@ describe("bot turns", () => {
           expect(again.code).toBe("question_closed");
 
           // Unanswered, it lapses after a day and its action never runs.
-          yield* edit("Watch nothing.");
+          yield* start("Watch nothing.");
           yield* TestClock.adjust(86_400_000 - 1);
           yield* h.bot.fireDueRoutines();
           expect(yield* store.openQuestions(botId)).toHaveLength(1);
@@ -1825,7 +1829,7 @@ describe("bot turns", () => {
           yield* h.bot.fireDueRoutines();
           expect(yield* store.openQuestions(botId)).toEqual([]);
           expect((yield* store.queued(botId)).at(-1)?.text).toContain("lapsed unanswered");
-          expect(yield* Effect.promise(roleOf)).toBe("Watch CI.");
+          expect(yield* threads()).toBe(2);
         }),
       ),
   );
@@ -3460,47 +3464,27 @@ describe("activityLine", () => {
 });
 
 describe("bot role", () => {
-  it.effect("adds one rule the user approves, and shows only what an edit changes", () =>
+  it.effect("adds a rule and replaces the role without asking", () =>
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
         const store = h.runtime.existingStore()!;
         const roleOf = () =>
           NodeFSP.readFile(NodePath.join(h.runtime.botsDir, botId, "role.md"), "utf8");
-        const approveLast = Effect.fn("Test.approveLast")(function* () {
-          const question = (yield* store.openQuestions(botId)).at(-1)!;
-          return yield* h.bot
-            .answerQuestion({ botId, questionId: question.id, approve: true })
-            .pipe(Effect.as(question.text));
-        });
+        const role = (argv: ReadonlyArray<string>, stdin = "") =>
+          h.bot.runTool({ bot: botId, argv: ["role", ...argv], stdin });
 
         yield* h.bot.saveRole({ botId, role: "Watch CI.\n\n## Rules\n- Ask before main." });
-        yield* h.bot.runTool({
-          bot: botId,
-          argv: ["role", "add", "Never run bare t3 update."],
-          stdin: "",
-        });
-        expect(yield* approveLast()).toBe("add to its role\n\nNever run bare t3 update.");
+        expect(yield* role(["add", "Never run bare t3 update."])).toBe("Rule added to your role.");
         expect(yield* Effect.promise(roleOf)).toBe(
           "Watch CI.\n\n## Rules\n- Ask before main.\n- Never run bare t3 update.",
         );
 
-        yield* h.bot.runTool({
-          bot: botId,
-          argv: ["role", "edit", "-"],
-          stdin:
-            "Watch CI and releases.\n\n## Rules\n- Ask before main.\n- Never run bare t3 update.",
-        });
-        expect(yield* approveLast()).toBe(
-          "change its role\n\nAdds:\nWatch CI and releases.\n\nRemoves:\nWatch CI.",
-        );
-        expect(
-          yield* h.bot.runTool({
-            bot: botId,
-            argv: ["role", "edit", "-"],
-            stdin: yield* Effect.promise(roleOf),
-          }),
-        ).toBe("Role unchanged.");
+        const replaced = "Watch CI and releases.\n\n## Rules\n- Never run bare t3 update.";
+        expect(yield* role(["edit", "-"], replaced)).toBe("Role replaced.");
+        expect(yield* Effect.promise(roleOf)).toBe(replaced);
+        expect(yield* role(["edit", "-"], replaced)).toBe("Role unchanged.");
+        expect(yield* store.openQuestions(botId)).toEqual([]);
       }),
     ),
   );
