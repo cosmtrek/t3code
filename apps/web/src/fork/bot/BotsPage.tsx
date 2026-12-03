@@ -1674,6 +1674,13 @@ function NotebookPanel({
                       </div>
                     </div>
                     <span className="flex">
+                      <IconAction
+                        label="Run now"
+                        disabled={pending !== null}
+                        onClick={() => runNow(routine.id)}
+                      >
+                        <PlayIcon />
+                      </IconAction>
                       <span className="flex opacity-0 group-hover/routine:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
                         <IconAction
                           label="Delete routine"
@@ -1683,13 +1690,6 @@ function NotebookPanel({
                           <Trash2Icon />
                         </IconAction>
                       </span>
-                      <IconAction
-                        label="Run now"
-                        disabled={pending !== null}
-                        onClick={() => runNow(routine.id)}
-                      >
-                        <PlayIcon />
-                      </IconAction>
                     </span>
                   </div>
                 );
