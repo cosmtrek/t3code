@@ -16,7 +16,7 @@ import {
   type PacketInput,
   type WorkerContext,
 } from "./packet.ts";
-import type { ChatMessage, Item } from "./store.ts";
+import type { ChatMessage, Item, Routine } from "./store.ts";
 
 const NOW = new Date("2026-11-23T09:00:00Z");
 const DAY = 86_400_000;
@@ -62,7 +62,116 @@ const input = (patch: Partial<PacketInput>): PacketInput => ({
   ...patch,
 });
 
+const routine: Routine = {
+  id: 1,
+  botId: "bot",
+  title: "Check CI",
+  schedule: { type: "daily", time: "09:00" },
+  prompt: "Run the daily checks.",
+  nextDueAt: NOW.toISOString(),
+};
+
 describe("wake packet", () => {
+  it("puts stable sections before the inputs on a full wake", () => {
+    const linked = {
+      threadId: "linked",
+      title: "Prior task",
+      itemId: 1,
+      botId: "bot",
+      projectId: "project",
+      follow: "now",
+      createdAt: NOW.toISOString(),
+      status: "running",
+      lastRunKey: null,
+      lastRequestId: null,
+      takenOver: false,
+      handedBackAt: null,
+    } as const;
+    const packet = buildPacket(
+      input({
+        notebook: {
+          items: [item(1, 8)],
+          threads: [linked, { ...linked, itemId: null, threadId: "unlinked", title: "Standalone" }],
+          routines: [routine],
+          memory: [],
+        },
+        firstTurnToday: true,
+        questions: [{ id: 1, text: "Proceed?" }],
+        recentChat: [chat(1)],
+        events: [routine.prompt],
+        newMessages: [chat(2)],
+      }),
+    );
+    expect(packet.text.split("\n")[0]).toBe(
+      `You are Bot, a bot working for the user in T3 Code. It is ${NOW.toString()}.`,
+    );
+    expect(packet.text.match(/^## .+$/gm)).toEqual([
+      "## Role",
+      "## How to act",
+      "## Items",
+      "## Routines",
+      "## Memory",
+      "## Reference files",
+      "## Waiting for the user's answer",
+      "## Stale",
+      "## Recent chat",
+      "## What happened",
+      "## New from the user",
+    ]);
+    expect(packet.sections.items).toContain(
+      '#1 [open] Item 1\n    thread linked "Prior task" (follow now)\nThreads not tied to an item:\n  thread unlinked "Standalone" (follow now)',
+    );
+    const empty = buildPacket(input({})).text;
+    for (const title of ["Recent chat", "What happened", "New from the user"]) {
+      expect(empty).toContain(`## ${title}\n\n(none)`);
+    }
+    expect(empty).not.toContain("## Stale");
+    expect(empty).not.toContain("## Waiting for the user's answer");
+    expect(packet.sections.routines).toContain('09:00 "Check CI"');
+    expect(packet.sections.routines).not.toContain(routine.prompt);
+    expect(packet.text.split(routine.prompt)).toHaveLength(2);
+  });
+
+  it("repeats only Items when an item changes", () => {
+    const notebook = {
+      items: [item(1, 0)],
+      threads: [],
+      routines: [routine],
+      memory: [{ id: 1, text: "Fact" }],
+    };
+    const first = buildPacket(input({ notebook }));
+    const next = buildPacket(
+      input({ notebook: { ...notebook, items: [item(1, 0, { note: "New detail" })] } }),
+      first.sections,
+    ).text;
+    expect(next.split("\n")[0]).toBe(
+      `It is ${NOW.toString()}. Only what changed since your last turn follows. End with your reply to the user or NO_REPLY.`,
+    );
+    expect(next.match(/^## .+$/gm)).toEqual(["## Items"]);
+    expect(next).toContain("New detail");
+  });
+
+  it("shows a cleared section once", () => {
+    const before = buildPacket(
+      input({
+        notebook: {
+          items: [item(1, 0)],
+          threads: [],
+          routines: [routine],
+          memory: [{ id: 1, text: "Fact" }],
+        },
+        questions: [{ id: 1, text: "Proceed?" }],
+        notes: [{ name: "old.md", bytes: 10, updatedAt: NOW.toISOString() }],
+      }),
+    );
+    const cleared = buildPacket(input({}), before.sections);
+    for (const title of ["Items", "Routines", "Memory", "Reference files"]) {
+      expect(cleared.text).toContain(`## ${title}\n\n(none)`);
+    }
+    expect(cleared.text).toContain("## Waiting for the user's answer\n\n(nothing now)");
+    expect(buildPacket(input({}), cleared.sections).text).not.toContain("## ");
+  });
+
   it("lists items untouched for a week only on the day's first turn", () => {
     const items = [
       item(1, 8),
@@ -97,7 +206,7 @@ describe("wake packet", () => {
   });
 
   it("sends a continuing session only what changed and none of the chat it holds", () => {
-    const memory = [{ id: 1, botId: "bot", text: "Fact" }];
+    const memory = [{ id: 1, text: "Fact" }];
     const notebook = { items: [], threads: [], routines: [], memory };
     const first = buildPacket(input({ role: "Watch CI.", notebook, recentChat: [chat(1)] }));
     expect(first.text).toContain("Watch CI.");
@@ -106,7 +215,7 @@ describe("wake packet", () => {
     const next = buildPacket(
       input({
         role: "Watch CI.",
-        notebook: { ...notebook, memory: [...memory, { id: 2, botId: "bot", text: "New fact" }] },
+        notebook: { ...notebook, memory: [...memory, { id: 2, text: "New fact" }] },
         recentChat: [chat(1), chat(2)],
         questions: [{ id: 3, text: "Delete it?" }],
         newMessages: [chat(4, "Go on")],
@@ -115,7 +224,7 @@ describe("wake packet", () => {
     ).text;
     expect(next).not.toContain("Watch CI.");
     expect(next).not.toContain("message 1");
-    expect(next).not.toContain("Skills:");
+    expect(next).not.toContain("## Reference files");
     expect(next).toContain("2: New fact");
     expect(next).toContain("question 3: Delete it?");
     expect(next).toContain("Go on");
@@ -145,10 +254,10 @@ describe("wake packet", () => {
 
   it("tells the bot to refer to items by title rather than numeric IDs when talking to the user", () => {
     const { sections } = buildPacket(input({}));
-    expect(sections.brief).toContain("refer to items by their title");
-    expect(sections.brief).toContain("never by internal numeric IDs");
-    expect(sections.brief).toContain("`item edit <id>`");
-    expect(sections.brief).toContain("`item done <id>`");
+    expect(sections.howToAct).toContain("refer to items by their title");
+    expect(sections.howToAct).toContain("never by internal numeric IDs");
+    expect(sections.howToAct).toContain("`item edit <id>`");
+    expect(sections.howToAct).toContain("`item done <id>`");
   });
 
   it("previews a message with its citations as quoted words, spaced from the text", () => {
@@ -182,65 +291,85 @@ describe("worker context", () => {
     notes: [],
     skills: [],
   };
+  const note = { name: "plan.md", bytes: 120, updatedAt: NOW.toISOString() };
   const userWords = [
     {
-      precedingReply: "Which branch?",
       messages: [{ id: "m1", text: "Use  `main`.\nKeep my spacing." }],
     },
   ];
 
   it("includes the complete role, memory and path index after the user and item", () => {
-    const message = buildWorkerMessage("Ship it.", userWords, {
+    const release = item(1, 0, { title: "Release", note: "Wait for green." });
+    const context: WorkerContext = {
       ...empty,
-      item: { title: "Release", note: "Wait for green." },
+      item: release,
       history: [{ title: "Earlier check", reply: "Looks good." }],
       role: "My role.\n## For workers\nRun tests.",
       memory: [{ id: 1, text: "CI uses Node 26." }],
-      notes: [{ name: "plan.md", bytes: 120 }],
+      notes: [note],
       skills: [
         {
           name: "deploy",
           description: "How to ship",
           bytes: 500,
+          shared: true,
           path: "/bots/skills/deploy/SKILL.md",
         },
         {
           name: "check",
           description: "",
           bytes: 90,
+          shared: false,
           path: "/bots/b/workspace/skills/check/SKILL.md",
         },
       ],
-    });
+    };
+    const message = buildWorkerMessage("Ship it.", userWords, context);
+    const bot = buildPacket(
+      input({
+        ...context,
+        notebook: { items: [release], threads: [], routines: [], memory: context.memory },
+      }),
+    );
+    expect(message).toContain(bot.sections.memory);
+    expect(message).toContain(bot.sections.referenceFiles);
+    expect(
+      message?.replace("(Rules about how the bot hands off work do not apply to you.)\n\n", ""),
+    ).toContain(bot.sections.role.replace("In the user's words:\n\n", ""));
+    expect(bot.sections.items).toContain("#1 [open] Release - Wait for green.");
     expect(message).toBe(
       [
         '<bot_context readonly="true">',
         "",
-        "User's words:",
-        "",
-        "Bot's preceding reply:",
-        "Which branch?",
+        "## User's words",
         "",
         "Use  `main`.\nKeep my spacing.",
         "",
-        "Item:",
-        "Release",
-        "Wait for green.",
+        "## Item",
+        "",
+        "#1 [open] Release - Wait for green.",
+        "",
         "Earlier threads:",
         "- Earlier check\nLooks good.",
         "",
-        "Rules (instructions about how the bot hands off work do not apply to you):",
+        "## Role",
+        "",
+        "(Rules about how the bot hands off work do not apply to you.)",
+        "",
         "My role.\n## For workers\nRun tests.",
         "",
-        "Known:",
-        "- CI uses Node 26.",
+        "## Memory",
         "",
-        "Reference files:",
-        "- note plan.md (120 bytes): /bots/b/workspace/notes/plan.md",
-        "- skill deploy (How to ship): /bots/skills/deploy/SKILL.md",
+        "  1: CI uses Node 26.",
+        "",
+        "## Reference files",
+        "",
+        `- note plan.md (120 bytes, edited ${note.updatedAt}): /bots/b/workspace/notes/plan.md`,
+        "- skill deploy (shared) (How to ship): /bots/skills/deploy/SKILL.md",
         "- skill check (90 bytes): /bots/b/workspace/skills/check/SKILL.md",
         "",
         "These files are read-only to you: do not create, edit, or delete anything under /bots/b/workspace.",
+        "",
         "</bot_context>",
         "",
         "Ship it.",
@@ -254,28 +383,28 @@ describe("worker context", () => {
         '<bot_context readonly="true">',
         "",
         "These files are read-only to you: do not create, edit, or delete anything under /bots/b/workspace.",
+        "",
         "</bot_context>",
         "",
         "Go.",
       ].join("\n"),
     );
     expect(buildWorkerMessage("Go.", [])).toBe("Go.");
-    expect(buildWorkerMessage("Go.", userWords)).toContain("Which branch?");
+    expect(buildWorkerMessage("Go.", userWords)).toContain("Use  `main`.");
     expect(buildWorkerMessage("Go.", userWords)).not.toContain("/bots/b/workspace");
   });
 
   it("clips user text before item history and keeps the full role, memory and index", () => {
     const context = {
       ...empty,
-      item: { title: "Release", note: "" },
+      item: item(1, 0, { title: "Release" }),
       history: [{ title: "Prior", reply: "H".repeat(1_500) }],
       role: "Whole role",
       memory: [{ id: 1, text: "Whole memory" }],
-      notes: [{ name: "reference", bytes: 120 }],
+      notes: [{ ...note, name: "reference" }],
     };
     const words = [
       {
-        precedingReply: "B".repeat(2_050),
         messages: [{ id: "m1", text: "U".repeat(5_000) }],
       },
     ];
@@ -283,9 +412,8 @@ describe("worker context", () => {
     const first = buildWorkerMessage("p".repeat(limit - 5_000), words, context)!;
     expect(first.length).toBeLessThanOrEqual(limit);
     expect(first).toContain("… (full message in bot chat)");
-    expect(first).toContain("B".repeat(2_000) + "… (cut)");
     expect(first).toContain("H".repeat(1_500));
-    const tighter = buildWorkerMessage("p".repeat(limit - 3_000), words, context)!;
+    const tighter = buildWorkerMessage("p".repeat(limit - 1_500), words, context)!;
     expect(tighter.length).toBeLessThanOrEqual(limit);
     expect(tighter).not.toContain("H".repeat(1_500));
     for (const text of ["Whole role", "Whole memory", "/bots/b/workspace/notes/reference"]) {

@@ -1368,6 +1368,10 @@ describe("bot turns", () => {
           expect(h.packets[0]).toContain(
             'Routine 1 "PR check" is due. It was due at 09:00 and starts late, at 11:40.',
           );
+          expect(h.packets[0]?.split("Check open PRs.")).toHaveLength(2);
+          expect(
+            yield* h.bot.runTool({ bot: botId, argv: ["routine", "list"], stdin: "" }),
+          ).toContain("Check open PRs.");
           expect(
             (yield* store.listRoutines(botId)).find((routine) => routine.id === id)?.nextDueAt,
           ).toBe(new Date(2026, 10, 24, 9, 0).toISOString());
@@ -1602,10 +1606,21 @@ describe("bot turns", () => {
           h.shells.set("t-server", {
             latestRunId: "s1",
             status: "completed",
+            title: "Dev server check",
             pendingBackgroundTasks: [{ taskId: "dev", kind: "command" }],
           });
+          const tail = "End of the full reply.";
+          h.replies.set("s1", `Summary.\n${"x\n".repeat(500)}${tail}`);
           yield* followThreads(Stream.make(run("t-server", "s1", "completed")));
           expect(yield* statusOf("t-server")).toBe("completed");
+          const event = (yield* store.queued(botId))[0]?.text;
+          expect(event?.split("\n")[0]).toBe(
+            'Thread t-server "Dev server check" completed. Its last message:',
+          );
+          expect(event).toContain("  > Summary.");
+          expect(event).not.toContain(tail);
+          expect(event).toContain("… (cut)\n  `thread read t-server` has the rest.");
+          expect(event?.length).toBeLessThanOrEqual(920);
         }),
       ),
   );
@@ -2812,14 +2827,14 @@ describe("bot turns", () => {
         const launched = h.packets.at(-1)!;
         const [thread] = yield* store.listThreads(botId);
         const first = yield* store.firstUserWords(thread!.threadId);
-        expect(first).toMatchObject({
-          precedingReply: "Which release?",
+        expect(first).toEqual({
           messages: [
             { id: messageId, text: original, attachments: userFiles },
-            { text: "And keep staging." },
+            { id: expect.any(String), text: "And keep staging." },
           ],
         });
-        expect(launched).toContain(`Which release?\n\n${original}\n\nAnd keep staging.`);
+        expect(launched).toContain(`${original}\n\nAnd keep staging.`);
+        expect(launched).not.toContain("Which release?");
         expect(launched).toContain("Keep releases healthy.");
         expect(launched).toContain(note);
         expect(launched).not.toContain("internal plan content");
@@ -2839,7 +2854,8 @@ describe("bot turns", () => {
         yield* h.sendAndDrain({ botId, text: "Announce it tomorrow.", attachments: [delta] });
         yield* tool("thread", "send", thread!.threadId, "Plain");
         const plain = h.packets.at(-1)!;
-        expect(plain).toContain("Released. Should I announce it?\n\nAnnounce it tomorrow.");
+        expect(plain).toContain("Announce it tomorrow.");
+        expect(plain).not.toContain("Released. Should I announce it?");
         expect(plain).not.toContain(original);
         expect(plain).not.toContain("Keep releases healthy.");
         expect(plain).not.toContain(note);
@@ -2848,8 +2864,11 @@ describe("bot turns", () => {
         ]);
         yield* tool("thread", "send", "--fresh", thread!.threadId, "Again");
         const fresh = h.packets.at(-1)!;
-        expect(fresh).toContain(`Which release?\n\n${original}\n\nAnd keep staging.`);
-        expect(fresh).toContain("Released. Should I announce it?\n\nAnnounce it tomorrow.");
+        expect(fresh).toContain(
+          `When this work was first handed off:\n\n${original}\n\nAnd keep staging.\n\nSince then:\n\nAnnounce it tomorrow.`,
+        );
+        expect(fresh).not.toContain("Which release?");
+        expect(fresh).not.toContain("Released. Should I announce it?");
         expect(fresh).toContain(note);
         expect(fresh.endsWith("\n\nAgain")).toBe(true);
         expect(h.packetAttachments.at(-1)?.map((attachment) => attachment.name)).toEqual([
@@ -2892,12 +2911,12 @@ describe("bot turns", () => {
           h.replies.set(runId, `Assistant reply ${n}`);
         }
         const started = h.packets.at(-1)!;
-        expect(started).toContain("Item title\nItem note.");
+        expect(started).toContain(`## Item\n\n#${item!.id} [open] Item title - Item note.`);
         expect(started).toContain("Worker 5\nAssistant reply 5");
         expect(started).toContain("Worker 4\nAssistant reply 4");
         expect(started).toContain("Worker 3\nAssistant reply 3");
         expect(started).not.toContain("Worker 2");
-        expect(started).not.toContain("User's words:");
+        expect(started).not.toContain("## User's words");
 
         const earlier = h.runs[3]!;
         yield* tool("thread", "send", "--fresh", earlier.threadId, "Fresh task");
@@ -2930,7 +2949,7 @@ describe("bot turns", () => {
         expect(h.packets.at(-1)).toContain("Run tests.");
         expect(h.packets.at(-1)).toContain("Old task");
         expect(h.packets.at(-1)).not.toContain("Unrelated current message.");
-        expect(h.packets.at(-1)).not.toContain("User's words:");
+        expect(h.packets.at(-1)).not.toContain("## User's words");
         const [thread] = yield* store.listThreads(botId);
         expect(yield* store.firstUserWords(thread!.threadId)).toBeNull();
       }),
@@ -3296,12 +3315,12 @@ describe("bot turns", () => {
         );
         yield* write(NodePath.join(shared, "release"), "No frontmatter here.");
         yield* h.sendAndDrain({ botId, text: "Hi" });
-        const skills = h.packets[0]!.split("Skills:\n")[1]!.split("\n").slice(0, 3);
-        expect(skills).toEqual([
-          `  ci-check: Use when CI on r/* is red. - ${NodePath.join(own, "ci", "SKILL.md")}`,
-          `  release (shared): (no description) - ${NodePath.join(shared, "release", "SKILL.md")}`,
-          expect.not.stringContaining("older shared copy"),
+        const references = h.packets[0]!.split("## Reference files\n\n")[1]!.split("\n\n")[0]!;
+        expect(references.split("\n")).toEqual([
+          `- skill ci-check (Use when CI on r/* is red.): ${NodePath.join(own, "ci", "SKILL.md")}`,
+          `- skill release (shared) (20 bytes): ${NodePath.join(shared, "release", "SKILL.md")}`,
         ]);
+        expect(references).not.toContain("older shared copy");
       }),
     ),
   );

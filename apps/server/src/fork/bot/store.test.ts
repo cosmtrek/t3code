@@ -3,6 +3,7 @@ import { ProviderInstanceId } from "@t3tools/contracts";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -11,6 +12,7 @@ import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import { vi } from "vite-plus/test";
+import { buildPacket } from "./packet.ts";
 import * as BotStore from "./store.ts";
 
 const MODEL = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
@@ -148,13 +150,6 @@ describe("BotStore", () => {
         const store = yield* BotStore.make(file);
         yield* store.addThread({ ...thread, threadId: "without-words" });
         yield* store.addChat({
-          id: "bot-reply",
-          botId: "old",
-          role: "bot",
-          createdAt: AT,
-          text: "Which release?",
-        });
-        yield* store.addChat({
           id: "steered",
           botId: "old",
           role: "user",
@@ -164,7 +159,6 @@ describe("BotStore", () => {
         yield* store.markAnswered("old", "run", ["steered"]);
         const words = yield* store.turnUserWords("old", "run");
         expect(words).toEqual({
-          precedingReply: null,
           messages: [
             { id: "old-message", text: "Keep this" },
             { id: "steered", text: "Stable, please." },
@@ -174,9 +168,60 @@ describe("BotStore", () => {
         yield* store.endTurn("old", "run", [], AT);
       });
       yield* Effect.scoped(write);
+      yield* Effect.sync(() => {
+        const db = new NodeSqlite.DatabaseSync(file);
+        try {
+          db.prepare(
+            "UPDATE threads SET first_user_words = json_set(first_user_words, '$.precedingReply', ?) WHERE thread_id = ?",
+          ).run("Which release?", "worker");
+          db.prepare("UPDATE bots SET seen_packet = ? WHERE id = ?").run(
+            JSON.stringify({
+              model: JSON.stringify(MODEL),
+              sections: { brief: "old brief", notebook: "old notebook", questions: "" },
+            }),
+            "old",
+          );
+        } finally {
+          db.close();
+        }
+      });
       const reopened = yield* BotStore.make(file);
+      expect(yield* reopened.seenModel("old")).toEqual(MODEL);
+      const seen = yield* reopened.seenPacket("old", MODEL);
+      expect(seen).not.toBeNull();
+      const packet = buildPacket(
+        {
+          name: "Old bot",
+          role: "",
+          tool: "t3bot",
+          notebook: { items: [], routines: [], threads: [], memory: [] },
+          notesPath: "/notes",
+          notes: [],
+          skillsPath: "/skills",
+          sharedSkillsPath: "/shared",
+          skills: [],
+          recentChat: [],
+          newMessages: [],
+          questions: [],
+          events: [],
+          now: DateTime.toDateUtc(DateTime.makeUnsafe(AT)),
+          firstTurnToday: false,
+          connectors: [],
+          threadModel: "codex",
+          attachmentsDir: "/attachments",
+        },
+        seen,
+      );
+      expect(packet.text.match(/^## .+$/gm)).toEqual([
+        "## Role",
+        "## How to act",
+        "## Items",
+        "## Routines",
+        "## Memory",
+        "## Reference files",
+      ]);
       expect(yield* reopened.firstUserWords("without-words")).toBeNull();
-      expect(yield* reopened.firstUserWords("worker")).toMatchObject({
+      expect(yield* reopened.firstUserWords("worker")).toEqual({
         messages: [
           { id: "old-message", text: "Keep this" },
           { id: "steered", text: "Stable, please." },

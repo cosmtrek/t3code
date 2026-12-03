@@ -29,14 +29,21 @@ export type ThreadChange =
   | { readonly type: "request"; readonly requestId: string; readonly kind: string };
 
 /** A stopped thread's last message, in the event; `thread read` has the rest. */
-const REPLY_CHARS = 3_000;
+const REPLY_CHARS = 800;
 
-const stoppedEvent = (thread: string, status: string, reply: string | null) => {
-  const head = `${thread} ${status.replace("_", " ")}.`;
-  if (reply === null) return `${head} It left no message; read it with \`thread read\`.`;
-  const cut = reply.length > REPLY_CHARS;
-  const body = (cut ? `${reply.slice(0, REPLY_CHARS)}… (cut)` : reply).replace(/^/gm, "  > ");
-  return `${head} Its last message:\n${body}${cut ? "\n  `thread read` has the rest." : ""}`;
+const stoppedEvent = (
+  thread: OwnedThread,
+  title: string | undefined,
+  status: string,
+  reply: string | null,
+) => {
+  const head = `${describe(thread, title)} ${status.replace("_", " ")}.`;
+  const read = `\`thread read ${thread.threadId}\``;
+  if (reply === null) return `${head} It left no message; read it with ${read}.`;
+  const quoted = reply.slice(0, REPLY_CHARS).replace(/^/gm, "  > ");
+  if (quoted.length <= REPLY_CHARS) return `${head} Its last message:\n${quoted}`;
+  const body = quoted.slice(0, REPLY_CHARS).replace(/[\uD800-\uDBFF]$/u, "");
+  return `${head} Its last message:\n${body}… (cut)\n  ${read} has the rest.`;
 };
 
 /** `lastRunKey` suffix of a run that completed while work it awaits runs on: shown as running. */
@@ -68,8 +75,8 @@ const mayEndBackgroundWork = (event: OrchestrationV2DomainEvent) => {
   }
 };
 
-const describe = (thread: OwnedThread) =>
-  `Thread ${thread.threadId}${thread.itemId === null ? "" : ` (item #${thread.itemId})`}`;
+const describe = (thread: OwnedThread, title?: string) =>
+  `Thread ${thread.threadId}${title ? ` ${JSON.stringify(title)}` : ""}${thread.itemId === null ? "" : ` (item #${thread.itemId})`}`;
 
 /**
  * Records what a bot's thread did and tells the bot when its follow-up says to. The store keeps
@@ -79,6 +86,7 @@ const describe = (thread: OwnedThread) =>
 const observeThread = Effect.fn("ForkBot.observeThread")(function* (
   owned: OwnedThread,
   change: ThreadChange,
+  knownShell?: OrchestrationV2ThreadShell,
 ) {
   const runtime = yield* BotRuntime;
   const bots = yield* Bots.BotOperations;
@@ -137,20 +145,25 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
 
   const key = `${change.runId}:${change.status}`;
   if (owned.lastRunKey === key) return;
+  const shell =
+    knownShell ??
+    (change.status === "completed" || !takenOver ? yield* readShell(owned.threadId) : null);
   // It stays running until that work ends; the next run, or `releaseHeld`, reports the end.
-  if (change.status === "completed") {
-    const shell = yield* readShell(owned.threadId);
-    if (shell !== null && shell.latestRunId === change.runId && holdsCompletion(shell)) {
-      const held = `${change.runId}${HELD}`;
-      if (owned.lastRunKey === held) return;
-      yield* store.updateThread(
-        owned.threadId,
-        { status: "running", lastRunKey: held },
-        yield* nowIso,
-      );
-      runtime.publish(botId, owned.follow === "now" && !takenOver ? undefined : "profile");
-      return;
-    }
+  if (
+    change.status === "completed" &&
+    shell !== null &&
+    shell.latestRunId === change.runId &&
+    holdsCompletion(shell)
+  ) {
+    const held = `${change.runId}${HELD}`;
+    if (owned.lastRunKey === held) return;
+    yield* store.updateThread(
+      owned.threadId,
+      { status: "running", lastRunKey: held },
+      yield* nowIso,
+    );
+    runtime.publish(botId, owned.follow === "now" ? undefined : "profile");
+    return;
   }
   if (takenOver) {
     yield* store.updateThread(
@@ -171,7 +184,7 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
     .pipe(Effect.orElseSucceed(() => null));
   // The status is recorded once the bot woke, so a bot taking up the answer stays working.
   yield* bots
-    .notify(botId, stoppedEvent(describe(owned), change.status, reply), wakes, "profile")
+    .notify(botId, stoppedEvent(owned, shell?.title, change.status, reply), wakes, "profile")
     .pipe(
       Effect.ensuring(
         Effect.gen(function* () {
@@ -187,7 +200,11 @@ const releaseHeld = Effect.fn("ForkBot.releaseHeld")(function* (owned: OwnedThre
   if (owned.lastRunKey?.endsWith(HELD) !== true) return;
   const shell = yield* readShell(owned.threadId);
   if (shell === null || shell.latestRunId === null || !isTerminalRunStatus(shell.status)) return;
-  yield* observeThread(owned, { type: "run", runId: shell.latestRunId, status: shell.status });
+  yield* observeThread(
+    owned,
+    { type: "run", runId: shell.latestRunId, status: shell.status },
+    shell,
+  );
 });
 
 export const followThreads = Effect.fn("ForkBot.followThreads")(function* <E, R>(
@@ -297,11 +314,11 @@ export const reconcileThreads = Effect.fn("ForkBot.reconcileThreads")(function* 
       .pipe(Effect.orElseSucceed(() => null));
     if (shell === null) continue;
     if (shell.latestRunId !== null && shell.status !== "idle") {
-      yield* observeThread((yield* store.getThread(listed.threadId)) ?? listed, {
-        type: "run",
-        runId: shell.latestRunId,
-        status: shell.status,
-      });
+      yield* observeThread(
+        (yield* store.getThread(listed.threadId)) ?? listed,
+        { type: "run", runId: shell.latestRunId, status: shell.status },
+        shell,
+      );
     }
     if (shell.pendingRuntimeRequest !== null) {
       yield* observeThread((yield* store.getThread(listed.threadId)) ?? listed, {
