@@ -276,8 +276,8 @@ t3bot item|routine add|edit|done        notebook
 t3bot item list [--all]                 --all includes set-aside items
 t3bot memory add <text> | edit <id> <text> | remove <id>
                                         one note at a time, 4 KB in total
-t3bot role add <rule>                   one rule appended to the role; gated, see below
-t3bot role edit -                       whole role via stdin; gated, see below
+t3bot role add <rule>                   one rule appended to the role
+t3bot role edit -                       whole role via stdin
 t3bot thread start --item N --project P --follow now|attention|routine
                    [--worktree] [--provider I] [--model M] [--title T]
                    [--attach <file>]... <text> | - | --prompt-file <file>
@@ -341,7 +341,7 @@ gated, because those are the only ones it can stop:
 | Action                                  | Default |
 | --------------------------------------- | ------- |
 | reads, `say`, items, routines, memory   | allow   |
-| edit its role                           | ask     |
+| edit its role                           | allow   |
 | start a thread in its mode              | allow   |
 | send, interrupt, settle its own threads | allow   |
 | send a chat message                     | ask     |
@@ -462,7 +462,7 @@ Each step is one `feat(bot)` commit and is usable on its own.
   until set), permission mode and the turns-a-day budget, one group per
   connector instance, such as each chat channel (use it, off for a new bot; send messages ask or
   allow; signature; wake on my @-mentions), and Delete. Role edits
-  always ask and have no row. Ids, not names, key its folder, token, and rows, so a rename moves
+  always run and have no row. Ids, not names, key its folder, token, and rows, so a rename moves
   nothing; its work thread is retitled and the bot is told. A move of its own model to another
   provider starts a fresh session, since every packet carries what a turn needs.
 - **Live updates**: the fork's one SSE stream (`/api/fork/inbox/events`) also carries

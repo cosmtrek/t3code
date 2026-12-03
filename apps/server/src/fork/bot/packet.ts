@@ -252,7 +252,7 @@ export function buildPacket(input: PacketInput, seen: PacketSections | null = nu
       "  each in its one place:",
       "  - role: what the user wants from you - your job, scope, and rules for how to act",
       '    ("always...", "never...", "ask me before..."). The user owns it: when they give you',
-      "    a rule, add it with `role add` (they approve it), never as memory. A rule says what",
+      "    a rule, add it with `role add`, never as memory. A rule says what",
       "    to do or not; steps for how to do a task go in a skill (below), even when the user gave",
       "    them and wants them followed every time.",
       "  - memory: facts you found about the world - paths, ids, who owns what, how things are set",
