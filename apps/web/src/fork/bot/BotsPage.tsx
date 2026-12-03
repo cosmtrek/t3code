@@ -1665,7 +1665,7 @@ function NotebookPanel({
               {notebook.routines.map((routine) => {
                 const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
                 return (
-                  <div key={routine.id} className="group/routine flex min-w-0 items-center gap-2">
+                  <div key={routine.id} className="flex min-w-0 items-center gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm">{routine.title}</div>
                       <div className="truncate text-xs text-muted-foreground">
@@ -1681,15 +1681,13 @@ function NotebookPanel({
                       >
                         <PlayIcon />
                       </IconAction>
-                      <span className="flex opacity-0 group-hover/routine:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-                        <IconAction
-                          label="Delete routine"
-                          disabled={pending !== null}
-                          onClick={() => void removeRoutine(routine.id, routine.title)}
-                        >
-                          <Trash2Icon />
-                        </IconAction>
-                      </span>
+                      <IconAction
+                        label="Delete routine"
+                        disabled={pending !== null}
+                        onClick={() => void removeRoutine(routine.id, routine.title)}
+                      >
+                        <Trash2Icon />
+                      </IconAction>
                     </span>
                   </div>
                 );
