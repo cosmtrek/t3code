@@ -149,6 +149,12 @@ const FOLDED_REPLIES = 2;
 const REPLIES_TOGGLE =
   "inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md bg-foreground/5 px-1.5 text-xs text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
+/**
+ * Open replies, placed from the message text column: the rail runs down the center of the
+ * message's 2rem avatar, and each reply's avatar lines up with the message's text.
+ */
+const REPLY_RAIL = "-ms-6.5 flex flex-col border-s border-border/70 ps-3.75";
+
 /** Older messages load once the reader scrolls this close to the top. */
 const LOAD_OLDER_PX = 200;
 const AT_BOTTOM_PX = 24;
@@ -659,7 +665,7 @@ function ConversationMessages({
                   </span>
                   <ChevronDownIcon className="size-3.5 rotate-180" />
                 </button>
-                <div className="-ms-9 flex min-w-0 flex-col self-stretch border-s border-border/70 ps-2">
+                <div className={cn(REPLY_RAIL, "min-w-0 self-stretch")}>
                   {replies.map((reply, at) =>
                     messageRow(reply, replies[at - 1], replies.slice(at + 1), id, true),
                   )}
@@ -821,7 +827,7 @@ function ConversationMessages({
                   )}
                   {open && row.thread.length > 0 ? (
                     <li className="ms-13 flex min-w-0 flex-col">
-                      <ol className="-ms-9 flex flex-col border-s border-border/70 ps-2">
+                      <ol className={REPLY_RAIL}>
                         {row.thread.map((reply, at) =>
                           messageRow(
                             reply,
