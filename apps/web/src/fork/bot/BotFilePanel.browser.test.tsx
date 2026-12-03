@@ -1,3 +1,4 @@
+import "~/index.css";
 import { EnvironmentId } from "@t3tools/contracts";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
@@ -149,4 +150,33 @@ it("keeps the selected file when draft tabs migrate to a work thread", async () 
   await expect.element(page.getByRole("tabpanel")).toHaveTextContent("/workspace/a.ts:12:1:thread");
   await screen.rerender(<Harness threadId="work-thread" />);
   await expect.element(page.getByRole("tabpanel")).toHaveTextContent("/workspace/a.ts:12:1:thread");
+});
+
+it("keeps overflowing tabs on one scrollable row without growing the header", async () => {
+  const previous = useRightPanelStore.getState().byThreadKey;
+  using _store = {
+    [Symbol.dispose]: () => useRightPanelStore.setState({ byThreadKey: previous }),
+  };
+  useRightPanelStore.setState({ byThreadKey: {} });
+  useBotWorkspaceStore.setState({ byBot: {} });
+  await using _screen = await render(
+    <div style={{ width: 300 }}>
+      <Harness threadId={null} />
+    </div>,
+  );
+  const header = document.querySelector("header")!;
+  const height = header.getBoundingClientRect().height;
+  await page.getByRole("button", { name: "Reopen at line 12", exact: true }).click();
+  await page.getByRole("button", { name: "Second file", exact: true }).click();
+  const strip = header.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  await expect.poll(() => strip.scrollWidth).toBeGreaterThan(strip.clientWidth);
+  expect(header.getBoundingClientRect().height).toBe(height);
+  expect(strip.offsetHeight).toBe(strip.clientHeight);
+  const stripBox = strip.getBoundingClientRect();
+  const close = page.getByRole("button", { name: "Close /workspace/b.ts", exact: true }).element();
+  await expect.poll(() => close.getBoundingClientRect().right).toBeLessThanOrEqual(stripBox.right);
+
+  strip.scrollLeft = 0;
+  strip.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, cancelable: true }));
+  expect(strip.scrollLeft).toBeGreaterThan(0);
 });

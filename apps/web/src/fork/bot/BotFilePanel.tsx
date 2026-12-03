@@ -40,6 +40,7 @@ import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
 import { useNavigate } from "@tanstack/react-router";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../../components/ui/tooltip";
 import { Toggle } from "../../components/ui/toggle";
+import { ScrollArea } from "../../components/ui/scroll-area";
 
 // Matches the chat right panel's tabs so both panels share one header look.
 const TAB_CLASS =
@@ -50,6 +51,26 @@ const tabStateClass = (active: boolean) =>
     : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground";
 
 export type { BotPanelPage };
+
+// A vertical mouse wheel scrolls the tab strip sideways; trackpad swipes stay native.
+function attachTabStrip(root: HTMLDivElement | null) {
+  const viewport = root?.querySelector<HTMLDivElement>('[data-slot="scroll-area-viewport"]');
+  if (!viewport) return;
+  const onWheel = (event: WheelEvent) => {
+    if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+    const unit =
+      event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+          ? viewport.clientWidth
+          : 1;
+    const before = viewport.scrollLeft;
+    viewport.scrollLeft += event.deltaY * unit;
+    if (viewport.scrollLeft !== before) event.preventDefault();
+  };
+  viewport.addEventListener("wheel", onWheel, { passive: false });
+  return () => viewport.removeEventListener("wheel", onWheel);
+}
 
 const PAGES = [
   { id: "items", label: "Items", Icon: ListTodoIcon },
@@ -180,6 +201,16 @@ export function BotFilePanel(props: {
   });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const config = useAtomValue(serverEnvironment.configValueAtom(ref.environmentId));
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const activeTabKey = activeThread ? "thread" : pageSelected ? page : selected?.id;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the newly active tab's DOM node into the overflowing strip
+  useEffect(() => {
+    if (activeTabKey === undefined) return;
+    tabListRef.current
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.closest('[role="tablist"] > *')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTabKey]);
   const path = selected?.relativePath;
   const cwd =
     props.cwd ??
@@ -198,105 +229,116 @@ export function BotFilePanel(props: {
     >
       <RightPanelResizeHandle handlers={width.handlers} label={"Resize workspace"} />
       <PaneHeader edge="detail" className="pr-3">
-        <div
-          role="tablist"
-          aria-label="Workspace"
-          onKeyDown={(event) => {
-            if (
-              !(event.target instanceof HTMLElement) ||
-              event.target.getAttribute("role") !== "tab"
-            )
-              return;
-            const tabs = Array.from(
-              event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-            );
-            const index = tabs.indexOf(event.target as HTMLButtonElement);
-            const next =
-              event.key === "ArrowRight"
-                ? (index + 1) % tabs.length
-                : event.key === "ArrowLeft"
-                  ? (index + tabs.length - 1) % tabs.length
-                  : event.key === "Home"
-                    ? 0
-                    : event.key === "End"
-                      ? tabs.length - 1
-                      : null;
-            if (next === null) return;
-            event.preventDefault();
-            tabs[next]?.focus();
-            tabs[next]?.click();
-          }}
-          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+        <ScrollArea
+          ref={attachTabStrip}
+          radius="none"
+          hideScrollbars
+          scrollFade
+          className="min-w-0 flex-1"
         >
-          {PAGES.map(({ id, label, Icon }) => {
-            const active = pageSelected && page === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                tabIndex={active ? 0 : -1}
-                onClick={() => props.files.showPage(id)}
-                className={cn(TAB_CLASS, "cursor-pointer pr-2", tabStateClass(active))}
-              >
-                <Icon aria-hidden className="size-3.5 shrink-0" />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-          {files.map((file) => (
-            <div
-              key={file.id}
-              className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(selected?.id === file.id))}
-            >
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={selected?.id === file.id}
-                      tabIndex={selected?.id === file.id ? 0 : -1}
-                      onClick={() => props.files.select(file.id)}
-                      className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
-                    />
-                  }
+          <div
+            ref={tabListRef}
+            role="tablist"
+            aria-label="Workspace"
+            onKeyDown={(event) => {
+              if (
+                !(event.target instanceof HTMLElement) ||
+                event.target.getAttribute("role") !== "tab"
+              )
+                return;
+              const tabs = Array.from(
+                event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+              );
+              const index = tabs.indexOf(event.target as HTMLButtonElement);
+              const next =
+                event.key === "ArrowRight"
+                  ? (index + 1) % tabs.length
+                  : event.key === "ArrowLeft"
+                    ? (index + tabs.length - 1) % tabs.length
+                    : event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? tabs.length - 1
+                        : null;
+              if (next === null) return;
+              event.preventDefault();
+              tabs[next]?.focus();
+              tabs[next]?.click();
+            }}
+            className="flex h-full w-max items-center gap-1 [-webkit-app-region:no-drag]"
+          >
+            {PAGES.map(({ id, label, Icon }) => {
+              const active = pageSelected && page === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  onClick={() => props.files.showPage(id)}
+                  className={cn(TAB_CLASS, "cursor-pointer pr-2", tabStateClass(active))}
                 >
-                  <FileTextIcon aria-hidden className="size-3.5 shrink-0" />
-                  <span className="truncate">{file.relativePath.split(/[\\/]/).at(-1)}</span>
-                </TooltipTrigger>
-                <TooltipPopup>{file.relativePath}</TooltipPopup>
-              </Tooltip>
-              <IconAction
-                label={`Close ${file.relativePath}`}
-                onClick={() => props.onCloseFile(file.id)}
+                  <Icon aria-hidden className="size-3.5 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+            {files.map((file) => (
+              <div
+                key={file.id}
+                className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(selected?.id === file.id))}
               >
-                <XIcon />
-              </IconAction>
-            </div>
-          ))}
-          {threadTab ? (
-            <div className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(activeThread !== null))}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeThread !== null}
-                tabIndex={activeThread ? 0 : -1}
-                onClick={props.files.selectThread}
-                className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={selected?.id === file.id}
+                        tabIndex={selected?.id === file.id ? 0 : -1}
+                        onClick={() => props.files.select(file.id)}
+                        className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
+                      />
+                    }
+                  >
+                    <FileTextIcon aria-hidden className="size-3.5 shrink-0" />
+                    <span className="truncate">{file.relativePath.split(/[\\/]/).at(-1)}</span>
+                  </TooltipTrigger>
+                  <TooltipPopup>{file.relativePath}</TooltipPopup>
+                </Tooltip>
+                <IconAction
+                  label={`Close ${file.relativePath}`}
+                  onClick={() => props.onCloseFile(file.id)}
+                >
+                  <XIcon />
+                </IconAction>
+              </div>
+            ))}
+            {threadTab ? (
+              <div
+                className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(activeThread !== null))}
               >
-                <MessageSquareIcon aria-hidden className="size-3.5 shrink-0" />
-                <span className="truncate">
-                  {linked ? linkedThreadTitle(linked, linked.label) : thread?.title || "Thread"}
-                </span>
-              </button>
-              <IconAction label="Close thread tab" onClick={props.files.closeThread}>
-                <XIcon />
-              </IconAction>
-            </div>
-          ) : null}
-        </div>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeThread !== null}
+                  tabIndex={activeThread ? 0 : -1}
+                  onClick={props.files.selectThread}
+                  className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
+                >
+                  <MessageSquareIcon aria-hidden className="size-3.5 shrink-0" />
+                  <span className="truncate">
+                    {linked ? linkedThreadTitle(linked, linked.label) : thread?.title || "Thread"}
+                  </span>
+                </button>
+                <IconAction label="Close thread tab" onClick={props.files.closeThread}>
+                  <XIcon />
+                </IconAction>
+              </div>
+            ) : null}
+          </div>
+        </ScrollArea>
         {activeThread ? (
           <IconAction
             label="Open full thread"
