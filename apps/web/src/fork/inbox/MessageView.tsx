@@ -205,12 +205,7 @@ export function MessageView({
           </time>
         </div>
       ) : (
-        <span
-          aria-hidden
-          className="flex size-8 items-center justify-center rounded-md bg-foreground/8 text-xs font-semibold text-foreground/75"
-        >
-          {botInitial(message.author.name)}
-        </span>
+        <AuthorAvatar name={message.author.name} />
       )}
       <div className="flex min-w-0 flex-col items-start gap-1">
         {!continued || (message.mentionsSelf && !selfMarked) ? (
@@ -238,6 +233,17 @@ export function MessageView({
         ) : null}
       </div>
     </article>
+  );
+}
+
+export function AuthorAvatar({ name }: { readonly name: string }) {
+  return (
+    <span
+      aria-hidden
+      className="flex size-8 items-center justify-center rounded-md bg-foreground/8 text-xs font-semibold text-foreground/75"
+    >
+      {botInitial(name)}
+    </span>
   );
 }
 
@@ -306,19 +312,18 @@ function RichCard({
 }) {
   const body = text.trim();
   return (
-    <div className="flex max-w-full min-w-0 flex-col gap-1">
-      <p className="border-s-2 border-border ps-2 font-medium leading-tight whitespace-pre-wrap wrap-anywhere">
-        {title}
-      </p>
+    // One rail holds the title and the content, so the card reads as a single quoted block.
+    <div className="flex max-w-full min-w-0 flex-col gap-1 border-s-2 border-border ps-2.5 text-sm">
+      <p className="font-medium whitespace-pre-wrap wrap-anywhere">{title}</p>
       {body ? (
         <Collapsed>
-          <p className="ps-2.5 text-muted-foreground whitespace-pre-wrap wrap-anywhere">
+          <p className="text-muted-foreground whitespace-pre-wrap wrap-anywhere">
             <LinkedText text={body} links={links} mentions={mentions} />
           </p>
         </Collapsed>
       ) : null}
       {openUrl ? (
-        <div className="flex items-center ps-2.5 text-xs">
+        <div className="flex items-center text-xs">
           <a
             className={cn(INLINE_ACTION, "inline-flex items-center gap-1")}
             href={openUrl}

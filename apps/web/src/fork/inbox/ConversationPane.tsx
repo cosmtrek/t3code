@@ -62,7 +62,7 @@ import {
   type Topic,
   type OlderPages,
 } from "./inboxView";
-import { isSystemNotice, MessageView } from "./MessageView";
+import { AuthorAvatar, isSystemNotice, MessageView } from "./MessageView";
 import { PaneHeader } from "./PaneHeader";
 import { readMentionable, sendReply } from "./sendReply";
 import { ReplyBox, useSendKey } from "./ReplyBox";
@@ -602,7 +602,9 @@ function ConversationMessages({
         data-message-id={row.message.id}
         className={cn(
           "group/message relative flex min-w-0 scroll-mt-4 flex-col rounded-lg px-2.5",
-          continued ? "py-0.5" : "mt-1 py-1.5",
+          continued ? "py-0.5" : "py-1.5",
+          // A topic's post starts its card, which already sets it apart.
+          !continued && !(post && rootId === null) && "mt-1",
           row.message.id === focusMessageId ? "bg-primary/6" : "hover:bg-foreground/3",
         )}
       >
@@ -634,17 +636,16 @@ function ConversationMessages({
     // The adapter's count includes replies older than the pages read.
     const earlier = Math.max(post?.message.replyCount ?? 0, replies.length) - folded.length;
     return (
-      <li key={id} className="min-w-0">
+      // Each topic is its own card, as the chat app draws a topic group.
+      <li key={id} className="flex min-w-0 flex-col rounded-xl bg-foreground/5 p-1">
         {post ? (
           messageRow(post, undefined, replies, null, true)
         ) : (
-          <p className="ms-13 truncate px-1.5 text-sm font-medium text-foreground">
-            {heading ?? "An earlier topic"}
-          </p>
+          <TopicHeading heading={heading} />
         )}
         {replies.length > 0 ? (
           // Flush with the post's text, so the topic reads as one column.
-          <div className="ms-13 flex min-w-0 flex-col items-start gap-1.5">
+          <div className="ms-13 flex min-w-0 flex-col items-start gap-1 pe-1 pb-1.5">
             {open ? (
               <>
                 <button
@@ -763,7 +764,7 @@ function ConversationMessages({
           <p className="px-4 pt-3 text-xs text-warning">{skippedNotice(newest.data.skipped)}</p>
         ) : null}
         {conversation.kind === "topic_group" ? (
-          <ol className="flex flex-col gap-4 px-2 py-4">{topicsOf(rows).map(topic)}</ol>
+          <ol className="flex flex-col gap-3 px-3 py-4">{topicsOf(rows).map(topic)}</ol>
         ) : (
           <ol className="flex flex-col px-2 py-3">
             {rows.map((row, index) => {
@@ -856,6 +857,25 @@ function ConversationMessages({
           </Button>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** A topic whose post is not loaded: the post as its replies quote it, in the post's place. */
+function TopicHeading({ heading }: { readonly heading: Topic["heading"] }) {
+  return (
+    <div className="grid min-w-0 grid-cols-[2rem_minmax(0,1fr)] items-start gap-2.5 px-2.5 py-1.5">
+      {heading?.author ? <AuthorAvatar name={heading.author} /> : <span />}
+      <div className="flex min-w-0 flex-col gap-0.5">
+        {heading?.author ? (
+          <span className="truncate text-sm font-semibold text-foreground">
+            {nameOrUnknown(heading.author)}
+          </span>
+        ) : null}
+        <p className="line-clamp-2 text-sm text-muted-foreground wrap-anywhere">
+          {heading?.text ?? "An earlier topic"}
+        </p>
+      </div>
     </div>
   );
 }

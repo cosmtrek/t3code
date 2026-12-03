@@ -358,7 +358,7 @@ describe("conversationRows", () => {
     ).toEqual([
       ["new", "new", null, []],
       ["old", "old", null, ["r1"]],
-      ["gone", null, "Lee: old post", ["o1", "o2"]],
+      ["gone", null, { author: "Lee", text: "old post" }, ["o1", "o2"]],
     ]);
   });
 

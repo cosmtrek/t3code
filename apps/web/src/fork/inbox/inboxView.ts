@@ -247,7 +247,7 @@ export interface Topic {
   readonly id: string;
   readonly post: ConversationRow | null;
   /** The post as the replies quote it, for a topic whose post is not loaded. */
-  readonly heading: string | null;
+  readonly heading: { readonly author: string | null; readonly text: string | null } | null;
   readonly replies: ReadonlyArray<ConversationRow>;
 }
 
@@ -273,8 +273,9 @@ export function topicsOf(rows: ReadonlyArray<ConversationRow>): ReadonlyArray<To
     }
   }
   for (const [id, replies] of orphans) {
-    const first = replies[0]!;
-    const heading = first.message.replyTo?.id === id ? first.quote : null;
+    const replyTo = replies[0]!.message.replyTo;
+    const heading =
+      replyTo?.id === id ? { author: replyTo.authorName, text: replyTo.preview } : null;
     topics.push({ id, post: null, heading, replies });
   }
   return topics.toSorted((left, right) => latestActivity(left) - latestActivity(right));

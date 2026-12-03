@@ -146,6 +146,27 @@ it("resumes the author header after a break between messages from the same sende
   }
 });
 
+it("shows a topic whose post is not loaded under its author, as a post would read", async () => {
+  const reply = (id: string, minute: number, text: string) => ({
+    ...message,
+    id,
+    createdAt: `2026-11-30T10:0${minute}:00.000Z`,
+    text,
+    rootId: "gone",
+    inThread: true,
+    replyTo: { id: "gone", authorName: "Lee", preview: "Please review MR 3155" },
+  });
+  pages.current = { ...page, messages: [reply("r1", 1, "Looks good"), reply("r2", 2, "Merged")] };
+  try {
+    await using screen = await render(pane({ ...conversation, kind: "topic_group" }));
+    await expect.element(screen.getByText("Lee", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("Please review MR 3155")).toBeVisible();
+    await expect.element(screen.getByText("Lee: Please review MR 3155")).not.toBeInTheDocument();
+  } finally {
+    pages.current = page;
+  }
+});
+
 describe("ConversationPane bot handoff", () => {
   const primary = { id: "primary", name: "Ops", paused: false };
   const secondary = { id: "secondary", name: "Support", paused: true };
