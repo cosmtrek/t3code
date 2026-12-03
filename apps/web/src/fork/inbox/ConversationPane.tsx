@@ -882,7 +882,8 @@ function TopicHeading({ heading }: { readonly heading: Topic["heading"] }) {
           </span>
         ) : null}
         <p className="line-clamp-2 text-sm text-muted-foreground wrap-anywhere">
-          {heading?.text ?? "An earlier topic"}
+          {/* Not "earlier": the reply toggle under it already counts earlier replies. */}
+          {heading?.text ?? "Original post not loaded"}
         </p>
       </div>
     </div>

@@ -159,4 +159,5 @@ behavior and builds it from T3 Code parts:
 - Open replies hang off a `border` line, not a `primary` one, which would read as a selection.
 - In a topic group each topic is one soft-surface card, as Feishu draws it, so a reader can tell
   which replies belong to which post. A topic whose post was not loaded shows the post as its
-  replies quote it, with the author's avatar and name, in the post's place.
+  replies quote it, with the author's avatar and name, in the post's place; when the replies do
+  not quote it either, that place says the post was not loaded.
