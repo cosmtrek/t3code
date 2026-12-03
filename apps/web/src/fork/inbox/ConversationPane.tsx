@@ -1272,7 +1272,7 @@ function Composer({
               role="option"
               aria-selected={index === active}
               className={cn(
-                "rounded-md px-2 py-1.5 text-left text-sm",
+                "cursor-pointer rounded-md px-2 py-1.5 text-left text-sm",
                 index === active ? "bg-accent" : "hover:bg-accent/50",
               )}
               // Keeps the caret in the textarea, where `complete` reads it.

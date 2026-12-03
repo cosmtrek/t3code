@@ -104,7 +104,7 @@ function ConversationRow({
     <div className="relative mx-1.5 rounded-lg">
       <div
         className={cn(
-          "group/row relative flex min-w-0 items-start rounded-lg px-2.5 py-2 transition-colors duration-120",
+          "group/row relative flex min-w-0 items-start rounded-lg transition-colors duration-120",
           selected
             ? "bg-foreground/9 text-foreground"
             : "bg-background pointer-fine:hover:bg-foreground/5",
@@ -112,7 +112,7 @@ function ConversationRow({
       >
         <button
           type="button"
-          className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left"
           aria-current={selected ? "true" : undefined}
           onClick={() => handlers.onSelect(conversation)}
         >
