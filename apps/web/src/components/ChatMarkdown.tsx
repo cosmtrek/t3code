@@ -72,6 +72,7 @@ import { mediaUrlReference } from "@t3tools/client-runtime/media-reference";
 import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
+import { OpenFileInPanelContext } from "../fork/openFileInPanel";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -582,7 +583,7 @@ function useChatMarkdownState(
     inline = false,
     cwd,
     agentDirectories,
-    onOpenFileInPanel,
+    onOpenFileInPanel: explicitOpenFileInPanel,
     threadRef,
     pullRequestPanelRef,
     environmentId: explicitEnvironmentId,
@@ -603,6 +604,13 @@ function useChatMarkdownState(
 ) {
   const gt = useGT();
   const messages = useMessages();
+  const hostOpenFileInPanel = use(OpenFileInPanelContext);
+  const onOpenFileInPanel =
+    explicitOpenFileInPanel ??
+    (hostOpenFileInPanel
+      ? (path: string, line?: number) =>
+          hostOpenFileInPanel(cwd ? resolveWorkspaceFilePath(path, cwd) : path, line)
+      : undefined);
   const resolvedTheme = useRenderedAppearance();
   const markdownRef = useRef<HTMLElement>(null);
   const mediaRequestId = useRef(0);

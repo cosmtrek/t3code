@@ -6,12 +6,20 @@ import { ComposerHandleContext } from "../composerHandleContext";
 import { useDiffPanelStore } from "../diffPanelStore";
 import type { SideChatParentPanel } from "../lib/sideChatPane";
 import { useRightPanelStore } from "../rightPanelStore";
+import { OpenFileInPanelContext } from "./openFileInPanel";
 
 /**
  * The thread's own chat, embedded as a side chat is. Diffs and shell commands need the thread's
- * panel and terminal, so they open the thread.
+ * panel and terminal, so they open the thread. Its file links open through `onOpenFile`, since its
+ * own panel is not on screen.
  */
-export function EmbeddedThreadChat({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+export function EmbeddedThreadChat({
+  threadRef,
+  onOpenFile,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly onOpenFile: (path: string, line?: number) => void;
+}) {
   const navigate = useNavigate();
   const openThread = () =>
     void navigate({
@@ -31,12 +39,14 @@ export function EmbeddedThreadChat({ threadRef }: { readonly threadRef: ScopedTh
     <div data-side-chat-pane={threadRef.threadId} className="flex min-h-0 flex-1 flex-col">
       <BackgroundThreadContext value>
         <ComposerHandleContext value={null}>
-          <ChatView
-            environmentId={threadRef.environmentId}
-            threadId={threadRef.threadId}
-            routeKind="server"
-            embedded={parentPanel}
-          />
+          <OpenFileInPanelContext value={onOpenFile}>
+            <ChatView
+              environmentId={threadRef.environmentId}
+              threadId={threadRef.threadId}
+              routeKind="server"
+              embedded={parentPanel}
+            />
+          </OpenFileInPanelContext>
         </ComposerHandleContext>
       </BackgroundThreadContext>
     </div>

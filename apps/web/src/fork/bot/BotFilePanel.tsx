@@ -372,6 +372,7 @@ export function BotFilePanel(props: {
           <EmbeddedThreadChat
             key={JSON.stringify([activeThread.environmentId, activeThread.threadId])}
             threadRef={activeThread}
+            onOpenFile={props.files.open}
           />
         ) : (
           <p className="p-4 text-sm text-muted-foreground">This thread is unavailable.</p>
