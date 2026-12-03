@@ -129,7 +129,6 @@ export type NewChatMessage = Omit<ChatMessage, "turnRunId"> &
   Partial<Pick<ChatMessage, "turnRunId">>;
 
 export interface WorkerUserWords {
-  readonly precedingReply: string | null;
   readonly messages: ReadonlyArray<Pick<ChatMessage, "id" | "text" | "attachments">>;
 }
 
@@ -960,11 +959,11 @@ class BotDatabase {
    * The packet sections the work thread's provider session has seen; null when none were stored
    * or they went to another model, which may mean another session.
    */
-  seenPacket(id: string, model: ModelSelection): PacketSections | null {
+  seenPacket(id: string, model: ModelSelection): Partial<PacketSections> | null {
     const row = this.db.prepare("SELECT seen_packet FROM bots WHERE id = ?").get(id);
     const stored = row === undefined ? null : nullableText(row, "seen_packet");
     if (stored === null) return null;
-    const seen = JSON.parse(stored) as { model: string; sections: PacketSections };
+    const seen = JSON.parse(stored) as { model: string; sections: Partial<PacketSections> };
     return seen.model === JSON.stringify(model) ? seen.sections : null;
   }
 
@@ -1139,13 +1138,7 @@ class BotDatabase {
       )
       .all(botId, runId) as Row[];
     if (rows.length === 0) return null;
-    const reply = this.db
-      .prepare(
-        "SELECT text FROM chat WHERE bot_id = ? AND role = 'bot' AND seq < ? ORDER BY seq DESC LIMIT 1",
-      )
-      .get(botId, Number(rows[0]!.seq));
     return {
-      precedingReply: reply === undefined ? null : text(reply, "text"),
       messages: rows.map((row) => {
         const { id, text, attachments } = toChat(row);
         return { id, text, ...(attachments === undefined ? {} : { attachments }) };
@@ -1571,7 +1564,9 @@ class BotDatabase {
       .prepare("SELECT first_user_words FROM threads WHERE thread_id = ?")
       .get(threadId);
     const stored = row === undefined ? null : nullableText(row, "first_user_words");
-    return stored === null ? null : (JSON.parse(stored) as WorkerUserWords);
+    if (stored === null) return null;
+    const { messages } = JSON.parse(stored) as WorkerUserWords;
+    return { messages };
   }
 
   addThread(

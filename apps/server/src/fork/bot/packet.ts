@@ -90,7 +90,7 @@ export interface PacketInput {
   /** Where it writes its own skills and shared ones, and those it has. */
   readonly skillsPath: string;
   readonly sharedSkillsPath: string;
-  readonly skills: ReadonlyArray<Pick<Skill, "name" | "description" | "path" | "shared">>;
+  readonly skills: ReadonlyArray<Pick<Skill, "name" | "description" | "path" | "bytes" | "shared">>;
   /** Its questions the user has not answered yet. */
   readonly questions: ReadonlyArray<Pick<Question, "id" | "text">>;
   /** Messages already answered, oldest first. */
@@ -155,41 +155,81 @@ export function chatPreview(text: string): string {
   return `${plain}${text.slice(cursor)}`.replace(/\s+/g, " ").trim();
 }
 
-/** The open notebook: what `t3bot notebook` prints and every packet carries. */
-export function renderNotebook(notebook: Notebook): string {
+const section = (title: string, lines: ReadonlyArray<string>) =>
+  `## ${title}\n\n${lines.length === 0 ? "(none)" : lines.join("\n")}`;
+
+type ItemSummary = Pick<Item, "id" | "status" | "title" | "note">;
+
+const renderItem = (item: ItemSummary) =>
+  `#${item.id} [${item.status}] ${item.title}${item.note ? ` - ${item.note}` : ""}`;
+
+const renderThread = (thread: Notebook["threads"][number]) =>
+  `thread ${thread.threadId} "${thread.title ?? "untitled"}" (follow ${thread.follow})`;
+
+function itemLists(notebook: Notebook) {
   const open = notebook.items.filter((item) => item.status !== "done" && !item.setAside);
-  const threadsOf = (itemId: number) =>
-    notebook.threads
-      .filter((thread) => thread.itemId === itemId)
-      .map(
-        (thread) =>
-          `    thread ${thread.threadId} "${thread.title ?? "untitled"}" (follow ${thread.follow})`,
-      );
-  const itemLines = open.flatMap((item) => [
-    `  #${item.id} [${item.status}] ${item.title}${item.note ? ` - ${item.note}` : ""}`,
-    ...threadsOf(item.id),
+  const items = open.flatMap((item) => [
+    `  ${renderItem(item)}`,
+    ...notebook.threads
+      .filter((thread) => thread.itemId === item.id)
+      .map((thread) => `    ${renderThread(thread)}`),
   ]);
-  const otherThreads = notebook.threads
+  const unlinked = notebook.threads
     .filter((thread) => thread.itemId === null)
-    .map(
-      (thread) =>
-        `  thread ${thread.threadId} "${thread.title ?? "untitled"}" (follow ${thread.follow})`,
-    );
+    .map((thread) => `  ${renderThread(thread)}`);
+  return { items, unlinked };
+}
+
+const routineLine = (routine: Routine) =>
+  `  ${routine.id}: ${describeSchedule(routine.schedule)} "${routine.title}"`;
+
+const memoryLines = (memory: ReadonlyArray<Pick<MemoryNote, "id" | "text">>) =>
+  memory.map((note) => `  ${note.id}: ${note.text}`);
+
+const renderMemory = (memory: ReadonlyArray<Pick<MemoryNote, "id" | "text">>) =>
+  section("Memory", memoryLines(memory));
+
+const renderRole = (role: string, worker = false) =>
+  section(
+    "Role",
+    worker
+      ? ["(Rules about how the bot hands off work do not apply to you.)", "", role]
+      : ["In the user's words:", "", role],
+  );
+
+function renderReferences({
+  notesPath,
+  notes,
+  skills,
+}: Pick<PacketInput, "notesPath" | "notes" | "skills">) {
+  return section("Reference files", [
+    // The edit time refreshes the index even if a note's size stays the same.
+    ...notes.map(
+      (note) =>
+        `- note ${note.name} (${note.bytes} bytes, edited ${note.updatedAt}): ${notesPath}/${note.name}`,
+    ),
+    ...skills.map(
+      (skill) =>
+        `- skill ${skill.name}${skill.shared ? " (shared)" : ""} (${skill.description || `${skill.bytes} bytes`}): ${skill.path}`,
+    ),
+  ]);
+}
+
+/** The open notebook printed by `t3bot notebook`. */
+export function renderNotebook(notebook: Notebook): string {
+  const { items, unlinked } = itemLists(notebook);
+  const routines = notebook.routines.map(
+    (routine) => `${routineLine(routine)} - ${clip(routine.prompt, 300)}`,
+  );
+  const memory = memoryLines(notebook.memory);
   return [
     "Items:",
-    ...(itemLines.length === 0 ? ["  (none)"] : itemLines),
-    ...(otherThreads.length > 0 ? ["Threads not tied to an item:", ...otherThreads] : []),
+    ...(items.length === 0 ? ["  (none)"] : items),
+    ...(unlinked.length > 0 ? ["Threads not tied to an item:", ...unlinked] : []),
     "Routines:",
-    ...(notebook.routines.length === 0
-      ? ["  (none)"]
-      : notebook.routines.map(
-          (routine) =>
-            `  ${routine.id}: ${describeSchedule(routine.schedule)} "${routine.title}" - ${clip(routine.prompt, 300)}`,
-        )),
+    ...(routines.length === 0 ? ["  (none)"] : routines),
     "Memory:",
-    ...(notebook.memory.length === 0
-      ? ["  (none)"]
-      : notebook.memory.map((note) => `  ${note.id}: ${note.text}`)),
+    ...(memory.length === 0 ? ["  (none)"] : memory),
   ].join("\n");
 }
 
@@ -198,7 +238,10 @@ export function renderNotebook(notebook: Notebook): string {
  * session repeats only those that changed since.
  */
 export type PacketSections = Readonly<
-  Record<"brief" | "notebook" | "notes" | "skills" | "questions", string>
+  Record<
+    "howToAct" | "role" | "items" | "routines" | "memory" | "referenceFiles" | "questions",
+    string
+  >
 >;
 
 export interface Packet {
@@ -211,7 +254,10 @@ export interface Packet {
  * The full packet when `seen` is null (a fresh provider session), otherwise only what is new to
  * a session that holds the earlier turns: changed sections, events, and the new messages.
  */
-export function buildPacket(input: PacketInput, seen: PacketSections | null = null): Packet {
+export function buildPacket(
+  input: PacketInput,
+  seen: Partial<PacketSections> | null = null,
+): Packet {
   const attachments: ChatAttachment[] = [];
   const nativeIds = new Set<ChatAttachment["id"]>();
   for (const message of input.newMessages) {
@@ -238,12 +284,14 @@ export function buildPacket(input: PacketInput, seen: PacketSections | null = nu
     : [];
   const events = input.events.slice(0, EVENT_LIMIT);
   const moreEvents = input.events.length - events.length;
+  const { items, unlinked } = itemLists(input.notebook);
+  const questionsTitle = "Waiting for the user's answer";
   const sections: PacketSections = {
-    brief: [
-      role === ""
-        ? "The user has not written your role yet. Work from the chat and your notebook, and ask when your job is unclear."
-        : `Your role, in the user's words:\n${role}`,
-      "",
+    role: renderRole(
+      role ||
+        "The user has not written your role yet. Work from the chat and your notebook, and ask when your job is unclear.",
+    ),
+    howToAct: section("How to act", [
       `How to act: only through \`${input.tool}\` from your shell (\`${input.tool} help\` lists commands).`,
       "- This thread is your workspace; the user does not read it. Your last message in a turn is",
       "  posted to the user. When nothing is worth telling them, end with exactly NO_REPLY.",
@@ -269,7 +317,7 @@ export function buildPacket(input: PacketInput, seen: PacketSections | null = nu
       `  repeat, write it as ${input.skillsPath}/<name>/SKILL.md, starting with frontmatter`,
       "  (`name:` and a one-line `description:` saying when it applies). Put one useful to every",
       `  bot in ${input.sharedSkillsPath}/<name>/ instead. Fix a skill when it turns out wrong.`,
-      "  Every turn lists your skills, so they need no memory line. Read a skill's SKILL.md",
+      "  `## Reference files` lists your skills every turn, so they need no memory or role line. Read a skill's SKILL.md",
       "  before a task it applies to.",
       "What you do yourself, and what goes to a thread:",
       "- Yourself: answer from your notebook and the chat, look things up with a few read-only",
@@ -299,96 +347,83 @@ export function buildPacket(input: PacketInput, seen: PacketSections | null = nu
       "- To pass any other file on to a thread, add `--attach <path>` to `thread start` or",
       "  `thread send`; describing it is not enough.",
       ...input.connectors,
-    ].join("\n"),
-    notebook: renderNotebook(input.notebook),
-    notes: [
-      `Notes (${input.notesPath}):`,
-      ...(input.notes.length === 0
-        ? ["  (none)"]
-        : input.notes
-            .slice(0, NOTES_LISTED)
-            // The edit time is shown so an edit that keeps the size still refreshes this section.
-            .map((note) => `  ${note.name} (${note.bytes} bytes, edited ${note.updatedAt})`)),
-    ].join("\n"),
-    skills: [
-      "Skills:",
-      ...(input.skills.length === 0
-        ? ["  (none yet)"]
-        : input.skills.map(
-            (skill) =>
-              `  ${skill.name}${skill.shared ? " (shared)" : ""}: ${skill.description || "(no description)"} - ${skill.path}`,
-          )),
-    ].join("\n"),
+    ]),
+    items: section("Items", [
+      ...(items.length === 0 && unlinked.length > 0 ? ["  (none)"] : items),
+      ...(unlinked.length > 0 ? ["Threads not tied to an item:", ...unlinked] : []),
+    ]),
+    routines: section("Routines", input.notebook.routines.map(routineLine)),
+    memory: renderMemory(input.notebook.memory),
+    referenceFiles: renderReferences({ ...input, notes: input.notes.slice(0, NOTES_LISTED) }),
     questions:
-      input.questions.length > 0
-        ? [
-            "Waiting for the user's answer:",
-            ...input.questions.map(
+      input.questions.length === 0
+        ? ""
+        : section(
+            questionsTitle,
+            input.questions.map(
               (question) =>
                 `  question ${question.id}: ${clip(question.text.split("\n", 1)[0]!, 200)}`,
             ),
-          ].join("\n")
-        : seen !== null && seen.questions !== ""
-          ? "Waiting for the user's answer: (nothing now)"
-          : "",
+          ),
   };
-  const changed = (key: keyof PacketSections) =>
-    sections[key] !== "" && (seen === null || sections[key] !== seen[key]) ? [sections[key]] : [];
   const fresh = seen === null;
+  const changed = Object.entries(sections).flatMap(([key, value]) => {
+    const previous = seen?.[key as keyof PacketSections];
+    if (value === previous) return [];
+    if (value !== "") return [value];
+    return previous ? [section(questionsTitle, ["(nothing now)"])] : [];
+  });
   const text = [
     fresh
       ? `You are ${input.name}, a bot working for the user in T3 Code. It is ${input.now.toString()}.`
-      : `It is ${input.now.toString()}. Your role and rules are as earlier in this conversation; only what changed since your last turn follows. Your last message still goes to the user, or NO_REPLY.`,
-    ...(fresh
-      ? [sections.brief, ""]
-      : changed("brief").map((brief) => `Your brief changed:\n${brief}\n`)),
-    ...changed("notebook"),
-    ...changed("notes"),
-    ...changed("skills"),
-    ...changed("questions"),
+      : `It is ${input.now.toString()}. Only what changed since your last turn follows. End with your reply to the user or NO_REPLY.`,
+    ...changed,
     ...(stale.length > 0
       ? [
-          "",
-          `Stale (untouched for ${STALE_AFTER_DAYS} days; take a step, ask, or close it):`,
-          ...stale.map((item) => `  #${item.id} ${item.title}`),
+          section("Stale", [
+            `Untouched for ${STALE_AFTER_DAYS} days; take a step, ask, or close it.`,
+            ...stale.map((item) => `  #${item.id} ${item.title}`),
+          ]),
         ]
       : []),
     // A continuing session already holds the chat; only a fresh one needs it back.
-    ...(fresh && recent.length > 0
+    ...(fresh
       ? [
-          "",
-          "Recent chat with the user:",
-          ...recent.map((message) => line(message, input.attachmentsDir)),
+          section(
+            "Recent chat",
+            recent.map((message) => line(message, input.attachmentsDir)),
+          ),
         ]
       : []),
-    ...(events.length > 0
+    ...(fresh || events.length > 0
       ? [
-          "",
-          "What happened since your last turn:",
-          ...events.map((event) => `- ${event}`),
-          ...(moreEvents > 0 ? [`- and ${moreEvents} more`] : []),
+          section("What happened", [
+            ...events.map((event) => `- ${event}`),
+            ...(moreEvents > 0 ? [`- and ${moreEvents} more`] : []),
+          ]),
         ]
       : []),
-    ...(input.newMessages.length > 0
+    ...(fresh || input.newMessages.length > 0
       ? [
-          "",
-          "New from the user:",
-          ...input.newMessages.map((message) => line(message, input.attachmentsDir, nativeIds)),
+          section(
+            "New from the user",
+            input.newMessages.map((message) => line(message, input.attachmentsDir, nativeIds)),
+          ),
         ]
       : []),
-  ].join("\n");
+  ].join("\n\n");
   return { text, sections, attachments };
 }
 
 export interface WorkerContext {
   readonly workspacePath: string;
-  readonly item: Pick<Item, "title" | "note"> | null;
+  readonly item: ItemSummary | null;
   readonly history: ReadonlyArray<{ readonly title: string; readonly reply: string | null }>;
   readonly role: string;
   readonly memory: ReadonlyArray<MemoryNote>;
   readonly notesPath: string;
-  readonly notes: ReadonlyArray<Pick<NoteFile, "name" | "bytes">>;
-  readonly skills: ReadonlyArray<Pick<Skill, "name" | "description" | "path" | "bytes">>;
+  readonly notes: ReadonlyArray<NoteFile>;
+  readonly skills: PacketInput["skills"];
 }
 
 export function buildWorkerMessage(
@@ -400,19 +435,6 @@ export function buildWorkerMessage(
     expandAssistantCitationsForProvider(message).length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS;
   if (context === undefined && userWords.length === 0) return fits(prompt) ? prompt : null;
 
-  const references =
-    context === undefined
-      ? []
-      : [
-          ...context.notes.map(
-            (note) =>
-              `- note ${note.name} (${note.bytes} bytes): ${context.notesPath}/${note.name}`,
-          ),
-          ...context.skills.map(
-            (skill) =>
-              `- skill ${skill.name} (${skill.description || `${skill.bytes} bytes`}): ${skill.path}`,
-          ),
-        ];
   const render = (userChars: number, historyChars: number) =>
     [
       '<bot_context readonly="true">',
@@ -420,14 +442,14 @@ export function buildWorkerMessage(
         ? []
         : [
             "",
-            "User's words:",
-            ...userWords.flatMap(({ precedingReply, messages }) => [
-              ...(precedingReply === null || precedingReply.trim() === ""
-                ? []
-                : ["", "Bot's preceding reply:", clip(precedingReply)]),
+            "## User's words",
+            ...userWords.flatMap(({ messages }, index) => [
+              ...(userWords.length > 1
+                ? ["", index === 0 ? "When this work was first handed off:" : "Since then:"]
+                : []),
               ...messages.flatMap(({ text }) =>
                 text === ""
-                  ? ["", "[User sent an attachment.]"]
+                  ? ["", "[The user sent an attachment.]"]
                   : [
                       "",
                       text.length <= userChars
@@ -441,36 +463,36 @@ export function buildWorkerMessage(
         ? []
         : [
             "",
-            "Item:",
-            context.item.title,
-            ...(context.item.note === "" ? [] : [context.item.note]),
-            ...(context.history.length === 0
-              ? []
-              : [
-                  "Earlier threads:",
-                  ...context.history.map(
-                    ({ title, reply }) =>
-                      `- ${clip(title, historyChars)}${reply ? `\n${clip(reply, historyChars)}` : ""}`,
-                  ),
-                ]),
+            section("Item", [
+              renderItem(context.item),
+              ...(context.history.length === 0
+                ? []
+                : [
+                    "",
+                    "Earlier threads:",
+                    ...context.history.map(
+                      ({ title, reply }) =>
+                        `- ${clip(title, historyChars)}${reply ? `\n${clip(reply, historyChars)}` : ""}`,
+                    ),
+                  ]),
+            ]),
           ]),
       ...(context === undefined || context.role.trim() === ""
         ? []
-        : [
-            "",
-            "Rules (instructions about how the bot hands off work do not apply to you):",
-            context.role,
-          ]),
+        : ["", renderRole(context.role.trim(), true)]),
       ...(context === undefined || context.memory.length === 0
         ? []
-        : ["", "Known:", ...context.memory.map((note) => `- ${note.text}`)]),
-      ...(references.length === 0 ? [] : ["", "Reference files:", ...references]),
+        : ["", renderMemory(context.memory)]),
+      ...(context === undefined || (context.notes.length === 0 && context.skills.length === 0)
+        ? []
+        : ["", renderReferences(context)]),
       ...(context === undefined
         ? []
         : [
             "",
             `These files are read-only to you: do not create, edit, or delete anything under ${context.workspacePath}.`,
           ]),
+      "",
       "</bot_context>",
       ...(prompt === "" ? [] : ["", prompt]),
     ].join("\n");

@@ -232,26 +232,15 @@ reopened by the user on the Bots page or by the bot with `item edit`. `memory ad
 
 ### The wake packet
 
-Built by `packet.ts`, a pure function, so it is unit-tested without a server:
+A full packet starts with the bot's identity and time. Stable context comes first: `Role`,
+`How to act`, `Items` (with threads), `Routines`, `Memory`, and `Reference files`. The packet ends with
+any outstanding questions, stale items, recent chat, events, and new user messages, in that order.
+A continuing session gets only the sections that changed, explicit empty values when a section
+clears, and the current turn's inputs.
 
-```text
-You are {name}. {role.md}
-How to act: only through `{bots/bin/t3bot} --bot {id}` (`help` lists commands). Write down
-anything you must remember with the notebook commands before you stop; your conversation here is
-reset often. A thread that waits on an approval is for the user: tell them with `say`.
-Your last message is posted to the user; end with exactly NO_REPLY when nothing is worth it.
-Memory is one fact per line: rewrite a note that changed, remove one that no longer holds.
-Skills: {name}: {path}/SKILL.md — read one when it applies.
-
-Items: …        Routines: …        Scope: …        Memory: …
-Stale (first turn of the day): #7 "Android 0.1.11 build", untouched 9 days
-Recent chat with the user (last 10): …
-What happened since your last turn:
-- routine "PR and CI check" was due 09:00, now 11:40
-- #12 thread "fix: ReplyBox typecheck" completed
-- your question "merge #412?" expired unanswered; its action did not run
-- the user: "how is the Android build going?"
-```
+The routine list in the packet shows schedules and titles. A due event carries the prompt as it
+was when the routine fired, and `routine list` shows the current prompt. Thread completion events
+give a short excerpt of the last reply. Use `thread read <id>` for the full reply.
 
 Bots write their own skills with their shell, as they write notes; the user does not pick them.
 The packet lists each skill's name, description, and path, the bot's own before shared ones, and
@@ -300,13 +289,13 @@ the user's words were paraphrased and widened, and their images were left behind
 bot starts, or sends with `--fresh`, gets a `<bot_context readonly="true">` block before the
 bot's text:
 
-| Part         | Holds                                                                                                                |
-| ------------ | -------------------------------------------------------------------------------------------------------------------- |
-| User's words | The user messages that woke this turn, verbatim, with their attachments, after the bot message they answer (clipped) |
-| Item         | The item's title and note, and its earlier threads: title and last reply, clipped, the latest three                  |
-| Rules        | The whole role. Rules about how the bot hands off work do not apply to the worker                                    |
-| Known        | The bot's memory, in full                                                                                            |
-| Reference    | An index of the bot's notes and skills: name, description or size, absolute path. The worker reads what it needs     |
+| Part            | Holds                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| User's words    | The user messages that woke this turn, verbatim, with their attachments                    |
+| Item            | The item and its latest three earlier threads, with titles and last replies clipped        |
+| Role            | The whole role. Rules about how the bot hands off work do not apply to the worker          |
+| Memory          | The bot's memory, in full                                                                  |
+| Reference files | An index of the bot's notes and skills with absolute paths. The worker reads what it needs |
 
 The user's words of the first handoff are kept on the thread, so a `--fresh` send carries them
 again beside any new ones. A plain `thread send` carries only the user's words of the turn that
