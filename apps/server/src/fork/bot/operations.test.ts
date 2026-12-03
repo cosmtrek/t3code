@@ -45,6 +45,7 @@ import {
   resolveAttachmentPath,
 } from "../../attachmentStore.ts";
 import { OrchestratorProjectionError } from "../../orchestration-v2/Orchestrator.ts";
+import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
@@ -390,7 +391,10 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
             const runId = nextRun(input.threadId!);
             return {
               threadId: input.threadId,
-              projection: { runs: [{ id: runId, userMessageId: input.initialMessage?.messageId }] },
+              projection: {
+                runs: [{ id: runId, userMessageId: input.initialMessage?.messageId }],
+                messages: [{ attachments: input.initialMessage?.attachments ?? [] }],
+              },
             } as never;
           }),
       }),
@@ -3148,6 +3152,168 @@ describe("bot turns", () => {
   );
 });
 
+describe("thread prompts and attachments", () => {
+  const setUp = (h: Harness) =>
+    Effect.gen(function* () {
+      const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+      h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
+      const store = h.runtime.existingStore()!;
+      yield* store.addThread({
+        threadId: "t1",
+        botId,
+        projectId: "p1",
+        itemId: null,
+        follow: "now",
+        createdAt: "t0",
+      });
+      h.shells.set("t1", { latestRunId: "r", status: "idle" });
+      const tool = (argv: ReadonlyArray<string>, stdin = "") =>
+        h.bot.runTool({ bot: botId, argv, stdin });
+      return { botId, store, tool };
+    });
+
+  it.effect("takes the prompt from stdin, --prompt or --message, backticks intact", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { tool } = yield* setUp(h);
+        const code = "Rename `FooView` to `BarView` and keep $(pwd) as is.";
+
+        yield* tool(["thread", "start", "--project=Repo", "-"], code);
+        expect(h.packets.at(-1)).toBe(code);
+        yield* tool(["thread", "start", "--project=Repo", "--prompt", code]);
+        expect(h.packets.at(-1)).toBe(code);
+        yield* tool(["thread", "start", "--project=Repo", "--message=-"], code);
+        expect(h.packets.at(-1)).toBe(code);
+
+        yield* tool(["thread", "send", "t1", "-"], code);
+        expect(h.packets.at(-1)).toBe(code);
+        yield* tool(["thread", "send", "--message", code, "t1"]);
+        expect(h.packets.at(-1)).toBe(code);
+        yield* tool(["thread", "send", "t1", "--", "--prompt", "is", "text"]);
+        expect(h.packets.at(-1)).toBe("--prompt is text");
+        expect(yield* tool(["help"])).toContain("t3bot thread send <thread> - <<'EOF'");
+      }),
+    ),
+  );
+
+  it.effect("refuses a flag it does not take, instead of sending it as text", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { tool } = yield* setUp(h);
+        const sent = h.packets.length;
+
+        const leaked = yield* httpFailure(
+          tool(["thread", "start", "--project=Repo", "--prompt-text", "Fix it"]),
+        );
+        expect(leaked.detail).toContain("thread start has no --prompt-text flag");
+        expect(leaked.detail).toContain("--prompt");
+        expect(
+          (yield* httpFailure(tool(["thread", "send", "t1", "--msg", "Next"]))).detail,
+        ).toContain("thread send has no --msg flag");
+        expect(
+          (yield* httpFailure(tool(["thread", "start", "--project=Repo", "--worktree=yes", "Go"])))
+            .detail,
+        ).toContain("--worktree takes no value");
+        expect(
+          (yield* httpFailure(tool(["thread", "send", "--prompt", "A", "t1", "B"]))).detail,
+        ).toContain("Give the text once");
+        expect(
+          (yield* httpFailure(
+            tool(["thread", "start", "--project=Repo", "--prompt", "A", "--message", "B"]),
+          )).detail,
+        ).toContain("Give the text once");
+        expect(h.packets).toHaveLength(sent);
+        // Other commands still keep a --word in their text.
+        expect(yield* tool(["item", "add", "Run", "--dry-run"])).toContain("added");
+      }),
+    ),
+  );
+
+  it.effect("forwards attached files into a started thread, claimed by the launch", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { tool } = yield* setUp(h);
+        const fs = yield* FileSystem.FileSystem;
+        const dir = NodePath.join(h.runtime.botsDir, "files");
+        yield* fs.makeDirectory(dir, { recursive: true });
+        const png = NodePath.join(dir, "screen shot.png");
+        const notes = NodePath.join(dir, "notes.md");
+        yield* fs.writeFile(png, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+        yield* fs.writeFileString(notes, "# Notes\n");
+
+        expect(
+          yield* tool([
+            "thread",
+            "start",
+            "--project=Repo",
+            "--attach",
+            png,
+            `--attach=${notes}`,
+            "Look at these",
+          ]),
+        ).toContain("started in Repo");
+        expect(h.packets.at(-1)).toBe("Look at these");
+        const attachments = h.packetAttachments.at(-1)!;
+        expect(attachments.map((a) => [a.type, a.name, a.mimeType, a.sizeBytes])).toEqual([
+          ["image", "screen shot.png", "image/png", 7],
+          ["file", "notes.md", "text/markdown", 8],
+        ]);
+        for (const attachment of attachments) {
+          // Claimed into the new thread, no longer a pending upload.
+          expect(AttachmentClaims.attachmentIsPendingUpload(attachment)).toBe(false);
+          const stored = resolveAttachmentPath({ attachmentsDir: h.attachmentsDir, attachment });
+          expect(yield* fs.readFile(stored!)).toEqual(
+            yield* fs.readFile(attachment.type === "image" ? png : notes),
+          );
+        }
+      }),
+    ),
+  );
+
+  it.effect("forwards a file with thread send, text optional, and checks the path first", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId, store, tool } = yield* setUp(h);
+        const fs = yield* FileSystem.FileSystem;
+        const report = NodePath.join(h.runtime.botsDir, "report.txt");
+        yield* fs.writeFileString(report, "all green");
+
+        expect(yield* tool(["thread", "send", "--attach", report, "t1"])).toContain("Sent");
+        expect(h.packets.at(-1)).toBe("");
+        const [sent] = h.packetAttachments.at(-1)!;
+        expect(sent).toMatchObject({ type: "file", name: "report.txt", sizeBytes: 9 });
+        // The thread's own send claims it, like a composer upload.
+        expect(AttachmentClaims.attachmentIsPendingUpload(sent!)).toBe(true);
+        expect(
+          yield* fs.readFileString(
+            resolveAttachmentPath({ attachmentsDir: h.attachmentsDir, attachment: sent! })!,
+          ),
+        ).toBe("all green");
+
+        const sends = h.packets.length;
+        expect(
+          (yield* httpFailure(tool(["thread", "send", "--attach", "report.txt", "t1", "Hi"])))
+            .detail,
+        ).toContain("absolute path");
+        expect(
+          (yield* httpFailure(tool(["thread", "send", `--attach=${report}.missing`, "t1", "Hi"])))
+            .detail,
+        ).toContain("No file to attach");
+        expect(h.packets).toHaveLength(sends);
+
+        // A start that waits for approval names what it attaches.
+        yield* h.bot.saveSettings({ botId, settings: { turnsPerDay: 200, maxThreads: 1 } });
+        expect(
+          yield* tool(["thread", "start", "--project=Repo", "--attach", report, "Read it"]),
+        ).toContain("the user must approve this");
+        expect((yield* store.openQuestions(botId)).at(-1)?.text).toContain(
+          "Read it\n\nAttaches: report.txt",
+        );
+      }),
+    ),
+  );
+});
+
 describe("t3bot arguments", () => {
   it.each([
     {
@@ -3167,18 +3333,43 @@ describe("t3bot arguments", () => {
     },
     {
       argv: ["thread", "send", "t1", "use", "--worktree", "--title", "x"],
-      positional: ["thread", "send", "t1", "use", "--worktree", "--title", "x"],
+      positional: ["thread", "send", "t1", "use", "x"],
       flags: {},
+      unknown: ["--worktree", "--title"],
+    },
+    {
+      argv: ["thread", "send", "t1", "--", "use", "--worktree"],
+      positional: ["thread", "send", "t1", "use", "--worktree"],
+      flags: {},
+    },
+    {
+      argv: ["thread", "start", "--project=Repo", "--prompt", "Fix `Foo`", "--attach=/a,b.png"],
+      positional: ["thread", "start"],
+      flags: { project: "Repo", prompt: "Fix `Foo`", attach: "/a,b.png" },
     },
     {
       argv: ["item", "add", "--note=a=b", "--unknown", "Title"],
       positional: ["item", "add", "--unknown", "Title"],
       flags: { note: "a=b" },
     },
-  ])("parses $argv", ({ argv, positional, flags }) => {
+  ])("parses $argv", ({ argv, positional, flags, unknown = [] }) => {
     const parsed = parseArgs(argv);
     expect(parsed.positional).toEqual(positional);
     expect(Object.fromEntries(parsed.flags)).toEqual(flags);
+    expect(parsed.unknown).toEqual(unknown);
+  });
+
+  it("keeps every --attach whole, commas included", () => {
+    const parsed = parseArgs([
+      "thread",
+      "send",
+      "--attach",
+      "/x/a,b.png",
+      "--attach=/y/c.txt",
+      "t1",
+    ]);
+    expect(parsed.all.get("attach")).toEqual(["/x/a,b.png", "/y/c.txt"]);
+    expect(parsed.positional).toEqual(["thread", "send", "t1"]);
   });
 
   it("parses a connector's flags from its own spec", () => {

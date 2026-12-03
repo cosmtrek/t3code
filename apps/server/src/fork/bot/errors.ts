@@ -34,6 +34,7 @@ export class BotOperationError extends Schema.TaggedError<
     "launch-owned-thread",
     "send-to-owned-thread",
     "read-owned-thread",
+    "stage-attachment",
   ]),
   cause: Schema.Defect(),
 }) {

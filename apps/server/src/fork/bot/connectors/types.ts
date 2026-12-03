@@ -50,6 +50,8 @@ export interface FlagSpec {
   /** Value flags that may repeat; their values join with commas. */
   readonly lists?: ReadonlyArray<string>;
   readonly booleans?: ReadonlyArray<string>;
+  /** Any other `--word` before a bare `--` is refused rather than read as text. */
+  readonly strict?: boolean;
 }
 
 export interface ConnectorCall {

@@ -4,19 +4,36 @@
  * happen here, so every action a bot takes passes the same place.
  */
 import * as NodeCrypto from "node:crypto";
+import * as NodePath from "node:path";
 
 import {
+  ChatAttachmentId,
   CommandId,
+  getProviderAttachmentLimitError,
+  isProviderSendTurnSupportedImageMimeType,
   MessageId,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   ProjectId,
   ThreadId,
+  type ChatAttachment,
   type ModelSelection,
   type RuntimeMode,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Mime from "effect/http/Mime";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+
+import {
+  attachmentFileExtension,
+  createPendingAttachmentId,
+  resolveAttachmentPath,
+} from "../../attachmentStore.ts";
+import * as ServerConfig from "../../config.ts";
+import * as DocumentText from "../../provider/DocumentText.ts";
 
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake.ts";
@@ -52,10 +69,14 @@ const SAY_CHARS = 20_000;
 const READ_LIMIT = 20;
 const READ_CHARS = 1_500;
 
+/** The text of a thread command may also come as a flag, since bots reach for one. */
+const TEXT_FLAGS = ["prompt", "message"];
+
 const ROUTINE_FLAGS: FlagSpec = { values: ["title", "daily", "weekdays", "every"] };
 /**
- * The flags each command takes. Any other `--word` is text, so a message that mentions
- * `--dry-run` reaches its thread whole; commands without an entry take only text.
+ * The flags each command takes. Elsewhere any other `--word` is text, so a note that mentions
+ * `--dry-run` is kept whole; commands without an entry take only text. The thread commands are
+ * strict: a flag a bot made up (`--prompt-text`) once reached workers as the start of their task.
  */
 const FLAGS: Readonly<Record<string, FlagSpec>> = {
   "item add": { values: ["note"] },
@@ -65,11 +86,27 @@ const FLAGS: Readonly<Record<string, FlagSpec>> = {
   "routine add": ROUTINE_FLAGS,
   "routine edit": ROUTINE_FLAGS,
   "thread start": {
-    values: ["project", "item", "follow", "provider", "model", "title", "context"],
-    lists: ["context"],
+    values: [
+      ...TEXT_FLAGS,
+      "attach",
+      "project",
+      "item",
+      "follow",
+      "provider",
+      "model",
+      "title",
+      "context",
+    ],
+    lists: ["context", "attach"],
     booleans: ["worktree"],
+    strict: true,
   },
-  "thread send": { values: ["context"], lists: ["context"], booleans: ["fresh"] },
+  "thread send": {
+    values: [...TEXT_FLAGS, "attach", "context"],
+    lists: ["context", "attach"],
+    booleans: ["fresh"],
+    strict: true,
+  },
   "thread read": { values: ["limit"] },
 };
 
@@ -97,12 +134,13 @@ export const HELP = `t3bot <command> - everything you do goes through these.
 
   thread start --project <path|name|id> [--item <id>] [--follow now|attention|routine]
                [--worktree] [--provider <instance>] [--model <model>] [--title t]
-               [--context <spec>]... <prompt>
+               [--context <spec>]... [--attach <file>]... <prompt> | - | --prompt-file <file>
                runs on {threadModel} unless you pass --provider and --model
                starts a thread that works for you; it wakes you as --follow says:
                now = when it stops, attention (default) = when it fails or needs someone,
                routine = never, read it on your next routine
-  thread send [--fresh [--context <spec>]...] <thread> <text>
+  thread send [--fresh [--context <spec>]...] [--attach <file>]... <thread> <text> | -
+              | --prompt-file <file>
                                  message a thread you own, unless the user took it over;
                --fresh starts it on a clean context, keeping its folder, branch and history
                in T3, so the text must stand on its own: the goal, what is done, the branch
@@ -111,11 +149,24 @@ export const HELP = `t3bot <command> - everything you do goes through these.
                A started or --fresh thread first gets your role's "## For workers" section and
                the files --context names (note:<file>, skill:<name>, or a bare name; repeat it
                or separate with commas) as read-only paths, never their contents.
+               --attach sends a file or image with the message, as if the user attached it in
+               that thread: give its path, such as the one an [attachment: ...] line in your
+               chat shows. Repeat it for each file. Text is optional on send when you attach.
   thread read <thread> [--limit n]
                                  its messages, and how full its context is
   thread list
 {connectors}
 Flags take --name value or --name=value. Text that itself starts with -- goes after a bare --.
+thread start and thread send refuse flags they do not take; their text may also be given as
+--prompt <text> or --message <text>.
+
+Put a prompt with code, backticks, $ or quotes on stdin, not in arguments: in bare or double-
+quoted words the shell runs \`name\` and $(...), and those words vanish. Pass - and a heredoc:
+  t3bot thread send <thread> - <<'EOF'
+  Rename \`FooView\` to \`BarView\` in src/app.ts.
+  EOF
+or write it to a file and pass --prompt-file <file>. The same - works for say, role, item,
+routine and memory text.
 
 Some actions need the user's approval. Then the command does not run: it becomes a question in
 your chat, and approving it runs exactly that command. You hear the answer on a later turn.`;
@@ -123,6 +174,10 @@ your chat, and approving it runs exactly that command. You hear the answer on a 
 interface Parsed {
   readonly positional: ReadonlyArray<string>;
   readonly flags: ReadonlyMap<string, string>;
+  /** Every value of each value flag, in order, so a list item may hold a comma. */
+  readonly all: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** `--word`s a strict spec does not take. */
+  readonly unknown: ReadonlyArray<string>;
 }
 
 /** `spec` defaults to the core command's; a connector passes its operation's. */
@@ -132,6 +187,8 @@ export function parseArgs(
 ): Parsed {
   const positional: string[] = [];
   const flags = new Map<string, string>();
+  const all = new Map<string, string[]>();
+  const unknown: string[] = [];
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
     if (arg === "--") {
@@ -148,12 +205,108 @@ export function parseArgs(
       if (inline === undefined) index += 1;
       const earlier = spec.lists?.includes(name) ? flags.get(name) : undefined;
       flags.set(name, earlier === undefined ? value : `${earlier},${value}`);
-    } else positional.push(arg);
+      all.set(name, [...(all.get(name) ?? []), value]);
+    } else if (name !== undefined && spec.strict === true) unknown.push(`--${name}`);
+    else positional.push(arg);
   }
-  return { positional, flags };
+  return { positional, flags, all, unknown };
 }
 
 const fail = toolError;
+
+/** A thread command's text: its words, or `--prompt` / `--message`, any of which may be `-`. */
+const threadText = (
+  words: ReadonlyArray<string>,
+  flags: ReadonlyMap<string, string>,
+  stdin: string,
+) => {
+  const named = TEXT_FLAGS.filter((name) => flags.has(name));
+  if (named.length === 0) return Effect.succeed(textOf(words, stdin));
+  if (named.length > 1 || words.length > 0) {
+    return Effect.fail(
+      fail("Give the text once: as words, as - for stdin, or as --prompt or --message."),
+    );
+  }
+  return Effect.succeed(textOf([flags.get(named[0]!)!], stdin));
+};
+
+interface AttachmentFile {
+  readonly path: string;
+  readonly name: string;
+  readonly type: "image" | "file";
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+}
+
+/** Checks the files `--attach` names before anything is sent or asked. */
+const attachmentFiles = Effect.fn("ForkBot.attachmentFiles")(function* (
+  paths: ReadonlyArray<string>,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const files = yield* Effect.forEach(paths, (path) =>
+    Effect.gen(function* () {
+      if (!NodePath.isAbsolute(path)) {
+        return yield* fail(`--attach takes an absolute path, not "${path}".`);
+      }
+      const info = yield* fileSystem.stat(path).pipe(Effect.orElseSucceed(() => null));
+      if (info === null || info.type !== "File")
+        return yield* fail(`No file to attach at ${path}.`);
+      const sizeBytes = Number(info.size);
+      if (sizeBytes === 0) return yield* fail(`${path} is empty; there is nothing to attach.`);
+      const name = NodePath.basename(path);
+      const mimeType = Option.getOrElse(Mime.getType(name), () => "application/octet-stream");
+      const image =
+        isProviderSendTurnSupportedImageMimeType(mimeType) &&
+        sizeBytes <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES;
+      return { path, name, type: image ? "image" : "file", mimeType, sizeBytes } as const;
+    }),
+  );
+  const limit = getProviderAttachmentLimitError(files);
+  if (limit !== undefined) return yield* fail(limit);
+  return files;
+});
+
+/**
+ * Copies each file in as a pending upload, as a client upload leaves it, so the thread's own
+ * send claims it like any composer attachment.
+ */
+const stageAttachments = Effect.fn("ForkBot.stageAttachments")(function* (
+  files: ReadonlyArray<AttachmentFile>,
+) {
+  if (files.length === 0) return [];
+  const fileSystem = yield* FileSystem.FileSystem;
+  const documents = yield* DocumentText.DocumentText;
+  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  return yield* Effect.forEach(files, (file) =>
+    Effect.gen(function* () {
+      const attachment = {
+        type: file.type,
+        id: ChatAttachmentId.make(
+          createPendingAttachmentId(
+            file.type === "file" ? attachmentFileExtension(file.name) : undefined,
+          ),
+        ),
+        name: file.name,
+        mimeType: file.mimeType,
+        sizeBytes: file.sizeBytes,
+      } as ChatAttachment;
+      const target = resolveAttachmentPath({ attachmentsDir, attachment });
+      if (target === null) return yield* fail(`${file.name} cannot be attached.`);
+      yield* fileSystem.makeDirectory(NodePath.dirname(target), { recursive: true });
+      yield* fileSystem.copyFile(file.path, target);
+      yield* documents.ensure(target);
+      return attachment;
+    }).pipe(
+      Effect.catchTags({
+        PlatformError: (cause) =>
+          Effect.fail(new BotOperationError({ stage: "stage-attachment", cause })),
+      }),
+    ),
+  );
+});
+
+const attachedNames = (files: ReadonlyArray<AttachmentFile>) =>
+  files.length === 0 ? "" : `\n\nAttaches: ${files.map((file) => file.name).join(", ")}`;
 
 const idOf = (value: string | undefined, what: string) => {
   const id = Number(value?.replace(/^#/, ""));
@@ -471,8 +624,18 @@ export const makeToolOperations = ({
     if (input.argv[0] !== undefined && !RESERVED_COMMANDS.has(input.argv[0])) {
       return yield* connectorCommand(input);
     }
-    const { positional, flags } = parseArgs(input.argv);
+    const parsed = parseArgs(input.argv);
+    const { positional, flags } = parsed;
     const [command, sub, ...rest] = positional;
+    if (parsed.unknown.length > 0) {
+      const spec = FLAGS[`${command} ${sub}`] ?? {};
+      const flag = parsed.unknown[0]!;
+      return yield* fail(
+        spec.booleans?.includes(flag.slice(2))
+          ? `${flag} takes no value.`
+          : `${command} ${sub} has no ${flag} flag; it takes ${[...(spec.values ?? []), ...(spec.booleans ?? [])].map((name) => `--${name}`).join(", ")}. Nothing was sent. Text that starts with -- goes after a bare --.`,
+      );
+    }
     const botId = input.bot;
     const runtime = yield* BotRuntime;
     const store = yield* runtime.store;
@@ -618,7 +781,7 @@ export const makeToolOperations = ({
         return yield* fail("memory add | edit | remove");
       }
       case "thread":
-        return yield* threadCommand(input, sub, rest, flags);
+        return yield* threadCommand(input, sub, rest, parsed);
       case "chat":
         return yield* chatMoved(botId);
       default:
@@ -652,7 +815,7 @@ export const makeToolOperations = ({
   });
 
   const withPreamble = (preamble: string, text: string) =>
-    preamble === "" ? text : `${preamble}\n\n${text}`;
+    preamble === "" ? text : text === "" ? preamble : `${preamble}\n\n${text}`;
 
   /** Launches a thread the bot starts, under the id it already owns. */
   const launchOwned = Effect.fn("ForkBot.launchOwned")(function* (
@@ -664,6 +827,7 @@ export const makeToolOperations = ({
     prompt: string,
     preamble: string,
     flags: ReadonlyMap<string, string>,
+    attachments: ReadonlyArray<ChatAttachment>,
   ) {
     return yield* ThreadMessageIntake.launchThread({
       commandId,
@@ -679,7 +843,7 @@ export const makeToolOperations = ({
       initialMessage: {
         messageId: MessageId.make(NodeCrypto.randomUUID()),
         text: withPreamble(preamble, prompt),
-        attachments: [],
+        attachments,
       },
       createdBy: "system",
       creationSource: "server",
@@ -692,8 +856,10 @@ export const makeToolOperations = ({
     call: ToolCall,
     sub: string | undefined,
     rest: ReadonlyArray<string>,
-    flags: ReadonlyMap<string, string>,
+    parsed: Parsed,
   ) {
+    const { flags } = parsed;
+    const attachPaths = parsed.all.get("attach") ?? [];
     const botId = call.bot;
     const stdin = call.stdin;
     const runtime = yield* BotRuntime;
@@ -714,8 +880,9 @@ export const makeToolOperations = ({
     }
 
     if (sub === "start") {
-      const prompt = textOf(rest, stdin);
+      const prompt = yield* threadText(rest, flags, stdin);
       if (prompt === "") return yield* fail("Give the thread its task.");
+      const files = yield* attachmentFiles(attachPaths);
       const follow = (flags.get("follow") ?? "attention") as FollowUp;
       if (!["now", "attention", "routine"].includes(follow)) {
         return yield* fail("--follow is now, attention or routine.");
@@ -766,9 +933,10 @@ export const makeToolOperations = ({
             "allow",
             overBudget,
             `start a thread in ${project.title}${overBudget ? ` (${running} of its ${bot.settings.maxThreads} threads already run)` : ""}`,
-            prompt,
+            `${prompt}${attachedNames(files)}`,
           );
           if (asked !== null) return asked;
+          const attachments = yield* stageAttachments(files);
           const commandId = CommandId.make(newId("fork-bot"));
           const threadId = ThreadId.make(commandId);
           // Owned before it launches: a run that ends at once is still reported.
@@ -790,6 +958,7 @@ export const makeToolOperations = ({
             prompt,
             preamble,
             flags,
+            attachments,
           ).pipe(
             Effect.onError(() =>
               Effect.gen(function* () {
@@ -825,8 +994,9 @@ export const makeToolOperations = ({
           "The user took this thread over; leave it to them until they hand it back.",
         );
       }
-      const text = textOf(rest.slice(1), stdin);
-      if (text === "") return yield* fail("Write the message.");
+      const text = yield* threadText(rest.slice(1), flags, stdin);
+      const files = yield* attachmentFiles(attachPaths);
+      if (text === "" && files.length === 0) return yield* fail("Write the message.");
       const fresh = flags.has("fresh");
       if (!fresh && flags.has("context")) {
         return yield* fail(
@@ -834,6 +1004,7 @@ export const makeToolOperations = ({
         );
       }
       const preamble = fresh ? yield* workerPreamble(botId, bot.name, flags.get("context")) : "";
+      const attachments = yield* stageAttachments(files);
       const sent = yield* threads
         .sendToThread({
           projectId: ProjectId.make(owned.projectId),
@@ -841,7 +1012,7 @@ export const makeToolOperations = ({
           threadId: ThreadId.make(threadId),
           messageId: MessageId.make(NodeCrypto.randomUUID()),
           text: withPreamble(preamble, text),
-          attachments: [],
+          attachments,
           // A fresh start cannot join a running turn, so it waits for that turn to end.
           ...(fresh ? { mode: "queue", freshContext: true } : { mode: "auto" }),
           createdBy: "system",

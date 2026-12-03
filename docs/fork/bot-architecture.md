@@ -279,8 +279,10 @@ t3bot memory add <text> | edit <id> <text> | remove <id>
 t3bot role add <rule>                   one rule appended to the role; gated, see below
 t3bot role edit -                       whole role via stdin; gated, see below
 t3bot thread start --item N --project P --follow now|attention|routine
-                   [--worktree] [--provider I] [--model M] [--context <spec>]... -
-t3bot thread send [--fresh [--context <spec>]...] <thread> <text>
+                   [--worktree] [--provider I] [--model M] [--context <spec>]...
+                   [--attach <file>]... <text> | - | --prompt-file <file>
+t3bot thread send [--fresh [--context <spec>]...] [--attach <file>]... <thread>
+                   <text> | - | --prompt-file <file>
 t3bot thread interrupt|settle <thread>
 t3bot thread read <thread> [--page]     any thread in scope, paged
 t3bot <instance> <operation> …         a connector, such as a chat channel by its id:
@@ -299,6 +301,16 @@ path) of the notes and skills named with `--context note:<file>`, `skill:<name>`
 Contents are never inlined, nor the bot's token or CLI; the worker reads what it needs and is
 told not to write under the bot's workspace. A plain `thread send` adds nothing, since the
 worker's session already has it.
+
+Prompts go on stdin (`-` with a quoted heredoc) or through `--prompt-file`, which the CLI reads
+and sends as stdin. As shell arguments, backticked names and `$(...)` are run by the shell and
+reach the worker as blanks. The thread commands refuse a `--flag` they do not take, since an
+invented `--prompt` once leaked into workers' first messages as text; `--prompt` and `--message`
+are accepted as the text.
+
+`--attach <file>` forwards a file, such as a user's attachment by the path the packet shows. The
+CLI resolves the path against the shell's directory; the server copies the file in as a pending
+upload, and the thread's own send claims it like a composer attachment.
 
 Each call is one HTTP request and one service operation, and the CLI never waits on a turn.
 `--provider` and `--model` default to the bot's own; any provider instance the environment has

@@ -13,7 +13,7 @@ export async function runBotTool(
   argv: ReadonlyArray<string>,
   readFileSync: ReadFileSync,
 ): Promise<void> {
-  const args = [...argv];
+  let args = [...argv];
   let bot: string | undefined;
   if (args[0] === "--bot") {
     bot = args[1];
@@ -35,7 +35,43 @@ export async function runBotTool(
   } catch (error) {
     return fail(`cannot reach the T3 server: ${(error as Error).message}`);
   }
-  const stdin = args.includes("-") && !process.stdin.isTTY ? readFileSync(0, "utf8") : "";
+  // Paths mean the shell's working directory, which only this side knows. A prompt file is read
+  // here and sent as stdin, so a command that waits for approval keeps the text it was given.
+  const bare = args.indexOf("--");
+  const head = bare === -1 ? args : args.slice(0, bare);
+  const words: string[] = [];
+  let promptFile: string | undefined;
+  for (let index = 0; index < head.length; index += 1) {
+    const arg = head[index]!;
+    const equals = arg.indexOf("=");
+    const name = arg.startsWith("--") && equals > 0 ? arg.slice(0, equals) : arg;
+    if (name !== "--attach" && name !== "--prompt-file") {
+      words.push(arg);
+      continue;
+    }
+    const value = name === arg ? head[(index += 1)] : arg.slice(equals + 1);
+    if (!value) return fail(`${name} needs a path.`);
+    const path = value.startsWith("/")
+      ? value
+      : value.startsWith("~/")
+        ? `${process.env.HOME}${value.slice(1)}`
+        : `${process.cwd()}/${value}`;
+    if (name === "--attach") words.push(`--attach=${path}`);
+    else if (promptFile !== undefined || head.includes("-")) {
+      return fail("give the text once: - or --prompt-file.");
+    } else {
+      promptFile = path;
+      words.push("-");
+    }
+  }
+  args = bare === -1 ? words : [...words, ...args.slice(bare)];
+  let stdin = "";
+  try {
+    if (promptFile !== undefined) stdin = readFileSync(promptFile, "utf8");
+    else if (args.includes("-") && !process.stdin.isTTY) stdin = readFileSync(0, "utf8");
+  } catch (error) {
+    return fail(`cannot read ${promptFile ?? "stdin"}: ${(error as Error).message}`);
+  }
   let response: Response;
   try {
     response = await fetch(new URL("/api/fork/bots/tool", origin), {

@@ -88,4 +88,79 @@ describe("writeCli", () => {
       ]);
     }).pipe(Effect.provide(BotFiles.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
   );
+
+  it.live("reads a prompt file or stdin and resolves paths against the shell's directory", () =>
+    Effect.gen(function* () {
+      const botsDir = NodePath.join(root, "bots");
+      NodeFS.mkdirSync(NodePath.join(botsDir, "b1"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(botsDir, "b1", "token"), "secret\n");
+      const work = NodePath.join(root, "work");
+      NodeFS.mkdirSync(work);
+      const prompt = "Rename `FooView` to `BarView`; keep $(pwd).\n";
+      NodeFS.writeFileSync(NodePath.join(work, "prompt.md"), prompt);
+      const bodies: unknown[] = [];
+      const server = NodeHttp.createServer((req, res) => {
+        let body = "";
+        req.on("data", (chunk) => (body += chunk));
+        req.on("end", () => {
+          bodies.push(JSON.parse(body));
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ output: "ok" }));
+        });
+      });
+      yield* Effect.promise(
+        () => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)),
+      );
+      const { port } = server.address() as { port: number };
+      NodeFS.writeFileSync(
+        NodePath.join(root, "server-runtime.json"),
+        JSON.stringify({ origin: `http://127.0.0.1:${port}` }),
+      );
+      const cliPath = yield* writeCli(botsDir, root);
+      const run = (args: ReadonlyArray<string>, input?: string) =>
+        Effect.promise(
+          () =>
+            new Promise<{ code: number | null; stderr: string }>((resolve) => {
+              const child = NodeChildProcess.execFile(
+                cliPath,
+                ["--bot", "b1", ...args],
+                { cwd: work },
+                (error, _stdout, stderr) =>
+                  resolve({ code: error === null ? 0 : (error.code as number), stderr }),
+              );
+              child.stdin!.end(input ?? "");
+            }),
+        );
+
+      yield* run([
+        "thread",
+        "send",
+        "--attach",
+        "shot.png",
+        "--attach=/abs/a.txt",
+        "t1",
+        "--prompt-file",
+        "prompt.md",
+      ]);
+      yield* run(["thread", "start", "--project=Repo", "-"], prompt);
+      yield* run(["thread", "send", "t1", "--", "--attach", "x"]);
+      const twice = yield* run(["thread", "send", "t1", "-", "--prompt-file", "prompt.md"]);
+      const missing = yield* run(["thread", "send", "t1", "--prompt-file=nope.md"]);
+      server.close();
+
+      expect(bodies).toEqual([
+        {
+          bot: "b1",
+          argv: ["thread", "send", `--attach=${work}/shot.png`, "--attach=/abs/a.txt", "t1", "-"],
+          stdin: prompt,
+        },
+        { bot: "b1", argv: ["thread", "start", "--project=Repo", "-"], stdin: prompt },
+        { bot: "b1", argv: ["thread", "send", "t1", "--", "--attach", "x"], stdin: "" },
+      ]);
+      expect(twice.code).toBe(1);
+      expect(twice.stderr).toContain("give the text once");
+      expect(missing.code).toBe(1);
+      expect(missing.stderr).toContain(`cannot read ${work}/nope.md`);
+    }).pipe(Effect.provide(BotFiles.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
+  );
 });
