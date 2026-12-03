@@ -22,7 +22,6 @@ import {
 } from "react";
 
 import { RightPanelResizeHandle } from "../../components/preview/RightPanelResizeHandle";
-import { toastManager } from "../../components/ui/toast";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import {
@@ -52,16 +51,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { RESIZABLE_WIDTH_PROPERTY, useResizableWidth } from "../../hooks/useResizableWidth";
 import { cn } from "../../lib/utils";
 import { BotAvatar } from "../bot/BotAvatar";
-import { forkRequest } from "../forkApiAccess";
 import { CHANNEL_STATUS_LABELS, ChannelStatusDot, formatSince } from "../presentation";
-import type {
-  DelegationDetail,
-  InboxConversation,
-  InboxDelegation,
-  InboxMessage,
-  InboxResponse,
-  DelegationScope,
-} from "../types";
+import type { DelegationDetail, InboxConversation, InboxDelegation, InboxResponse } from "../types";
 import { useForkResource } from "../useForkResource";
 import {
   ConversationPane,
@@ -71,16 +62,14 @@ import {
   replyTargetOf,
   type ReplyTarget,
 } from "./ConversationPane";
-import { DelegateDialog, type DelegateTarget } from "./DelegateDialog";
+import { DelegateDialog, type BotHandlers, type DelegateTarget } from "./DelegateDialog";
 import { DelegationPane, useBlockedThreadIds } from "./DelegationPane";
-import { HandOffNoteDialog, HandToBot, type BotHandlerChoice, type BotHandlers } from "./HandToBot";
 import { IconAction } from "./IconAction";
 import { PaneHeader } from "./PaneHeader";
 import { ConversationList, type ConversationListItem } from "./InboxList";
 import { readMentionable, sendReply } from "./sendReply";
 import {
   INBOX_FILTERS,
-  anchorOf,
   quoteOfMessage,
   channelBanner,
   delegationForConversationSelect,
@@ -119,14 +108,6 @@ function storeEnvironment(environmentId: string) {
   } catch {
     // Private windows may refuse storage; the choice then lasts for this visit.
   }
-}
-
-interface HandoffTarget {
-  readonly channelId: string;
-  readonly conversationId: string;
-  readonly anchorMessageId: string;
-  readonly pickedMessageId?: string;
-  readonly scope: DelegationScope;
 }
 
 interface RememberedView {
@@ -308,12 +289,6 @@ function EnvironmentInboxView({
   // Reads sent but not yet read back, shown at once so the list answers the click.
   const [pendingReads, setPendingReads] = useState<ReadonlySet<string>>(new Set());
 
-  const [handoffPending, setHandoffPending] = useState(false);
-  const [handoffNote, setHandoffNote] = useState<{
-    readonly target: HandoffTarget;
-    readonly botId: string;
-    readonly text: string;
-  } | null>(null);
   const handlers = useForkResource<BotHandlers>(
     channel.access.read ? environmentId : null,
     `/bots/handlers?channelId=${encodeURIComponent(channel.id)}`,
@@ -445,46 +420,6 @@ function EnvironmentInboxView({
       setDelegationId((current) => (current === target.id ? null : current));
     }
     await listing.refresh();
-  };
-  const handOff = async (target: HandoffTarget, botId: string, note?: string) => {
-    if (handoffPending) return;
-    setHandoffPending(true);
-    try {
-      await forkRequest(environmentId, "/bots/follow-up", {
-        method: "POST",
-        body: { ...target, botId, ...(note ? { note } : {}) },
-      });
-      setHandoffNote(null);
-      await listing.refresh();
-    } catch (cause) {
-      toastManager.add({
-        type: "error",
-        title: "Could not hand off the follow-up",
-        description: cause instanceof Error ? cause.message : String(cause),
-      });
-    } finally {
-      setHandoffPending(false);
-    }
-  };
-
-  const handoffMessage = (message: InboxMessage, onDelegate: () => void) => {
-    if (!conversation || readOnly) return null;
-    const target: HandoffTarget = {
-      channelId: channel.id,
-      conversationId: conversation.id,
-      anchorMessageId: anchorOf(message, "chain"),
-      pickedMessageId: message.id,
-      scope: "chain",
-    };
-    return (
-      <HandToBot
-        handlers={handlers.data}
-        pending={handoffPending}
-        onDelegate={onDelegate}
-        onHandOff={(bot: BotHandlerChoice) => void handOff(target, bot.id)}
-        onAddNote={(bot) => setHandoffNote({ target, botId: bot?.id ?? "", text: "" })}
-      />
-    );
   };
   const onDiscardDrafts = async (target: InboxConversation) => {
     const drafted = delegations.filter(
@@ -731,7 +666,6 @@ function EnvironmentInboxView({
               },
               onDiscardDrafts: (target) => void onDiscardDrafts(target),
               onSelectDelegation: selectDelegation,
-              handToBot: handoffMessage,
               onDelegate: (message, later) =>
                 setDelegating({
                   channelId: channel.id,
@@ -755,24 +689,11 @@ function EnvironmentInboxView({
         {drawer}
       </div>
 
-      {handoffNote ? (
-        <HandOffNoteDialog
-          bots={handlers.data?.bots ?? []}
-          botId={handoffNote.botId}
-          text={handoffNote.text}
-          pending={handoffPending}
-          onChange={(change) => setHandoffNote({ ...handoffNote, ...change })}
-          onClose={() => setHandoffNote(null)}
-          onSubmit={() =>
-            void handOff(handoffNote.target, handoffNote.botId, handoffNote.text.trim())
-          }
-        />
-      ) : null}
-
       {delegating ? (
         <DelegateDialog
           environmentId={environmentId}
           target={delegating}
+          bots={handlers.data?.bots ?? []}
           onClose={() => setDelegating(null)}
           onDelegated={() => {
             setDelegating(null);

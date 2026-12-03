@@ -10,7 +10,6 @@ import type {
   InboxMessage,
 } from "../types";
 import { ConversationPane, type ConversationPaneHandlers } from "./ConversationPane";
-import { HandToBot } from "./HandToBot";
 
 const PIXEL = vi.hoisted(
   () =>
@@ -79,7 +78,6 @@ const conversation: InboxConversation = {
 const pane = (
   shown: InboxConversation,
   delegations: ReadonlyArray<InboxDelegation> = [],
-  handToBot?: ConversationPaneHandlers["handToBot"],
   onDelegate: ConversationPaneHandlers["onDelegate"] = () => {},
   onSelectDelegation: ConversationPaneHandlers["onSelectDelegation"] = () => {},
 ) => (
@@ -98,7 +96,6 @@ const pane = (
       onDiscardDrafts: () => {},
       onSelectDelegation,
       onDelegate,
-      ...(handToBot ? { handToBot } : {}),
       onEngage: () => {},
     }}
     refreshOn={() => false}
@@ -220,9 +217,8 @@ it("says a topic's post was not loaded when no reply quotes it, without a second
   }
 });
 
-describe("ConversationPane bot handoff", () => {
+describe("ConversationPane follow-ups", () => {
   const primary = { id: "primary", name: "Ops", paused: false };
-  const secondary = { id: "secondary", name: "Support", paused: true };
   const handoff = {
     id: "follow-up",
     channelId: conversation.channelId,
@@ -240,90 +236,13 @@ describe("ConversationPane bot handoff", () => {
     settledAt: null,
   } satisfies InboxDelegation;
 
-  it("opens the handoff menu on hover with a default bot", async () => {
-    const onHandOff = vi.fn();
-    const onAddNote = vi.fn();
+  it("opens Delegate straight from the Bot icon, with no menu in between", async () => {
     const onDelegate = vi.fn();
-    await using screen = await render(
-      pane(
-        conversation,
-        [],
-        (_message, delegate) => (
-          <HandToBot
-            handlers={{ default: primary, bots: [primary, secondary] }}
-            pending={false}
-            onHandOff={onHandOff}
-            onAddNote={onAddNote}
-            onDelegate={delegate}
-          />
-        ),
-        onDelegate,
-      ),
-    );
-    await expect
-      .element(screen.getByRole("button", { name: "Delegate", exact: true }))
-      .not.toBeInTheDocument();
-    await expect
-      .element(screen.getByRole("button", { name: "Hand to Ops" }))
-      .not.toBeInTheDocument();
+    await using screen = await render(pane(conversation, [], onDelegate));
     await screen.getByText(message.text).hover();
-    const control = screen.getByRole("button", { name: "Delegate or hand to bot" });
-    await expect.element(control).toBeVisible();
-    await control.click();
-    expect(onHandOff).not.toHaveBeenCalled();
-    await expect
-      .element(browserPage.getByRole("menuitem", { name: "Ops", exact: true }))
-      .toBeVisible();
-    await browserPage.getByRole("menuitem", { name: "Support (paused)" }).click();
-    expect(onHandOff).toHaveBeenCalledWith(secondary);
-    await control.click();
-    await browserPage.getByRole("menuitem", { name: "Add instructions…" }).click();
-    expect(onAddNote).toHaveBeenCalledWith(primary);
-    await control.click();
-    await browserPage.getByRole("menuitem", { name: "Delegate to thread…" }).click();
-    expect(onDelegate).toHaveBeenCalledWith(message, []);
-  });
-
-  it("offers one bot control holding the picker and Delegate when there is no default", async () => {
-    const onHandOff = vi.fn();
-    const onAddNote = vi.fn();
-    const onDelegate = vi.fn();
-    await using screen = await render(
-      pane(
-        conversation,
-        [],
-        (_message, delegate) => (
-          <HandToBot
-            handlers={{ default: null, bots: [primary, secondary] }}
-            pending={false}
-            onHandOff={onHandOff}
-            onAddNote={onAddNote}
-            onDelegate={delegate}
-          />
-        ),
-        onDelegate,
-      ),
-    );
-    await expect
-      .element(screen.getByRole("button", { name: "Delegate", exact: true }))
-      .not.toBeInTheDocument();
-    const control = screen.getByRole("button", { name: "Delegate or hand to bot" });
-    await control.click();
-    await browserPage.getByRole("menuitem", { name: "Ops" }).click();
-    expect(onHandOff).toHaveBeenCalledWith(primary);
-    await control.click();
-    await browserPage.getByRole("menuitem", { name: "Add instructions…" }).click();
-    expect(onAddNote).toHaveBeenCalledWith(null);
-    await control.click();
-    await browserPage.getByRole("menuitem", { name: "Delegate to thread…" }).click();
-    expect(onDelegate).toHaveBeenCalledWith(message, []);
-  });
-
-  it("keeps the plain Delegate button when the channel has no bots", async () => {
-    const onDelegate = vi.fn();
-    await using screen = await render(pane(conversation, [], () => null, onDelegate));
     await screen.getByRole("button", { name: "Delegate", exact: true }).click();
     expect(onDelegate).toHaveBeenCalledWith(message, []);
+    await expect.element(browserPage.getByRole("menu")).not.toBeInTheDocument();
   });
 
   it.each([
@@ -333,9 +252,7 @@ describe("ConversationPane bot handoff", () => {
     "opens an existing %s follow-up from the hover control",
     async (_kind, followUp, marker) => {
       const onSelect = vi.fn();
-      await using screen = await render(
-        pane(conversation, [followUp], undefined, undefined, onSelect),
-      );
+      await using screen = await render(pane(conversation, [followUp], undefined, onSelect));
       await expect.element(screen.getByRole("button", { name: marker })).toBeVisible();
       await screen.getByText(message.text).hover();
       await screen.getByRole("button", { name: "Open follow-up" }).click();
@@ -360,9 +277,7 @@ describe("ConversationPane bot handoff", () => {
     pages.current = { ...page, messages: [reacted] };
     const onSelect = vi.fn();
     try {
-      await using screen = await render(
-        pane(conversation, [handoff, agent], undefined, undefined, onSelect),
-      );
+      await using screen = await render(pane(conversation, [handoff, agent], undefined, onSelect));
       const bot = screen.getByRole("button", { name: "Ops: Working" });
       const draft = screen.getByRole("button", { name: "Delegation: Draft" });
       const reactions = screen.getByRole("list", { name: "Reactions" });

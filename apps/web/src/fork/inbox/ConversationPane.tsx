@@ -72,11 +72,7 @@ export interface ConversationPaneHandlers {
   readonly onBack: () => void;
   readonly onDiscardDrafts: (conversation: InboxConversation) => void;
   readonly onSelectDelegation: (delegation: InboxDelegation) => void;
-  /**
-   * Follow-up actions for a message that does not have one yet.
-   */
-  readonly handToBot?: (message: InboxMessage, onDelegate: () => void) => ReactNode;
-  /** Delegate starting at `message`; `later` is what the chat shows after it. */
+  /** Delegate, to a bot or an Agent, starting at `message`; `later` is what the chat shows after it. */
   readonly onDelegate: (message: InboxMessage, later: ReadonlyArray<InboxMessage>) => void;
   /** The user acts in the conversation, such as starting a reply: what arrived since is read. */
   readonly onEngage: () => void;
@@ -556,7 +552,6 @@ function ConversationMessages({
         message={row.message}
         readOnly={readOnly}
         openFollowUp={existing ? () => handlers.onSelectDelegation(existing) : undefined}
-        handToBot={!existing && !readOnly ? handlers.handToBot?.(row.message, onDelegate) : null}
         replyModes={replyModesOf(row.message)}
         onReply={(mode) => onReply(row.message, mode)}
         onDelegate={onDelegate}
@@ -897,7 +892,6 @@ function MessageToolbar({
   onReply,
   onDelegate,
   openFollowUp,
-  handToBot,
 }: {
   readonly message: InboxMessage;
   readonly readOnly: boolean;
@@ -905,7 +899,6 @@ function MessageToolbar({
   readonly onReply: (mode: ReplyMode | null) => void;
   readonly onDelegate: () => void;
   readonly openFollowUp: (() => void) | undefined;
-  readonly handToBot: ReactNode;
 }) {
   const both = replyModes !== null && replyModes.length > 1;
   return (
@@ -928,11 +921,9 @@ function MessageToolbar({
           <BotIcon />
         </IconAction>
       ) : (
-        (handToBot ?? (
-          <IconAction label="Delegate" disabled={readOnly} onClick={onDelegate}>
-            <BotIcon />
-          </IconAction>
-        ))
+        <IconAction label="Delegate" disabled={readOnly} onClick={onDelegate}>
+          <BotIcon />
+        </IconAction>
       )}
       {message.openUrl ? (
         <IconAction

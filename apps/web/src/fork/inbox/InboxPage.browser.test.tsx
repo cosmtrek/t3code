@@ -259,12 +259,13 @@ describe("Inbox follow-up drawer", () => {
       .getByRole("region", { name: "Conversation", exact: true })
       .getByText(message.text)
       .hover();
-    await screen.getByRole("button", { name: "Delegate or hand to bot" }).click();
+    await screen.getByRole("button", { name: "Delegate", exact: true }).click();
     vi.mocked(forkRequest).mockImplementationOnce(async () => {
       setDelegations([followUp]);
       return { delegationId: followUp.id } as never;
     });
-    await page.getByRole("menuitem", { name: bot.name, exact: true }).click();
+    await page.getByRole("button", { name: `Hand to ${bot.name}` }).click();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
 
     await expect.element(screen.getByRole("button", { name: "Ops: Working" })).toBeVisible();
     await expect.element(drawer).not.toBeInTheDocument();
