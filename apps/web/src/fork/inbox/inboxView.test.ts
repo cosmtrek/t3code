@@ -279,8 +279,9 @@ describe("conversationRows", () => {
       id,
       replyTo,
       text: `text ${id}`,
+      attachments: [],
       author: { id: author, name: author, isSelf: false },
-    }) as InboxMessage;
+    }) as Partial<InboxMessage> as InboxMessage;
 
   it("quotes what a reply answers: the loaded message, else the adapter's preview", () => {
     const rows = conversationRows(
@@ -297,6 +298,30 @@ describe("conversationRows", () => {
       ["a1", "Sam: text r1", 0],
       ["o2", "Lee: older text", 0],
       ["o3", "An earlier message", 0],
+    ]);
+  });
+
+  it("carries the image of a quoted message that is loaded, to preview from the quote", () => {
+    const image = {
+      ...message("img"),
+      text: "",
+      attachments: [
+        { key: "f1", kind: "file", name: "a.pdf" },
+        { key: "i1", kind: "image", name: "chart.png" },
+      ],
+    } as InboxMessage;
+    const rows = conversationRows(
+      [
+        image,
+        message("a1", { id: "img", authorName: null, preview: null }, "Kim"),
+        message("a2", { id: "r9", authorName: "Lee", preview: "[Image]" }),
+      ],
+      [],
+    );
+    expect(rows.map((row) => row.quoteImage)).toEqual([
+      null,
+      { messageId: "img", key: "i1", name: "chart.png" },
+      null,
     ]);
   });
 

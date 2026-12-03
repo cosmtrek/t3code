@@ -12,6 +12,10 @@ import type {
 import { ConversationPane, type ConversationPaneHandlers } from "./ConversationPane";
 import { HandToBot } from "./HandToBot";
 
+const PIXEL = vi.hoisted(
+  () =>
+    "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4' fill='%23c76'/></svg>",
+);
 const sent = vi.hoisted(() => [] as Array<unknown>);
 
 const message: InboxMessage = {
@@ -43,6 +47,9 @@ vi.mock(import("../useForkResource"), async (original) => ({
 }));
 vi.mock(import("../forkApiAccess"), async (original) => ({
   ...(await original()),
+  useForkAccess: () => ({ httpBase: "", wsBase: "", query: {}, credentials: false }),
+  // Any media path loads as a tiny image, so thumbnails render without a server.
+  forkUrl: () => PIXEL,
   forkRequest: (async (_environmentId: unknown, path: string, init?: { body?: unknown }) => {
     if (path === "/inbox/send") {
       sent.push(init?.body);
@@ -347,6 +354,58 @@ describe("ConversationPane bot handoff", () => {
       expect(row.contains(screen.getByText("Which one?").element())).toBe(false);
       await draft.click();
       expect(onSelect).toHaveBeenCalledWith(agent);
+    } finally {
+      pages.current = page;
+    }
+  });
+});
+
+describe("ConversationPane quotes", () => {
+  const chart: InboxMessage = {
+    ...message,
+    id: "img",
+    author: { id: "u2", name: "Lee", isSelf: false },
+    text: "",
+    attachments: [{ key: "k1", kind: "image", name: "chart.png" }],
+  };
+  const reply = (replyTo: NonNullable<InboxMessage["replyTo"]>): InboxMessage => ({
+    ...message,
+    id: "reply",
+    createdAt: "2026-11-30T10:05:00.000Z",
+    text: "See this",
+    replyTo,
+  });
+
+  it("previews the image a reply quotes, opening it full size on click", async () => {
+    pages.current = {
+      ...page,
+      messages: [chart, reply({ id: "img", authorName: null, preview: null })],
+    };
+    try {
+      await using screen = await render(pane(conversation));
+      const quote = screen.getByText("Lee: [Image]");
+      await expect.element(quote).toBeVisible();
+      const thumbnail = quote.element().parentElement!.querySelector("button")!;
+      expect(thumbnail.getAttribute("aria-label")).toBe("Expand chart.png");
+      await userEvent.click(thumbnail);
+      await expect
+        .element(browserPage.getByRole("button", { name: "Close image preview" }))
+        .toBeVisible();
+    } finally {
+      pages.current = page;
+    }
+  });
+
+  it("keeps a quote of a message it has not loaded as text alone", async () => {
+    pages.current = {
+      ...page,
+      messages: [reply({ id: "old", authorName: "Lee", preview: "[Image]" })],
+    };
+    try {
+      await using screen = await render(pane(conversation));
+      const quote = screen.getByText("Lee: [Image]");
+      await expect.element(quote).toBeVisible();
+      expect(quote.element().parentElement!.querySelector("button")).toBeNull();
     } finally {
       pages.current = page;
     }

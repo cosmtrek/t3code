@@ -194,10 +194,18 @@ export function withoutMention(text: string, name: string) {
   return rest.startsWith(" ") ? rest.slice(1) : text;
 }
 
+export interface QuoteImage {
+  readonly messageId: string;
+  readonly key: string;
+  readonly name: string;
+}
+
 export interface ConversationRow {
   readonly message: InboxMessage;
   /** What the message answers, as the chat app shows it above the message. */
   readonly quote: string | null;
+  /** The image the answered message carries, when that message is loaded, to preview from the quote. */
+  readonly quoteImage: QuoteImage | null;
   /** The delegations that start at this message. */
   readonly delegations: ReadonlyArray<InboxDelegation>;
   /** The replies the chat app keeps inside this message's thread, off the timeline. */
@@ -234,7 +242,16 @@ export function conversationRows(
           : replyTo.preview !== null
             ? quoteOf(replyTo.authorName, replyTo.preview)
             : "An earlier message";
-    const row = { message, quote, delegations: byAnchor.get(message.id) ?? [], thread: [] };
+    const image = loaded?.attachments.find((attachment) => attachment.kind === "image");
+    const quoteImage =
+      loaded && image ? { messageId: loaded.id, key: image.key, name: image.name } : null;
+    const row = {
+      message,
+      quote,
+      quoteImage,
+      delegations: byAnchor.get(message.id) ?? [],
+      thread: [],
+    };
     const rootId = message.inThread === true ? (message.rootId ?? null) : null;
     if (rootId === null || !byId.has(rootId)) timeline.push(row);
     else threads.set(rootId, [...(threads.get(rootId) ?? []), row]);

@@ -21,6 +21,7 @@ import {
   nameOrUnknown,
   nestChatListMarkdown,
   shortLink,
+  type QuoteImage,
 } from "./inboxView";
 
 type Mentions = InboxMessage["mentions"];
@@ -31,6 +32,7 @@ export function MessageView({
   message,
   continued = false,
   quote,
+  quoteImage = null,
   children,
   post = false,
 }: {
@@ -41,6 +43,8 @@ export function MessageView({
   readonly continued?: boolean;
   /** The message this one answers, shown above it as the chat app does. */
   readonly quote?: string | null;
+  /** The answered message's image, previewed beside the quote. */
+  readonly quoteImage?: QuoteImage | null;
   /** Leads the row under the message, ahead of its reactions: the follow-ups that start there. */
   readonly children?: ReactNode;
   readonly post?: boolean;
@@ -73,7 +77,7 @@ export function MessageView({
             </span>
           );
         }
-        const path = `/inbox/media?${new URLSearchParams({ channelId, messageId: message.id, key: attachment.key }).toString()}`;
+        const path = mediaPath(channelId, message.id, attachment.key);
         if (attachment.kind === "image") {
           return (
             <MediaImage
@@ -217,7 +221,20 @@ export function MessageView({
             ) : null}
           </header>
         ) : null}
-        {quote ? <QuoteLine text={quote} /> : null}
+        {quote ? (
+          <div className="flex max-w-full min-w-0 items-center gap-1.5 border-s-2 border-muted-foreground/40 ps-2 text-xs text-muted-foreground">
+            {quoteImage && access !== null ? (
+              <MediaImage
+                environmentId={environmentId}
+                access={access}
+                alt={quoteImage.name}
+                path={mediaPath(channelId, quoteImage.messageId, quoteImage.key)}
+                thumbnail
+              />
+            ) : null}
+            <span className="truncate">{quote}</span>
+          </div>
+        ) : null}
         {body}
         {children || reactions.length > 0 ? (
           <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1">
@@ -238,14 +255,6 @@ export function AuthorAvatar({ name }: { readonly name: string }) {
     >
       {botInitial(name)}
     </span>
-  );
-}
-
-function QuoteLine({ text }: { readonly text: string }) {
-  return (
-    <p className="max-w-full truncate border-s-2 border-muted-foreground/40 ps-2 text-xs text-muted-foreground">
-      {text}
-    </p>
   );
 }
 
@@ -409,6 +418,9 @@ export function isSystemNotice(message: InboxMessage): boolean {
 
 const VIDEO_NAME = /\.(mp4|mov|m4v|webm)$/i;
 
+const mediaPath = (channelId: string, messageId: string, key: string) =>
+  `/inbox/media?${new URLSearchParams({ channelId, messageId, key }).toString()}`;
+
 /** The server names the download from `name`; `download` alone is ignored across origins. */
 function MediaLink({
   environmentId,
@@ -478,30 +490,42 @@ function MediaImage({
   access,
   alt,
   path,
+  thumbnail = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly access: DeviceHubAccess;
   readonly alt: string;
   readonly path: string;
+  /** A small square, as a quote shows the image it answers; the quote's text already names it. */
+  readonly thumbnail?: boolean;
 }) {
   const [renewed, setRenewed] = useState(false);
   const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   if (failed)
-    return <span className="text-xs text-muted-foreground">Image: {alt} (not loaded)</span>;
+    return thumbnail ? null : (
+      <span className="text-xs text-muted-foreground">Image: {alt} (not loaded)</span>
+    );
   const src = forkUrl(access, path);
   return (
     <>
       <button
         type="button"
         aria-label={`Expand ${alt}`}
-        className="max-w-full cursor-zoom-in rounded-xl"
+        className={cn(
+          "max-w-full shrink-0 cursor-zoom-in",
+          thumbnail ? "rounded-sm" : "rounded-xl",
+        )}
         onClick={() => setExpanded(true)}
       >
         <img
           alt={alt}
           loading="lazy"
-          className="max-h-72 max-w-full rounded-xl border border-border/60 object-contain"
+          className={
+            thumbnail
+              ? "size-6 rounded-sm border border-border/60 object-cover"
+              : "max-h-72 max-w-full rounded-xl border border-border/60 object-contain"
+          }
           src={src}
           onError={() => {
             if (renewed) {

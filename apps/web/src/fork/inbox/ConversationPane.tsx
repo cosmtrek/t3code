@@ -603,6 +603,8 @@ function ConversationMessages({
       Date.parse(row.message.createdAt) - Date.parse(previous.message.createdAt) <
         CONTINUED_WITHIN_MS;
     const Row = post ? "div" : "li";
+    // A reply to its own thread's root has the context already.
+    const quoteShown = !(rootId !== null && row.message.replyTo?.id === rootId);
     return (
       <Row
         key={row.message.id}
@@ -621,8 +623,8 @@ function ConversationMessages({
           message={row.message}
           continued={continued}
           post={post}
-          // A reply to its own thread's root has the context already.
-          quote={rootId !== null && row.message.replyTo?.id === rootId ? null : row.quote}
+          quote={quoteShown ? row.quote : null}
+          quoteImage={quoteShown ? row.quoteImage : null}
         >
           {markersFor(row)}
           {replies}
