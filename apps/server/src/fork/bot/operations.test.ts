@@ -105,6 +105,7 @@ const SCRATCH = ProjectId.make("scratch");
 interface Shell {
   readonly latestRunId: string;
   readonly status: string;
+  readonly title?: string;
   readonly pendingBackgroundTasks?: ReadonlyArray<{
     readonly taskId: string;
     readonly kind: string;
@@ -334,13 +335,18 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
               runStatus.has(id) ? [{ id, status: runStatus.get(id) }] : [],
             ),
             messages:
-              filter?.messageRunIds === undefined
-                ? (userMessages.get(input.threadId) ?? [])
-                : filter.messageRunIds.flatMap((id) =>
+              filter?.messageRoles?.length === 1 && filter.messageRoles[0] === "assistant"
+                ? (
+                    filter.messageRunIds ??
+                    h.runs
+                      .filter(({ threadId }) => threadId === input.threadId)
+                      .map(({ runId }) => runId)
+                  ).flatMap((id, index) =>
                     replies.has(id)
-                      ? [{ text: replies.get(id), createdAt: DateTime.makeUnsafe(0) }]
+                      ? [{ text: replies.get(id), createdAt: DateTime.makeUnsafe(index) }]
                       : [],
-                  ),
+                  )
+                : (userMessages.get(input.threadId) ?? []),
             turnItems: (pages.get(filter?.turnItemRunId ?? "") ?? []).map((shown, ordinal) =>
               typeof shown === "string"
                 ? {
@@ -380,7 +386,7 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
             if (input.projectId === SCRATCH && h.beforeLaunch) yield* h.beforeLaunch;
             if (input.projectId !== SCRATCH) {
               ownedAtLaunch.push(runtime.ownedThreads.has(input.threadId!));
-              if (input.initialMessage?.text === "fail")
+              if (input.initialMessage?.text.endsWith("\n\nfail"))
                 return yield* Effect.fail({ message: "no" } as never);
             }
             packets.push(input.initialMessage?.text ?? "");
@@ -927,7 +933,7 @@ describe("bot listings and invalidation", () => {
         expect(publish).toHaveBeenLastCalledWith(botId, "chat");
         yield* h.bot.saveRole({ botId, role: "Watch CI." });
         expect(publish).toHaveBeenLastCalledWith(botId, "profile");
-        const settings = { turnsPerDay: 2, maxThreads: 3 };
+        const settings = { turnsPerDay: 2 };
         yield* h.bot.saveSettings({ botId, settings });
         expect(publish).toHaveBeenLastCalledWith(botId, "profile");
         yield* h.bot.saveSettings({ botId, name: "New name", settings });
@@ -1856,7 +1862,7 @@ describe("bot turns", () => {
 
         yield* h.bot.saveSettings({
           botId,
-          settings: { turnsPerDay: 1, maxThreads: 3 },
+          settings: { turnsPerDay: 1 },
         });
         yield* endRun(h, botId, 0, "Hello.");
         yield* h.sendAndDrain({ botId, text: "Still there?" });
@@ -1873,7 +1879,7 @@ describe("bot turns", () => {
         // One more turn a day lets the held messages run now.
         yield* h.bot.saveSettings({
           botId,
-          settings: { turnsPerDay: 2, maxThreads: 3 },
+          settings: { turnsPerDay: 2 },
         });
         expect(h.runs).toHaveLength(2);
         expect((yield* read()).bot.turnsToday).toBe(2);
@@ -2018,7 +2024,7 @@ describe("bot turns", () => {
         yield* h.sendAndDrain({ botId, text: "Hi" });
         yield* h.bot.saveSettings({
           botId,
-          settings: { turnsPerDay: 100, maxThreads: 3, runtimeMode: "auto" },
+          settings: { turnsPerDay: 100, runtimeMode: "auto" },
         });
         expect(h.modes).toEqual(["full-access", "auto-accept-edits"]);
         expect((yield* h.runtime.existingStore()!.getBot(botId))?.settings.runtimeMode).toBe(
@@ -2043,7 +2049,6 @@ describe("bot turns", () => {
           botId,
           settings: {
             turnsPerDay: 100,
-            maxThreads: 3,
             connectors: {
               example: { enabled: true, permissions: { send: "ask" }, config: { mentions: true } },
             },
@@ -2078,7 +2083,6 @@ describe("bot turns", () => {
           botId,
           settings: {
             turnsPerDay: 100,
-            maxThreads: 3,
             connectors: {
               example: { enabled: true, permissions: { send: "ask" }, config: { mentions: true } },
             },
@@ -2135,7 +2139,6 @@ describe("bot turns", () => {
               botId,
               settings: {
                 turnsPerDay: 100,
-                maxThreads: 3,
                 connectors: {
                   example: { enabled, permissions: { send: "ask" }, config: { mentions } },
                 },
@@ -2165,7 +2168,6 @@ describe("bot turns", () => {
               botId: first.botId,
               settings: {
                 turnsPerDay: 100,
-                maxThreads: 3,
                 connectors: { lark: { enabled: true } },
               },
             }),
@@ -2238,7 +2240,6 @@ describe("bot turns", () => {
             botId,
             settings: {
               turnsPerDay: 100,
-              maxThreads: 3,
               connectors: { example: { enabled, permissions: { send }, config: { signature } } },
             },
           });
@@ -2298,7 +2299,6 @@ describe("bot turns", () => {
               botId: id,
               settings: {
                 turnsPerDay: 100,
-                maxThreads: 3,
                 connectors: {
                   example: {
                     enabled: true,
@@ -2513,7 +2513,6 @@ describe("bot turns", () => {
             botId,
             settings: {
               turnsPerDay: 100,
-              maxThreads: 3,
               connectors: {
                 example: {
                   enabled: true,
@@ -2698,7 +2697,7 @@ describe("bot turns", () => {
         expect(h.ownedAtLaunch).toEqual([true]);
         const [owned] = yield* store.listThreads(botId);
         expect(owned?.follow).toBe("now");
-        expect(h.packets.at(-1)).toBe("Fix --flaky tests");
+        expect(h.packets.at(-1)).toMatch(/<\/bot_context>\n\nFix --flaky tests$/);
         // Its own model, so its own effort rather than the provider's default.
         expect(h.models.at(-1)).toEqual(ownModel);
 
@@ -2707,15 +2706,13 @@ describe("bot turns", () => {
         expect(yield* store.listThreads(botId)).toHaveLength(1);
         expect(h.runtime.ownedThreads.size).toBe(1);
 
-        yield* h.bot.saveSettings({
-          botId,
-          settings: { turnsPerDay: 200, maxThreads: 1, threads: "retired value" },
-        });
-        expect(yield* start("Another task")).toContain("the user must approve this");
-        expect((yield* store.openQuestions(botId)).map((question) => question.text)).toEqual([
-          "start a thread in Repo (1 of its 1 threads already run)\n\nAnother task",
-        ]);
-        expect(yield* store.listThreads(botId)).toHaveLength(1);
+        const oldLimits = { ...legacySettings, maxThreads: 1 };
+        yield* store.setSettings(botId, oldLimits);
+        expect(yield* store.getBot(botId)).toMatchObject({ settings: { turnsPerDay: 200 } });
+        expect((yield* store.getBot(botId))?.settings).not.toHaveProperty("maxThreads");
+        expect(yield* start("Another task")).toContain("started in Repo");
+        expect(yield* store.openQuestions(botId)).toEqual([]);
+        expect(yield* store.listThreads(botId)).toHaveLength(2);
       }),
     ),
   );
@@ -2748,10 +2745,10 @@ describe("bot turns", () => {
         expect(yield* tool("thread", "send", "--fresh", "t1", "Goal: ship it")).toContain(
           "on a clean context",
         );
-        expect(h.packets.at(-1)).toBe("Goal: ship it");
+        expect(h.packets.at(-1)).toContain("</bot_context>\n\nGoal: ship it");
         expect(
           (yield* httpFailure(tool("thread", "send", "--context", "plan", "t1", "More"))).detail,
-        ).toContain("--context goes with --fresh");
+        ).toContain("Notes and skills are now always included as an index");
         // A fresh start never joins a running turn.
         expect(h.sends.map((send) => [send.mode, send.freshContext])).toEqual([
           ["auto", false],
@@ -2762,49 +2759,169 @@ describe("bot turns", () => {
     ),
   );
 
-  it.effect("gives threads it starts or sends fresh its worker rules and named files", () =>
+  it.effect("persists the first user words and sends only the current words on a plain send", () =>
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Ops", modelSelection: MODEL });
         h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
         const { files, botsDir } = h.runtime;
+        const store = h.runtime.existingStore()!;
         yield* files.ensureWorkspace(botsDir, botId);
-        yield* files.writeRole(
-          botsDir,
-          botId,
-          "Keep releases healthy.\n\n## For workers\nNever push to main.\n\n## Private\nToken lives in ~/x",
-        );
-        yield* Effect.promise(() =>
-          NodeFSP.writeFile(
-            NodePath.join(files.notesPath(botsDir, botId), "plan.md"),
-            "secret plan",
-          ),
-        );
+        yield* files.writeRole(botsDir, botId, "Keep releases healthy.");
+        const fs = yield* FileSystem.FileSystem;
+        const note = NodePath.join(files.notesPath(botsDir, botId), "plan.md");
+        yield* fs.writeFileString(note, "internal plan content");
         const tool = (...argv: string[]) => h.bot.runTool({ bot: botId, argv, stdin: "" });
-
-        yield* tool("thread", "start", "--project=Repo", "--context", "note:plan.md", "Ship it");
+        const at = "1970-01-01T00:00:00.000Z";
+        yield* store.addChat({
+          id: "before",
+          botId,
+          role: "bot",
+          text: "Which release?",
+          createdAt: at,
+        });
+        const original = "Ship  stable.\nUse the attached plan.";
+        const unique = pendingAttachment("plan.png");
+        const duplicate = pendingAttachment("same.txt");
+        yield* stageAttachments(h, [unique, duplicate]);
+        const { messageId } = yield* h.sendAndDrain({
+          botId,
+          text: original,
+          attachments: [unique, duplicate],
+        });
+        h.steerDelivery = "steered";
+        yield* h.sendAndDrain({ botId, text: "And keep staging." });
+        const chat = yield* store.recentChat(botId, 10);
+        const userFiles = chat.find((message) => message.id === messageId)!.attachments!;
+        const explicitPath = resolveAttachmentPath({
+          attachmentsDir: h.attachmentsDir,
+          attachment: userFiles[1]!,
+        })!;
+        yield* tool("thread", "start", "--project=Repo", "--attach", explicitPath, "Ship it");
         const launched = h.packets.at(-1)!;
-        expect(launched).toMatch(/^<bot_context readonly="true">/);
-        expect(launched).toContain("Never push to main.");
-        expect(launched).not.toContain("Token lives");
-        expect(launched).toContain(NodePath.join(files.notesPath(botsDir, botId), "plan.md"));
-        expect(launched).not.toContain("secret plan");
+        const [thread] = yield* store.listThreads(botId);
+        const first = yield* store.firstUserWords(thread!.threadId);
+        expect(first).toMatchObject({
+          precedingReply: "Which release?",
+          messages: [
+            { id: messageId, text: original, attachments: userFiles },
+            { text: "And keep staging." },
+          ],
+        });
+        expect(launched).toContain(`Which release?\n\n${original}\n\nAnd keep staging.`);
+        expect(launched).toContain("Keep releases healthy.");
+        expect(launched).toContain(note);
+        expect(launched).not.toContain("internal plan content");
         expect(launched).not.toContain("t3bot");
         expect(launched).toContain(`under ${files.workspacePath(botsDir, botId)}`);
         expect(launched.endsWith("</bot_context>\n\nShip it")).toBe(true);
-        const [thread] = yield* h.runtime.existingStore()!.listThreads(botId);
+        expect(h.packetAttachments.at(-1)).toHaveLength(2);
+        expect(h.packetAttachments.at(-1)?.[1]).toMatchObject({ name: "plan.png", type: "image" });
 
-        h.shells.set(thread!.threadId, { latestRunId: "r", status: "idle" });
+        yield* endRun(h, botId, 0, "Released. Should I announce it?");
+        const delta = {
+          ...pendingAttachment("announcement.txt"),
+          type: "file",
+          source: { _tag: "pasted-text" },
+        } as const;
+        yield* stageAttachments(h, [delta]);
+        yield* h.sendAndDrain({ botId, text: "Announce it tomorrow.", attachments: [delta] });
         yield* tool("thread", "send", thread!.threadId, "Plain");
-        expect(h.packets.at(-1)).toBe("Plain");
-        yield* tool("thread", "send", "--fresh", "--context=plan", thread!.threadId, "Again");
-        expect(h.packets.at(-1)).toContain("note plan.md");
-        expect(h.packets.at(-1)!.endsWith("\n\nAgain")).toBe(true);
+        const plain = h.packets.at(-1)!;
+        expect(plain).toContain("Released. Should I announce it?\n\nAnnounce it tomorrow.");
+        expect(plain).not.toContain(original);
+        expect(plain).not.toContain("Keep releases healthy.");
+        expect(plain).not.toContain(note);
+        expect(h.packetAttachments.at(-1)).toMatchObject([
+          { name: "announcement.txt", source: { _tag: "pasted-text" } },
+        ]);
+        yield* tool("thread", "send", "--fresh", thread!.threadId, "Again");
+        const fresh = h.packets.at(-1)!;
+        expect(fresh).toContain(`Which release?\n\n${original}\n\nAnd keep staging.`);
+        expect(fresh).toContain("Released. Should I announce it?\n\nAnnounce it tomorrow.");
+        expect(fresh).toContain(note);
+        expect(fresh.endsWith("\n\nAgain")).toBe(true);
+        expect(h.packetAttachments.at(-1)?.map((attachment) => attachment.name)).toEqual([
+          "plan.png",
+          "same.txt",
+          "announcement.txt",
+        ]);
         expect(
-          (yield* httpFailure(
-            tool("thread", "start", "--project=Repo", "--context", "plan,skill:nope", "Go"),
-          )).detail,
-        ).toContain('No note or skill "skill:nope"');
+          (yield* httpFailure(tool("thread", "start", "--project=Repo", "--context=plan", "Go")))
+            .detail,
+        ).toContain("Notes and skills are now always included as an index");
+      }),
+    ),
+  );
+
+  it.effect("includes the latest three earlier threads on the same item", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Ops", modelSelection: MODEL });
+        h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
+        const tool = (...argv: string[]) => h.bot.runTool({ bot: botId, argv, stdin: "" });
+        const store = h.runtime.existingStore()!;
+        yield* tool("item", "add", "--note", "Item note.", "Item title");
+        const [item] = yield* store.listItems(botId);
+        const start = (title: string, itemId: number) =>
+          tool(
+            "thread",
+            "start",
+            "--project=Repo",
+            "--item",
+            String(itemId),
+            "--title",
+            title,
+            "Task",
+          );
+        for (const n of [1, 2, 3, 4, 5, 6]) {
+          yield* start(`Worker ${n}`, item!.id);
+          const { threadId, runId } = h.runs.at(-1)!;
+          h.shells.set(threadId, { latestRunId: runId, status: "idle", title: `Worker ${n}` });
+          h.replies.set(runId, `Assistant reply ${n}`);
+        }
+        const started = h.packets.at(-1)!;
+        expect(started).toContain("Item title\nItem note.");
+        expect(started).toContain("Worker 5\nAssistant reply 5");
+        expect(started).toContain("Worker 4\nAssistant reply 4");
+        expect(started).toContain("Worker 3\nAssistant reply 3");
+        expect(started).not.toContain("Worker 2");
+        expect(started).not.toContain("User's words:");
+
+        const earlier = h.runs[3]!;
+        yield* tool("thread", "send", "--fresh", earlier.threadId, "Fresh task");
+        const rebuilt = h.packets.at(-1)!;
+        expect(rebuilt).toContain("Worker 3\nAssistant reply 3");
+        expect(rebuilt).toContain("Worker 1\nAssistant reply 1");
+        expect(rebuilt).not.toContain("Worker 4");
+        expect(rebuilt).not.toContain("Worker 5");
+      }),
+    ),
+  );
+
+  it.effect("replays an old start approval without borrowing the active turn's user messages", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Ops", modelSelection: MODEL });
+        h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
+        const store = h.runtime.existingStore()!;
+        yield* h.runtime.files.writeRole(h.runtime.botsDir, botId, "Run tests.");
+        const questionId = yield* store.addQuestion({
+          botId,
+          text: "Start a thread?",
+          argv: ["thread", "start", "--project=Repo", "Old task"],
+          stdin: "",
+          createdAt: "1970-01-01T00:00:00.000Z",
+          expiresAt: "2000-01-01T00:00:00.000Z",
+        });
+        yield* h.sendAndDrain({ botId, text: "Unrelated current message." });
+        yield* h.bot.answerQuestion({ botId, questionId, approve: true });
+        expect(h.packets.at(-1)).toContain("Run tests.");
+        expect(h.packets.at(-1)).toContain("Old task");
+        expect(h.packets.at(-1)).not.toContain("Unrelated current message.");
+        expect(h.packets.at(-1)).not.toContain("User's words:");
+        const [thread] = yield* store.listThreads(botId);
+        expect(yield* store.firstUserWords(thread!.threadId)).toBeNull();
       }),
     ),
   );
@@ -2837,7 +2954,7 @@ describe("bot turns", () => {
         yield* h.sendAndDrain({ botId, text: "Hi" });
         yield* endRun(h, botId, 0, "Hello.");
         const workThreadId = (yield* store.getBot(botId))!.workThreadId!;
-        const limits = { turnsPerDay: 100, maxThreads: 3 };
+        const limits = { turnsPerDay: 100 };
         const codex = {
           instanceId: "codex",
           model: "gpt-5.5",
@@ -3206,11 +3323,11 @@ describe("thread prompts and attachments", () => {
         const code = "Rename `FooView` to `BarView` and keep $(pwd) as is.";
 
         yield* tool(["thread", "start", "--project=Repo", "-"], code);
-        expect(h.packets.at(-1)).toBe(code);
+        expect(h.packets.at(-1)?.endsWith(`</bot_context>\n\n${code}`)).toBe(true);
         yield* tool(["thread", "start", "--project=Repo", "--prompt", code]);
-        expect(h.packets.at(-1)).toBe(code);
+        expect(h.packets.at(-1)?.endsWith(`</bot_context>\n\n${code}`)).toBe(true);
         yield* tool(["thread", "start", "--project=Repo", "--message=-"], code);
-        expect(h.packets.at(-1)).toBe(code);
+        expect(h.packets.at(-1)?.endsWith(`</bot_context>\n\n${code}`)).toBe(true);
 
         yield* tool(["thread", "send", "t1", "-"], code);
         expect(h.packets.at(-1)).toBe(code);
@@ -3279,7 +3396,9 @@ describe("thread prompts and attachments", () => {
             "Look at these",
           ]),
         ).toContain("started in Repo");
-        expect(h.packets.at(-1)).toBe("Look at these");
+        expect(h.packets.at(-1)).toMatch(
+          /^<bot_context readonly="true">[\s\S]*<\/bot_context>\n\nLook at these$/,
+        );
         const attachments = h.packetAttachments.at(-1)!;
         expect(attachments.map((a) => [a.type, a.name, a.mimeType, a.sizeBytes])).toEqual([
           ["image", "screen shot.png", "image/png", 7],
@@ -3297,10 +3416,37 @@ describe("thread prompts and attachments", () => {
     ),
   );
 
+  it.effect("keeps explicit attachments first and reports automatic files over the limit", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId, tool } = yield* setUp(h);
+        const fs = yield* FileSystem.FileSystem;
+        const explicit = Array.from(
+          { length: PROVIDER_SEND_TURN_MAX_ATTACHMENTS + 1 },
+          (_, index) => NodePath.join(h.runtime.botsDir, `explicit-${index}.txt`),
+        );
+        for (const file of explicit) yield* fs.writeFileString(file, "x");
+        const auto = [pendingAttachment("keep.txt"), pendingAttachment("omit.txt")];
+        yield* stageAttachments(h, auto);
+        yield* h.sendAndDrain({ botId, text: "Use my attachments.", attachments: auto });
+        const flags = explicit.map((path) => `--attach=${path}`);
+        const tooMany = yield* httpFailure(tool(["thread", "send", ...flags, "t1", "Go"]));
+        expect(tooMany.detail).toContain(`up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} files`);
+        const sent = yield* tool(["thread", "send", ...flags.slice(2), "t1", "Go"]);
+        expect(sent).toContain('"omit.txt"');
+        expect(sent).not.toContain('"keep.txt"');
+        const attachments = h.packetAttachments.at(-1)!;
+        expect(attachments).toHaveLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS);
+        expect(attachments[0]?.name).toBe("explicit-2.txt");
+        expect(attachments.at(-1)?.name).toBe("keep.txt");
+      }),
+    ),
+  );
+
   it.effect("forwards a file with thread send, text optional, and checks the path first", () =>
     withHarness((h) =>
       Effect.gen(function* () {
-        const { botId, store, tool } = yield* setUp(h);
+        const { tool } = yield* setUp(h);
         const fs = yield* FileSystem.FileSystem;
         const report = NodePath.join(h.runtime.botsDir, "report.txt");
         yield* fs.writeFileString(report, "all green");
@@ -3328,14 +3474,10 @@ describe("thread prompts and attachments", () => {
         ).toContain("No file to attach");
         expect(h.packets).toHaveLength(sends);
 
-        // A start that waits for approval names what it attaches.
-        yield* h.bot.saveSettings({ botId, settings: { turnsPerDay: 200, maxThreads: 1 } });
         expect(
           yield* tool(["thread", "start", "--project=Repo", "--attach", report, "Read it"]),
-        ).toContain("the user must approve this");
-        expect((yield* store.openQuestions(botId)).at(-1)?.text).toContain(
-          "Read it\n\nAttaches: report.txt",
-        );
+        ).toContain("started in Repo");
+        expect(h.packetAttachments.at(-1)?.[0]).toMatchObject({ name: "report.txt" });
       }),
     ),
   );

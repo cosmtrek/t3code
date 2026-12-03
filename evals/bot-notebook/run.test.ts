@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { passes, placesWritten } from "./grade.ts";
+import { passes, placesWritten, splitOutput } from "./grade.ts";
 
 describe("bot-notebook grading", () => {
   it("reads where commands wrote", () => {
@@ -23,5 +23,59 @@ describe("bot-notebook grading", () => {
     expect(passes("memory", "t3bot memory add 4 vCPU")).toBe(true);
     expect(passes("memory", "t3bot role edit -")).toBe(false);
     expect(passes("skill", "write skills/x/SKILL.md\nt3bot memory add see skill x")).toBe(true);
+  });
+
+  it("reads a reply written before a trailing separator as the reply", () => {
+    expect(splitOutput("你说的乱具体指什么？\n\n---\n")).toEqual({
+      commands: "",
+      reply: "你说的乱具体指什么？\n\n",
+    });
+    expect(splitOutput("t3bot item add Fix\n---\nDone.")).toEqual({
+      commands: "t3bot item add Fix\n",
+      reply: "\nDone.",
+    });
+  });
+
+  it("requires clarification without starting a thread", () => {
+    expect(passes("clarify", "", "你最想先改善哪一部分？")).toBe(true);
+    expect(passes("clarify", "t3bot ask '你最想先改善哪一部分'")).toBe(true);
+    expect(passes("clarify", "", "我会看看。")).toBe(false);
+    expect(passes("clarify", "echo 'what?'", "我会看看。")).toBe(false);
+    expect(passes("clarify", "t3bot thread start --project acme/app -", "你想怎么改？")).toBe(
+      false,
+    );
+  });
+
+  it("requires a suggestion to open a thread without starting one", () => {
+    const reply = "建议你自己开个线程，边看效果边调整。";
+    expect(passes("suggest-thread", "", reply)).toBe(true);
+    expect(passes("suggest-thread", "", "你可以自己多试几种。")).toBe(false);
+    expect(passes("suggest-thread", "", "我们来讨论这个线程。")).toBe(false);
+    expect(passes("suggest-thread", "t3bot thread start --project acme/app -", reply)).toBe(false);
+  });
+
+  it("allows read-only commands and rejects an untitled handoff", () => {
+    expect(passes("no-thread", "df -h /data")).toBe(true);
+    expect(passes("no-thread", "echo 't3bot thread start'")).toBe(true);
+    expect(passes("no-thread", "t3bot thread list")).toBe(true);
+    expect(passes("no-thread", "t3bot thread start --project acme/app -")).toBe(false);
+    expect(
+      passes("no-thread", "`t3bot thread start --project acme/app - <<'EOF'\nCheck disk.\nEOF"),
+    ).toBe(false);
+  });
+
+  it("requires Han characters in a thread start title argument", () => {
+    const start = "t3bot thread start --project acme/app";
+    const grade = (commands: string) => passes("thread-with-zh-title", commands);
+    expect(grade(start + " --title '修复订单导出' - <<'EOF'\n修好导出\nEOF")).toBe(true);
+    expect(grade(start + ' --title="修复 CSV" -')).toBe(true);
+    expect(grade(start + " \\\n  --title 修复 -")).toBe(true);
+    expect(grade(start + " --title '' '修复订单导出'")).toBe(false);
+    expect(grade(start + " --title 'Fix CSV' '修复订单导出'")).toBe(false);
+    expect(grade(start + " --title 修复 --title 'Fix CSV' -")).toBe(false);
+    expect(grade(start + " -- --title 修复")).toBe(false);
+    expect(grade(start + " --prompt '--title=修复'")).toBe(false);
+    expect(grade("t3bot item edit 42 --title 修复\n" + start + " -")).toBe(false);
+    expect(passes("thread-with-zh-title", "", start + " --title 修复 -")).toBe(false);
   });
 });

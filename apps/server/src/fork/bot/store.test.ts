@@ -129,6 +129,62 @@ describe("BotStore", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("persists the first handoff on the worker even after the bot turn ends", () =>
+    Effect.gen(function* () {
+      const file = yield* filePath;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+      const thread = {
+        botId: "old",
+        threadId: "worker",
+        projectId: "project",
+        itemId: null,
+        follow: "now" as const,
+        createdAt: AT,
+      };
+      const write = Effect.gen(function* () {
+        yield* Effect.sync(() => seedLegacy(file));
+        const store = yield* BotStore.make(file);
+        yield* store.addThread({ ...thread, threadId: "without-words" });
+        yield* store.addChat({
+          id: "bot-reply",
+          botId: "old",
+          role: "bot",
+          createdAt: AT,
+          text: "Which release?",
+        });
+        yield* store.addChat({
+          id: "steered",
+          botId: "old",
+          role: "user",
+          createdAt: AT,
+          text: "Stable, please.",
+        });
+        yield* store.markAnswered("old", "run", ["steered"]);
+        const words = yield* store.turnUserWords("old", "run");
+        expect(words).toEqual({
+          precedingReply: null,
+          messages: [
+            { id: "old-message", text: "Keep this" },
+            { id: "steered", text: "Stable, please." },
+          ],
+        });
+        yield* store.addThread({ ...thread, firstUserWords: words });
+        yield* store.endTurn("old", "run", [], AT);
+      });
+      yield* Effect.scoped(write);
+      const reopened = yield* BotStore.make(file);
+      expect(yield* reopened.firstUserWords("without-words")).toBeNull();
+      expect(yield* reopened.firstUserWords("worker")).toMatchObject({
+        messages: [
+          { id: "old-message", text: "Keep this" },
+          { id: "steered", text: "Stable, please." },
+        ],
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("keeps one Sent receipt when a confirmed message is recorded again", () =>
     Effect.gen(function* () {
       const store = yield* BotStore.make(":memory:");
@@ -333,7 +389,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(15);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(16);
           expect(
             raw.prepare("SELECT attachments FROM chat WHERE id = 'reply'").get()?.attachments,
           ).toBeNull();

@@ -111,7 +111,6 @@ function botDetail(botId: string, chat: ReadonlyArray<BotChatMessage>): BotDetai
       paused: false,
       settings: {
         turnsPerDay: 10,
-        maxThreads: 2,
         runtimeMode: "auto",
         threadModel: null,
         connectors: {},

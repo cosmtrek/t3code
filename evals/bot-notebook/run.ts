@@ -8,7 +8,7 @@ import * as NodeUtil from "node:util";
 import { buildPacket, followUpAssigned } from "../../apps/server/src/fork/bot/packet.ts";
 import { HELP } from "../../apps/server/src/fork/bot/tools.ts";
 import { botNotebookCases } from "./cases.ts";
-import { passes, placesWritten } from "./grade.ts";
+import { passes, placesWritten, splitOutput } from "./grade.ts";
 
 const { chatConnector } =
   await import("../../apps/server/src/fork/bot/connectors/chat/connector.ts");
@@ -67,6 +67,7 @@ function prompt(fixture: (typeof botNotebookCases)[number]): string {
     name: "Ops",
     role: ROLE,
     tool: "t3bot",
+    attachmentsDir: "/home/user/.t3/attachments",
     notebook: {
       items: followUp
         ? [
@@ -139,8 +140,8 @@ for (const fixture of cases) {
       ],
       { input: prompt(fixture), encoding: "utf8", cwd: NodePath.sep, timeout: 180_000 },
     );
-    const commands = output.split(/^---$/m)[0] ?? "";
-    const ok = passes(fixture.expect, commands);
+    const { commands, reply } = splitOutput(output);
+    const ok = passes(fixture.expect, commands, reply);
     if (ok) passed++;
     rows.push({
       id: fixture.id,

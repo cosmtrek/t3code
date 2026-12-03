@@ -1765,7 +1765,6 @@ const saveBotConnector = (
       botId,
       settings: {
         turnsPerDay: settings.turnsPerDay,
-        maxThreads: settings.maxThreads,
         connectors: { [id]: value },
       },
     },
@@ -2279,7 +2278,6 @@ function SettingsDialog({
           ...(modelSelection === undefined ? {} : { modelSelection }),
           settings: {
             turnsPerDay: next.settings.turnsPerDay,
-            maxThreads: next.settings.maxThreads,
             runtimeMode: next.settings.runtimeMode,
             threadModel: next.settings.threadModel,
           },
@@ -2394,19 +2392,6 @@ function SettingsDialog({
                     min={1}
                     max={10_000}
                     onCommit={(turnsPerDay) => void save({ turnsPerDay })}
-                  />
-                }
-              />
-              <SettingsRow
-                title="Threads at once"
-                description="Starting one more asks you."
-                control={
-                  <CountField
-                    label="threads at once"
-                    value={settings.maxThreads}
-                    min={1}
-                    max={50}
-                    onCommit={(maxThreads) => void save({ maxThreads })}
                   />
                 }
               />

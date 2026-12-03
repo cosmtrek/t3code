@@ -25,7 +25,6 @@ const profile: BotProfile = {
     turnsToday: 0,
     settings: {
       turnsPerDay: 0,
-      maxThreads: 0,
       threadModel: null,
       runtimeMode: "approval-required",
       connectors: {

@@ -1,16 +1,20 @@
 // @effect-diagnostics globalDate:off - Packets render plain Dates; the inputs are fixed instants.
 import { describe, expect, it } from "@effect/vitest";
 
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  ThreadId,
+} from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 
 import {
   buildPacket,
-  buildWorkerPreamble,
+  buildWorkerMessage,
   chatPreview,
-  contextSpecs,
-  workerRules,
   type PacketInput,
+  type WorkerContext,
 } from "./packet.ts";
 import type { ChatMessage, Item } from "./store.ts";
 
@@ -167,56 +171,127 @@ describe("wake packet", () => {
   });
 });
 
-describe("worker preamble", () => {
-  const base = {
-    botName: "Ops",
-    role: "",
-    context: [] as ReadonlyArray<string>,
+describe("worker context", () => {
+  const empty: WorkerContext = {
     workspacePath: "/bots/b/workspace",
+    item: null,
+    history: [],
+    role: "",
+    memory: [],
     notesPath: "/bots/b/workspace/notes",
-    notes: [{ name: "plan.md", bytes: 120 }],
-    skills: [{ name: "deploy", description: "How to ship", path: "/bots/skills/deploy/SKILL.md" }],
+    notes: [],
+    skills: [],
   };
+  const userWords = [
+    {
+      precedingReply: "Which branch?",
+      messages: [{ id: "m1", text: "Use  `main`.\nKeep my spacing." }],
+    },
+  ];
 
-  it("takes only the role's For workers section", () => {
-    expect(workerRules("Mine.\n## For workers\n- No force push\n### Detail\nok\n## Other\nx")).toBe(
-      "- No force push\n### Detail\nok",
-    );
-    expect(workerRules("No section here.")).toBe("");
-  });
-
-  it("is empty with no worker rules and no context", () => {
-    expect(buildWorkerPreamble(base)).toEqual({ text: "" });
-  });
-
-  it("indexes named notes and skills by path, never their contents", () => {
-    const built = buildWorkerPreamble({
-      ...base,
-      role: "## For workers\nRun tests first.",
-      context: contextSpecs(["note:plan.md,deploy", "plan"]),
+  it("includes the complete role, memory and path index after the user and item", () => {
+    const message = buildWorkerMessage("Ship it.", userWords, {
+      ...empty,
+      item: { title: "Release", note: "Wait for green." },
+      history: [{ title: "Earlier check", reply: "Looks good." }],
+      role: "My role.\n## For workers\nRun tests.",
+      memory: [{ id: 1, text: "CI uses Node 26." }],
+      notes: [{ name: "plan.md", bytes: 120 }],
+      skills: [
+        {
+          name: "deploy",
+          description: "How to ship",
+          bytes: 500,
+          path: "/bots/skills/deploy/SKILL.md",
+        },
+        {
+          name: "check",
+          description: "",
+          bytes: 90,
+          path: "/bots/b/workspace/skills/check/SKILL.md",
+        },
+      ],
     });
-    expect("text" in built && built.text).toBe(
+    expect(message).toBe(
       [
         '<bot_context readonly="true">',
-        "Ops, the bot that started this thread, gives you this context.",
         "",
-        "Rules for this work:",
-        "Run tests first.",
+        "User's words:",
         "",
-        "Reference files: read the ones your task needs.",
+        "Bot's preceding reply:",
+        "Which branch?",
+        "",
+        "Use  `main`.\nKeep my spacing.",
+        "",
+        "Item:",
+        "Release",
+        "Wait for green.",
+        "Earlier threads:",
+        "- Earlier check\nLooks good.",
+        "",
+        "Rules (instructions about how the bot hands off work do not apply to you):",
+        "My role.\n## For workers\nRun tests.",
+        "",
+        "Known:",
+        "- CI uses Node 26.",
+        "",
+        "Reference files:",
         "- note plan.md (120 bytes): /bots/b/workspace/notes/plan.md",
-        "- skill deploy: How to ship - /bots/skills/deploy/SKILL.md",
+        "- skill deploy (How to ship): /bots/skills/deploy/SKILL.md",
+        "- skill check (90 bytes): /bots/b/workspace/skills/check/SKILL.md",
         "",
         "These files are read-only to you: do not create, edit, or delete anything under /bots/b/workspace.",
         "</bot_context>",
+        "",
+        "Ship it.",
       ].join("\n"),
     );
   });
 
-  it("names the specs it cannot resolve", () => {
-    expect(buildWorkerPreamble({ ...base, context: ["skill:plan.md", "missing"] })).toEqual({
-      unknown: ["skill:plan.md", "missing"],
-    });
+  it("omits empty sections and skips the block for a plain send with no user messages", () => {
+    expect(buildWorkerMessage("Go.", [], empty)).toBe(
+      [
+        '<bot_context readonly="true">',
+        "",
+        "These files are read-only to you: do not create, edit, or delete anything under /bots/b/workspace.",
+        "</bot_context>",
+        "",
+        "Go.",
+      ].join("\n"),
+    );
+    expect(buildWorkerMessage("Go.", [])).toBe("Go.");
+    expect(buildWorkerMessage("Go.", userWords)).toContain("Which branch?");
+    expect(buildWorkerMessage("Go.", userWords)).not.toContain("/bots/b/workspace");
+  });
+
+  it("clips user text before item history and keeps the full role, memory and index", () => {
+    const context = {
+      ...empty,
+      item: { title: "Release", note: "" },
+      history: [{ title: "Prior", reply: "H".repeat(1_500) }],
+      role: "Whole role",
+      memory: [{ id: 1, text: "Whole memory" }],
+      notes: [{ name: "reference", bytes: 120 }],
+    };
+    const words = [
+      {
+        precedingReply: "B".repeat(2_050),
+        messages: [{ id: "m1", text: "U".repeat(5_000) }],
+      },
+    ];
+    const limit = PROVIDER_SEND_TURN_MAX_INPUT_CHARS;
+    const first = buildWorkerMessage("p".repeat(limit - 5_000), words, context)!;
+    expect(first.length).toBeLessThanOrEqual(limit);
+    expect(first).toContain("… (full message in bot chat)");
+    expect(first).toContain("B".repeat(2_000) + "… (cut)");
+    expect(first).toContain("H".repeat(1_500));
+    const tighter = buildWorkerMessage("p".repeat(limit - 3_000), words, context)!;
+    expect(tighter.length).toBeLessThanOrEqual(limit);
+    expect(tighter).not.toContain("H".repeat(1_500));
+    for (const text of ["Whole role", "Whole memory", "/bots/b/workspace/notes/reference"]) {
+      expect(tighter).toContain(text);
+    }
+    expect(buildWorkerMessage("p".repeat(limit), words, context)).toBeNull();
   });
 });
 

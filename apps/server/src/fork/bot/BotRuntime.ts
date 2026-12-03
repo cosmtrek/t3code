@@ -67,7 +67,7 @@ export class BotRuntime extends Context.Service<
     readonly active: Latch.Latch;
     /** Starting and ending turns, one at a time, so a bot never runs two. */
     readonly turnLock: Semaphore.Semaphore;
-    /** Thread starts, one at a time, so concurrent starts respect the thread limit. */
+    /** Keeps ownership and earlier-thread context in the same order for concurrent starts. */
     readonly threadStartLock: Semaphore.Semaphore;
     readonly scheduleMessageDelivery: <R>(
       botId: string,

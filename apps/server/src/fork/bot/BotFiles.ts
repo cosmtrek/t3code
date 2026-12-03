@@ -14,6 +14,7 @@ import { cliFiles } from "./cli.ts";
 export interface Skill {
   readonly name: string;
   readonly description: string;
+  readonly bytes: number;
   readonly shared: boolean;
   readonly folder: string;
   readonly path: string;
@@ -57,8 +58,13 @@ export class BotFiles extends Context.Service<
     readonly listNotes: (
       botsDir: string,
       botId: string,
+      all?: boolean,
     ) => Effect.Effect<ReadonlyArray<NoteFile>, PlatformError.PlatformError>;
-    readonly listSkills: (botsDir: string, botId: string) => Effect.Effect<ReadonlyArray<Skill>>;
+    readonly listSkills: (
+      botsDir: string,
+      botId: string,
+      all?: boolean,
+    ) => Effect.Effect<ReadonlyArray<Skill>>;
     readonly readNote: (base: string, name: string, skill: boolean) => Effect.Effect<string | null>;
     readonly validName: (name: string) => boolean;
   }
@@ -95,6 +101,7 @@ const make = Effect.gen(function* () {
           return {
             name: meta.name || entry.name,
             description: meta.description.slice(0, 300),
+            bytes: Buffer.byteLength(text),
             shared,
             folder: entry.name,
             path: file,
@@ -152,7 +159,7 @@ const make = Effect.gen(function* () {
     removeBot: Effect.fn("BotFiles.removeBot")((dir, id) =>
       fs.remove(path.join(dir, id), { recursive: true, force: true }),
     ),
-    listNotes: Effect.fn("BotFiles.listNotes")(function* (dir, id) {
+    listNotes: Effect.fn("BotFiles.listNotes")(function* (dir, id, all = false) {
       const base = notesPath(dir, id);
       const entries = yield* fs.readDirectoryEntries(base).pipe(Effect.orElseSucceed(() => []));
       const notes = yield* Effect.forEach(
@@ -168,22 +175,18 @@ const make = Effect.gen(function* () {
           }),
         { concurrency: "unbounded" },
       );
-      return notes
-        .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-        .slice(0, 50);
+      const sorted = notes.toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      return all ? sorted : sorted.slice(0, 50);
     }),
-    listSkills: Effect.fn("BotFiles.listSkills")(function* (dir, id) {
+    listSkills: Effect.fn("BotFiles.listSkills")(function* (dir, id, all = false) {
       const own = yield* listIn(ownSkillsPath(dir, id), false);
       const names = new Set(own.map((skill) => skill.name));
-      const shared = (yield* listIn(sharedSkillsPath(dir), true)).filter(
-        (skill) => !names.has(skill.name),
+      const shared = yield* listIn(sharedSkillsPath(dir), true);
+      const sorted = [...own, ...shared.filter((skill) => all || !names.has(skill.name))].toSorted(
+        (left, right) =>
+          Number(left.shared) - Number(right.shared) || left.name.localeCompare(right.name),
       );
-      return [...own, ...shared]
-        .toSorted(
-          (left, right) =>
-            Number(left.shared) - Number(right.shared) || left.name.localeCompare(right.name),
-        )
-        .slice(0, 40);
+      return all ? sorted : sorted.slice(0, 40);
     }),
     readNote: Effect.fn("BotFiles.readNote")((base, name, skill) =>
       Effect.gen(function* () {

@@ -41,7 +41,6 @@ export interface BotConnectorSettings {
 
 export interface BotSettings {
   readonly turnsPerDay: number;
-  readonly maxThreads: number;
   readonly runtimeMode: RuntimeMode;
   /** What threads it starts run on unless it names another; null is its own model. */
   readonly threadModel: ModelSelection | null;

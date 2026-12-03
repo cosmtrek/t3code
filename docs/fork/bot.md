@@ -37,6 +37,22 @@ Under the hood a bot is **state held by a service, plus short agent turns**:
 - **Every action goes through the bot service**, which checks it against the bot's permissions,
   ownership, and budget before calling T3 or the chat adapter.
 
+## What a bot is for
+
+A thread is the default place for work. The user drives it, sees every step, and steers as they
+go, which is what open-ended work needs: exploring, designing, anything where the user decides
+while looking at results. A bot takes only the work a thread does worse without the user watching:
+
+- **Closed tasks**: the user can say what done looks like, and the bot can check it.
+- **Routines**: work that starts on a schedule, with nobody to start it.
+- **Tracking**: items that span days and threads, and context that should carry between them.
+
+Every handoff through a bot is a retelling, and retelling loses detail. The bot therefore asks
+when it cannot say what done looks like, and tells the user when a task belongs in a thread they
+drive themselves, instead of relaying each correction. This came from two weeks of real use in which every
+task went to a bot: closed tasks finished in one handoff, while design and exploration bounced
+between the user, the bot, and the worker.
+
 ## Belonging
 
 A bot belongs to an environment, not to a project. The environment holds what the bot runs on: its
@@ -215,11 +231,11 @@ Limit: a thread the bot starts has the shell access of its runtime mode, so the 
 a `git push` from inside it. Hard limits on code (no pushes to `main`, no merges, no releases) come
 from the thread's runtime mode and branch protection on the forge.
 
-Every bot has a pause switch and a budget (turns per day, concurrent threads, retries per step).
+Every bot has a pause switch and a budget (turns per day, retries per step). How many threads run
+at once is the bot's call, guided by its role ("one at a time on this machine"), not a setting.
 A paused bot keeps its events and runs nothing until resumed.
 
-Settings let you choose the permission mode, set the daily turn and concurrent thread limits, and
-configure chat channels. Editing its role always asks. To stop a bot, pause it.
+Settings let you choose the permission mode, set the daily turn limit, and configure chat channels. Editing its role always asks. To stop a bot, pause it.
 
 ## Ownership
 

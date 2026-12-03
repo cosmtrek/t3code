@@ -218,8 +218,8 @@ refuses `full-access` when T3 runs as root. Its model is the bot's model.
 The scratch project is unavailable when T3's base directory is inside a Git checkout, which is
 the default for a dev worktree. Develop bots with `--home-dir` outside the checkout.
 
-**Limits.** Each bot has a budget: turns per day, concurrent worker threads, and retries per
-step. The packet has a hard size cap: the notebook is cut to its open items, the chat to the
+**Limits.** Each bot has a budget: turns per day and retries per step. How many workers run at
+once is left to the bot and its role. The packet has a hard size cap: the notebook is cut to its open items, the chat to the
 last 10 messages, and the event digest to one line per event with a count for the rest. A paused
 bot keeps queuing events and runs nothing until resumed.
 
@@ -279,9 +279,9 @@ t3bot memory add <text> | edit <id> <text> | remove <id>
 t3bot role add <rule>                   one rule appended to the role; gated, see below
 t3bot role edit -                       whole role via stdin; gated, see below
 t3bot thread start --item N --project P --follow now|attention|routine
-                   [--worktree] [--provider I] [--model M] [--context <spec>]...
+                   [--worktree] [--provider I] [--model M] [--title T]
                    [--attach <file>]... <text> | - | --prompt-file <file>
-t3bot thread send [--fresh [--context <spec>]...] [--attach <file>]... <thread>
+t3bot thread send [--fresh] [--attach <file>]... <thread>
                    <text> | - | --prompt-file <file>
 t3bot thread interrupt|settle <thread>
 t3bot thread read <thread> [--page]     any thread in scope, paged
@@ -294,13 +294,26 @@ t3bot <instance> <operation> …         a connector, such as a chat channel by 
 transcript stay, and the bot writes a brief that stands on its own. `thread read` and `thread send`
 show how full the worker's context is, from its provider's reported usage, and say when to go fresh.
 
-Context flows one way, bot to worker, and only as much as the task needs. A thread the bot starts,
-or sends with `--fresh`, gets a `<bot_context readonly="true">` block before the bot's text: the
-`## For workers` section of the bot's role, and an index (name, size or description, absolute
-path) of the notes and skills named with `--context note:<file>`, `skill:<name>`, or a bare name.
-Contents are never inlined, nor the bot's token or CLI; the worker reads what it needs and is
-told not to write under the bot's workspace. A plain `thread send` adds nothing, since the
-worker's session already has it.
+Context flows one way, bot to worker. The service, not the bot, assembles what the worker gets
+from the bot's side, because every piece the bot had to remember to pass was sometimes dropped:
+the user's words were paraphrased and widened, and their images were left behind. A thread the
+bot starts, or sends with `--fresh`, gets a `<bot_context readonly="true">` block before the
+bot's text:
+
+| Part         | Holds                                                                                                                |
+| ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| User's words | The user messages that woke this turn, verbatim, with their attachments, after the bot message they answer (clipped) |
+| Item         | The item's title and note, and its earlier threads: title and last reply, clipped, the latest three                  |
+| Rules        | The whole role. Rules about how the bot hands off work do not apply to the worker                                    |
+| Known        | The bot's memory, in full                                                                                            |
+| Reference    | An index of the bot's notes and skills: name, description or size, absolute path. The worker reads what it needs     |
+
+The user's words of the first handoff are kept on the thread, so a `--fresh` send carries them
+again beside any new ones. A plain `thread send` carries only the user's words of the turn that
+sent it, if a user message woke that turn; the worker's session already holds the rest. The bot's
+own text is the goal, what done looks like, and suggestions the worker may overrule; anything the
+user did not say belongs in the suggestions. The bot's token and CLI are never passed, and the
+worker is told not to write under the bot's workspace.
 
 Prompts go on stdin (`-` with a quoted heredoc) or through `--prompt-file`, which the CLI reads
 and sends as stdin. As shell arguments, backticked names and `$(...)` are run by the shell and
@@ -325,16 +338,16 @@ design avoids.
 `deny` rows below are checks in the tools, not settings. Only actions the service performs are
 gated, because those are the only ones it can stop:
 
-| Action                                    | Default |
-| ----------------------------------------- | ------- |
-| reads, `say`, items, routines, memory     | allow   |
-| edit its role                             | ask     |
-| start a thread in its mode, within budget | allow   |
-| send, interrupt, settle its own threads   | allow   |
-| send a chat message                       | ask     |
-| anything over budget                      | ask     |
-| message a thread it does not own          | deny    |
-| change its own permissions                | deny    |
+| Action                                  | Default |
+| --------------------------------------- | ------- |
+| reads, `say`, items, routines, memory   | allow   |
+| edit its role                           | ask     |
+| start a thread in its mode              | allow   |
+| send, interrupt, settle its own threads | allow   |
+| send a chat message                     | ask     |
+| anything over budget                    | ask     |
+| message a thread it does not own        | deny    |
+| change its own permissions              | deny    |
 
 `ask` stores the exact action in `questions` and shows it as a card in the bot's chat. Approving
 claims the question once, checks ownership, scope, and budget again, runs that stored action (not
@@ -446,7 +459,7 @@ Each step is one `feat(bot)` commit and is usable on its own.
 - **Inbox bridge** (planned, not built): a bot as a follow-up's handler; see
   [Planned: bots](./inbox-design.md#planned-bots).
 - **Settings**: the bot (name, its model and effort, and the model its threads start on, its own
-  until set), permission mode and budgets (turns a day and threads at once), one group per
+  until set), permission mode and the turns-a-day budget, one group per
   connector instance, such as each chat channel (use it, off for a new bot; send messages ask or
   allow; signature; wake on my @-mentions), and Delete. Role edits
   always ask and have no row. Ids, not names, key its folder, token, and rows, so a rename moves

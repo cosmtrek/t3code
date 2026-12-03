@@ -5,6 +5,7 @@
  */
 import {
   getProviderAttachmentLimitError,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ChatAttachment,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
@@ -24,6 +25,7 @@ import type {
   OwnedThread,
   Question,
   Routine,
+  WorkerUserWords,
 } from "./store.ts";
 
 /** Chat before the new messages; older chat lives in the work thread or is not needed. */
@@ -269,25 +271,33 @@ export function buildPacket(input: PacketInput, seen: PacketSections | null = nu
       `  bot in ${input.sharedSkillsPath}/<name>/ instead. Fix a skill when it turns out wrong.`,
       "  Every turn lists your skills, so they need no memory line. Read a skill's SKILL.md",
       "  before a task it applies to.",
-      "- Do real work in threads you start with `thread start`, not here. They wake you when they",
-      "  stop, so start one and end your turn; never wait on it. They run on",
-      `  \`${input.threadModel}\` unless you pass others.`,
+      "What you do yourself, and what goes to a thread:",
+      "- Yourself: answer from your notebook and the chat, look things up with a few read-only",
+      "  commands, and keep your notebook. Do not edit files or run long work here: this thread",
+      "  is reset often, and while a turn runs everything else waits.",
+      "- A thread: work that changes things or takes long, and only when you can say what done",
+      "  looks like. When you cannot, ask the user one question first. When the user has to look",
+      "  and decide as it goes (design, exploring options), tell them it is better done in a",
+      "  thread they drive themselves, and do not start or relay it.",
+      "- Handing off: the user's words and files from this turn, your role, your memory, and an",
+      "  index of your notes and skills reach the thread on their own. Write the goal, what done",
+      "  looks like, and suggestions it may overrule; anything the user did not say is a",
+      "  suggestion. Give it a short `--title` in the user's language.",
+      `- Threads run on \`${input.threadModel}\` unless you pass others. They wake you when they`,
+      "  stop, so start one and end your turn; never wait on it. When something waits for a",
+      "  thread to finish, follow that thread `now`.",
       "- While a thread you follow `now` runs, the chat shows the user you are working and its",
       "  latest progress. So when you hand it what they asked, end with NO_REPLY rather than",
       "  saying you started; reply when it reports back.",
-      "- A thread that stopped reports its last message to you. Trust what it found and pass it",
-      "  on; check again only what looks wrong or is missing.",
-      "- Before giving a thread more work, see how full its context is with `thread read`; when",
-      "  `thread send` or `thread read` says so, send with `--fresh` so it does not compact.",
-      "- A thread you start, or send with `--fresh`, gets a read-only block before your text: the",
-      "  `## For workers` section of your role (rules every worker must follow; keep it short),",
-      "  and the notes and skills you name with `--context note:<file>` or `skill:<name>`, by",
-      "  path only. Name only what the task needs; put everything else in the prompt itself.",
+      "- When a thread reports back, check its result against what done looks like before you",
+      "  tell the user, and say what you could not check.",
+      "- Same goal and a full context: `thread send --fresh` (see `thread read` for how full it",
+      "  is). A new goal: a new thread.",
       "- Give a prompt or message on stdin with `-` and a quoted heredoc (`<<'EOF'`), or with",
       "  `--prompt-file <file>`, never as shell arguments: the shell runs backticks and `$(...)`",
       "  in them, so code names vanish from the text the worker gets.",
-      "- To pass the user's image or file on to a thread, add `--attach <path>` to `thread start`",
-      "  or `thread send`, with the path its attachment line shows; describing it is not enough.",
+      "- To pass any other file on to a thread, add `--attach <path>` to `thread start` or",
+      "  `thread send`; describing it is not enough.",
       ...input.connectors,
     ].join("\n"),
     notebook: renderNotebook(input.notebook),
@@ -370,87 +380,112 @@ export function buildPacket(input: PacketInput, seen: PacketSections | null = nu
   return { text, sections, attachments };
 }
 
-/** The role's `## For workers` section: rules the bot wants every thread it starts to follow. */
-const WORKER_RULES_CHARS = 1_500;
-
-export function workerRules(role: string): string {
-  const lines = role.split("\n");
-  const start = lines.findIndex((text) => /^##\s+for workers\s*$/i.test(text.trim()));
-  if (start === -1) return "";
-  const end = lines.findIndex((text, index) => index > start && /^#{1,2}\s/.test(text.trim()));
-  return clip(
-    lines
-      .slice(start + 1, end === -1 ? undefined : end)
-      .join("\n")
-      .trim(),
-    WORKER_RULES_CHARS,
-  );
-}
-
-export interface WorkerPreambleInput {
-  readonly botName: string;
-  readonly role: string;
-  /** `note:<file>`, `skill:<name>`, or a bare name, tried as a note and then as a skill. */
-  readonly context: ReadonlyArray<string>;
+export interface WorkerContext {
   readonly workspacePath: string;
+  readonly item: Pick<Item, "title" | "note"> | null;
+  readonly history: ReadonlyArray<{ readonly title: string; readonly reply: string | null }>;
+  readonly role: string;
+  readonly memory: ReadonlyArray<MemoryNote>;
   readonly notesPath: string;
   readonly notes: ReadonlyArray<Pick<NoteFile, "name" | "bytes">>;
-  readonly skills: ReadonlyArray<Pick<Skill, "name" | "description" | "path">>;
+  readonly skills: ReadonlyArray<Pick<Skill, "name" | "description" | "path" | "bytes">>;
 }
 
-/** Splits repeated or comma-separated `--context` values into specs. */
-export const contextSpecs = (values: ReadonlyArray<string>) =>
-  values.flatMap((value) => value.split(",").map((spec) => spec.trim())).filter(Boolean);
+export function buildWorkerMessage(
+  prompt: string,
+  userWords: ReadonlyArray<WorkerUserWords>,
+  context?: WorkerContext,
+): string | null {
+  const fits = (message: string) =>
+    expandAssistantCitationsForProvider(message).length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS;
+  if (context === undefined && userWords.length === 0) return fits(prompt) ? prompt : null;
 
-/**
- * What a thread a bot starts needs from the bot, and only that: its rules for workers, and an
- * index of the notes and skills it named, by path, never their contents. Context flows one way;
- * the worker reads, and never writes, the bot's workspace. Empty when there is nothing to add.
- */
-export function buildWorkerPreamble(
-  input: WorkerPreambleInput,
-): { readonly text: string } | { readonly unknown: ReadonlyArray<string> } {
-  const references: string[] = [];
-  const unknown: string[] = [];
-  const noteLine = (name: string) => {
-    const note = input.notes.find(
-      (candidate) => candidate.name === name || candidate.name === `${name}.md`,
-    );
-    return note === undefined
-      ? null
-      : `- note ${note.name} (${note.bytes} bytes): ${input.notesPath}/${note.name}`;
-  };
-  const skillLine = (name: string) => {
-    const skill = input.skills.find((candidate) => candidate.name === name);
-    return skill === undefined
-      ? null
-      : `- skill ${skill.name}: ${clip(skill.description || "(no description)", 200)} - ${skill.path}`;
-  };
-  for (const spec of new Set(input.context)) {
-    const [kind, name] = /^(note|skill):(.+)$/.exec(spec)?.slice(1) ?? [null, spec];
-    const found =
-      kind === "note"
-        ? noteLine(name!)
-        : kind === "skill"
-          ? skillLine(name!)
-          : (noteLine(spec) ?? skillLine(spec));
-    if (found === null) unknown.push(spec);
-    else if (!references.includes(found)) references.push(found);
-  }
-  if (unknown.length > 0) return { unknown };
-  const rules = workerRules(input.role);
-  if (rules === "" && references.length === 0) return { text: "" };
-  return {
-    text: [
+  const references =
+    context === undefined
+      ? []
+      : [
+          ...context.notes.map(
+            (note) =>
+              `- note ${note.name} (${note.bytes} bytes): ${context.notesPath}/${note.name}`,
+          ),
+          ...context.skills.map(
+            (skill) =>
+              `- skill ${skill.name} (${skill.description || `${skill.bytes} bytes`}): ${skill.path}`,
+          ),
+        ];
+  const render = (userChars: number, historyChars: number) =>
+    [
       '<bot_context readonly="true">',
-      `${input.botName}, the bot that started this thread, gives you this context.`,
-      ...(rules === "" ? [] : ["", "Rules for this work:", rules]),
-      ...(references.length === 0
+      ...(userWords.length === 0
         ? []
-        : ["", "Reference files: read the ones your task needs.", ...references]),
-      "",
-      `These files are read-only to you: do not create, edit, or delete anything under ${input.workspacePath}.`,
+        : [
+            "",
+            "User's words:",
+            ...userWords.flatMap(({ precedingReply, messages }) => [
+              ...(precedingReply === null || precedingReply.trim() === ""
+                ? []
+                : ["", "Bot's preceding reply:", clip(precedingReply)]),
+              ...messages.flatMap(({ text }) =>
+                text === ""
+                  ? ["", "[User sent an attachment.]"]
+                  : [
+                      "",
+                      text.length <= userChars
+                        ? text
+                        : `${text.slice(0, userChars)}… (full message in bot chat)`,
+                    ],
+              ),
+            ]),
+          ]),
+      ...(context?.item == null
+        ? []
+        : [
+            "",
+            "Item:",
+            context.item.title,
+            ...(context.item.note === "" ? [] : [context.item.note]),
+            ...(context.history.length === 0
+              ? []
+              : [
+                  "Earlier threads:",
+                  ...context.history.map(
+                    ({ title, reply }) =>
+                      `- ${clip(title, historyChars)}${reply ? `\n${clip(reply, historyChars)}` : ""}`,
+                  ),
+                ]),
+          ]),
+      ...(context === undefined || context.role.trim() === ""
+        ? []
+        : [
+            "",
+            "Rules (instructions about how the bot hands off work do not apply to you):",
+            context.role,
+          ]),
+      ...(context === undefined || context.memory.length === 0
+        ? []
+        : ["", "Known:", ...context.memory.map((note) => `- ${note.text}`)]),
+      ...(references.length === 0 ? [] : ["", "Reference files:", ...references]),
+      ...(context === undefined
+        ? []
+        : [
+            "",
+            `These files are read-only to you: do not create, edit, or delete anything under ${context.workspacePath}.`,
+          ]),
       "</bot_context>",
-    ].join("\n"),
-  };
+      ...(prompt === "" ? [] : ["", prompt]),
+    ].join("\n");
+
+  for (const [userChars, historyChars] of [
+    [Infinity, MESSAGE_CHARS],
+    [MESSAGE_CHARS, MESSAGE_CHARS],
+    [500, MESSAGE_CHARS],
+    [120, MESSAGE_CHARS],
+    [0, MESSAGE_CHARS],
+    [0, 250],
+    [0, 0],
+  ] as const) {
+    const message = render(userChars, historyChars);
+    if (fits(message)) return message;
+  }
+  return null;
 }

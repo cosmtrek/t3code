@@ -1071,13 +1071,16 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
 const replyOf = Effect.fn("ForkBot.replyOf")(function* (
   projectId: string,
   threadId: string,
-  runId: string,
+  runId?: string,
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const records = yield* threads.getProjectThreadRecords(
     { projectId: ProjectId.make(projectId), threadId: ThreadId.make(threadId) },
     ["messages"],
-    { messageRunIds: [RunId.make(runId)], messageRoles: ["assistant"] },
+    {
+      messageRoles: ["assistant"],
+      ...(runId === undefined ? {} : { messageRunIds: [RunId.make(runId)] }),
+    },
   );
   const last = records.messages
     .filter((message) => message.text.trim() !== "")
@@ -1494,7 +1497,6 @@ const SettingsInput = Schema.Struct({
   modelSelection: Schema.optional(Schema.Unknown),
   settings: Schema.Struct({
     turnsPerDay: Schema.Number,
-    maxThreads: Schema.Number,
     runtimeMode: Schema.optional(RuntimeMode),
     /** Left out keeps it; null runs its threads on its own model. */
     threadModel: Schema.optional(Schema.NullOr(Schema.Unknown)),
@@ -1518,13 +1520,10 @@ const saveSettings = Effect.fn("ForkBot.saveSettings")(function* (input: unknown
   const decoded = yield* decode(SettingsInput, input);
   const bot = yield* requireBot(decoded.botId);
   const store = yield* runtime.store;
-  const { turnsPerDay, maxThreads } = decoded.settings;
+  const { turnsPerDay } = decoded.settings;
   const runtimeMode = decoded.settings.runtimeMode ?? bot.settings.runtimeMode;
   if (!Number.isInteger(turnsPerDay) || turnsPerDay < 1 || turnsPerDay > 10_000) {
     return yield* badRequest("Give 1 to 10,000 turns a day.", "turnsPerDay");
-  }
-  if (!Number.isInteger(maxThreads) || maxThreads < 1 || maxThreads > 50) {
-    return yield* badRequest("Give 1 to 50 threads at once.", "maxThreads");
   }
   const name = decoded.name?.trim() ?? bot.name;
   if (name === "" || name.length > NAME_CHARS) {
@@ -1576,7 +1575,6 @@ const saveSettings = Effect.fn("ForkBot.saveSettings")(function* (input: unknown
   }
   const settings: BotSettings = {
     turnsPerDay,
-    maxThreads,
     runtimeMode,
     threadModel,
     connectors,
