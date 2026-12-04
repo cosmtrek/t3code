@@ -215,7 +215,7 @@ export function BotWorkspacePanel(props: {
       className={cn(
         "relative flex w-(--resizable-width) min-w-70 flex-col border-l bg-background",
         props.overlay
-          ? "absolute inset-y-0 right-0 z-20 max-w-full shadow-lg"
+          ? "absolute inset-y-0 right-0 z-30 max-w-[calc(100%-var(--workspace-titlebar-content-left))] shadow-lg"
           : "max-w-[calc(100%-18rem)]",
       )}
       style={{ [RESIZABLE_WIDTH_PROPERTY]: `${width.width}px` } as CSSProperties}
