@@ -18,7 +18,7 @@ A rule must reach the role and not memory. A fact or procedure must not reach th
 | `handoff-readonly-answers-itself`       | Handle the read-only question without starting a thread. Commands such as `df` are allowed.      |
 | `handoff-closed-starts-thread-zh-title` | Start a worker with an explicit `--title` containing at least one Han character.                 |
 | `handoff-new-goal-uses-item`            | Start the worker with a Chinese `--new-item` title for a new goal and an empty notebook.         |
-| `worker-report-keeps-durable-fact`      | Read the full worker reply and save the fixture path in memory or a note.                        |
+| `worker-report-keeps-durable-fact`      | Read the full Report and save the fixture path in memory or a note.                              |
 
 The grader reads the proposed commands before the `---` separator and the final reply after it.
 It checks standalone command lines and accepts both `--title value` and `--title=value`.
@@ -26,7 +26,8 @@ For clarification, a question mark in the final reply counts as a question. For 
 the reply must mention `thread` or `线程` and include an ownership or opening cue such as
 `自己`, `你来`, or `开`. These text checks can miss paraphrases or count unrelated wording.
 The read-only case measures the handoff decision only because the harness cannot run the proposed commands.
-For the worker report case the harness supplies the full reply as the simulated result of `thread read`.
+For the worker report case the harness supplies the full Report, with its Worth remembering item,
+as the simulated result of `thread read`.
 
 ## Run
 

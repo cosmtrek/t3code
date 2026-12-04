@@ -246,8 +246,8 @@ clears, and the current turn's inputs.
 
 The routine list in the packet shows schedules and titles. A due event carries the routine ID and
 the prompt as it was when the routine fired, and `routine list` shows the current prompt. Thread
-completion events give a short excerpt of the last reply. The bot can use `thread read <id>` to
-read a worker's `Worth remembering` section in full and distill durable findings into its notebook.
+completion events quote the worker's Report. The bot uses `thread read <id>` if the Report is cut
+and distills the durable findings from its Worth remembering item into memory, notes, or skills.
 
 Bots write their own skills with their shell, as they write notes; the user does not pick them.
 The packet lists each skill's name, description, and path, the bot's own before shared ones, and
@@ -319,9 +319,9 @@ no original message IDs to recover. A plain send carries the user messages from 
 The bot's brief describes the goal and what done looks like. Requirements come from the user's
 words. Anything the bot adds is a suggestion the worker can overrule. The worker ends its final
 reply with a `## Report` in the user's language, covering status, changes and links, verification
-and evidence, unverified work, decisions beyond the brief, and questions for the user. The worker
-gets a read-only reference index and keeps its work outside the bot's workspace. The bot's
-token and CLI are never passed to the worker.
+and evidence, unverified work, decisions beyond the brief, questions for the user, and an optional
+Worth remembering item for durable facts. The worker gets a read-only reference index and keeps
+its work outside the bot's workspace. The bot's token and CLI are never passed to the worker.
 
 Prompts go on stdin (`-` with a quoted heredoc) or through `--prompt-file`, which the CLI reads
 and sends as stdin. As shell arguments, backticked names and `$(...)` are run by the shell and

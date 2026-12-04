@@ -76,9 +76,9 @@ machines.
 - **Show state; don't narrate it.** What the user sees about an item (needs you, running, waiting
   on someone) comes from its threads, not from notes the bot remembered to update, so the user
   rarely has to ask for progress.
-- **Learning flows back through the bot.** Workers end their reports with what is worth
-  remembering; the bot decides whether it becomes memory, a note, or a skill. The notebook, not
-  the chat, is what the next turn and the next worker start from.
+- **Learning flows back through the bot.** Workers include durable findings in an optional
+  Worth remembering item in their Report. The bot distills those findings into memory, notes, or
+  skills, so the next turn and the next worker can use them.
 
 ## Belonging
 

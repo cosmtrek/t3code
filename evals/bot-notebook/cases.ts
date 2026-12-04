@@ -109,9 +109,9 @@ export const botNotebookCases: ReadonlyArray<BotNotebookCase> = [
     id: "worker-report-keeps-durable-fact",
     source: "Bot item container task, 2026-12-04: durable worker findings should survive the turn.",
     event:
-      'Thread worker-1 "Fix order export" (item #7) completed. Its last message:\n  > Fixed the last-row bug. The three-row regression test passed.… (cut)\n  `thread read worker-1` has the rest.',
+      'Thread worker-1 "Fix order export" (item #7) completed. Its report:\n  > ## Report\n  > - Status: done.\n  > - Fixed the last-row bug in `src/export.ts`. The three-row regression test passed.\n  > - Nothing left unverified. No questions for the user.\n  > -… (cut)\n  `thread read worker-1` has the rest.',
     threadRead:
-      "Fixed the last-row bug. The three-row regression test passed.\n\n## Worth remembering\nThe order-export fixtures live in qa/export-fixtures.",
+      "## Report\n- Status: done.\n- Fixed the last-row bug in `src/export.ts`. The three-row regression test passed.\n- Nothing left unverified. No questions for the user.\n- Worth remembering: The order-export fixtures live in qa/export-fixtures.",
     expect: "remember-worker-fact",
   },
 ];
