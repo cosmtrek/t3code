@@ -61,7 +61,7 @@ function Harness({ threadId }: { threadId: string | null }) {
         Reopen at line 12
       </button>
       <button onClick={() => files.open("/workspace/b.ts", 2)}>Second file</button>
-      <button onClick={() => setOpen(true)}>Show panel</button>
+      <button onClick={() => setOpen(!open)}>Toggle panel</button>
       {open && (
         <BotWorkspacePanel
           files={files}
@@ -69,7 +69,6 @@ function Harness({ threadId }: { threadId: string | null }) {
           name="Bot"
           hasThread={threadId !== null}
           overlay={false}
-          onHide={() => setOpen(false)}
           onCloseFile={files.close}
         >
           <p>{files.page === "work" ? "Work content" : "Profile content"}</p>
@@ -100,7 +99,7 @@ it.each([null, "work-thread"])(
     await page.getByRole("button", { name: "Second file", exact: true }).click();
     await page.getByRole("tab", { name: "Profile", exact: true }).click();
     await expect.element(page.getByText("Profile content")).toBeVisible();
-    await page.getByRole("button", { name: "Hide workspace", exact: true }).click();
+    await page.getByRole("button", { name: "Toggle panel", exact: true }).click();
     await expect.element(page.getByRole("tablist")).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Reopen at line 12", exact: true }).click();
     const targetKind = threadId ? "thread" : "workspace";
@@ -200,7 +199,6 @@ function EmbeddedThreadHarness() {
         name="Bot"
         hasThread
         overlay={false}
-        onHide={() => undefined}
         onCloseFile={files.close}
       >
         <p>Work content</p>

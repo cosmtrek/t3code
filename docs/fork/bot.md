@@ -263,8 +263,9 @@ Every bot has a pause switch and a budget (turns per day, retries per step). How
 at once is the bot's call, guided by its role ("one at a time on this machine"), not a setting.
 A paused bot keeps its events and runs nothing until resumed.
 
-Settings let you choose the permission mode, set the daily turn limit, and configure chat channels.
-To stop a bot, pause it.
+On the web, click the bot's name to open Workspace on Profile. Use the identity card to rename
+or pause the bot or open its work thread. Expand Settings to change models, permissions, the daily
+turn limit, or connectors, or to delete the bot. The top-right panel toggle opens and closes Workspace.
 
 ## Ownership
 

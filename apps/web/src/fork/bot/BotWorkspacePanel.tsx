@@ -10,7 +10,6 @@ import {
   MessageSquareIcon,
   CircleUserRoundIcon,
   ListTodoIcon,
-  PanelRightIcon,
   XIcon,
 } from "lucide-react";
 import { isHostPath } from "@t3tools/shared/path";
@@ -38,7 +37,6 @@ import {
 import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
 import { useNavigate } from "@tanstack/react-router";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../../components/ui/tooltip";
-import { Toggle } from "../../components/ui/toggle";
 import { ScrollArea } from "../../components/ui/scroll-area";
 
 // Matches the chat right panel's tabs so both panels share one header look.
@@ -95,7 +93,7 @@ export function useBotWorkspace(
   const localThread = savedThread && !("viaEnvironmentId" in savedThread) ? savedThread : null;
   const threadShell = useThreadShell(localThread);
   const shellStatus = useEnvironmentShellStatus(localThread?.environmentId ?? null);
-  const { surface, page, threadTab, doneShown } = withoutMissingThread(
+  const { surface, page, threadTab, doneShown, settingsShown } = withoutMissingThread(
     saved,
     restored && localThread !== null && shellStatus === "live" && threadShell === null,
   );
@@ -134,9 +132,7 @@ export function useBotWorkspace(
     selected,
     page,
     pageSelected: selected === null && activeThread === null,
-    /** Shows the requested workspace page, or the page last shown. */
-    showPage: (next?: BotWorkspaceTab) =>
-      update(next ? { surface: "page", page: next } : { surface: "page" }),
+    showPage: (next: BotWorkspaceTab) => update({ surface: "page", page: next }),
     threadTab,
     threadShell,
     activeThread,
@@ -149,6 +145,8 @@ export function useBotWorkspace(
       update({ threadTab: null, ...(surface === "thread" ? { surface: "page" } : {}) }),
     doneShown,
     setDoneShown: (shown: boolean) => update({ doneShown: shown }),
+    settingsShown,
+    setSettingsShown: (shown: boolean) => update({ settingsShown: shown }),
     open: (path: string, line?: number) => {
       useRightPanelStore
         .getState()
@@ -179,7 +177,6 @@ export function BotWorkspacePanel(props: {
   readonly name: string;
   readonly hasThread: boolean;
   readonly overlay: boolean;
-  readonly onHide: () => void;
   readonly onCloseFile: (id: string) => void;
   readonly children: ReactNode;
 }) {
@@ -224,7 +221,10 @@ export function BotWorkspacePanel(props: {
       style={{ [RESIZABLE_WIDTH_PROPERTY]: `${width.width}px` } as CSSProperties}
     >
       <RightPanelResizeHandle handlers={width.handlers} label={"Resize workspace"} />
-      <PaneHeader edge="detail" className="pr-3">
+      <PaneHeader
+        edge="detail"
+        className="pr-(--workspace-controls-right) after:w-8 after:shrink-0 wco:pr-(--workspace-controls-right)"
+      >
         <ScrollArea
           ref={attachTabStrip}
           radius="none"
@@ -343,23 +343,6 @@ export function BotWorkspacePanel(props: {
             <ExternalLinkIcon />
           </IconAction>
         ) : null}
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Toggle
-                className="shrink-0 [-webkit-app-region:no-drag]"
-                pressed
-                onPressedChange={props.onHide}
-                aria-label={"Hide workspace"}
-                variant="ghost"
-                size="sm"
-              />
-            }
-          >
-            <PanelRightIcon className="size-4" />
-          </TooltipTrigger>
-          <TooltipPopup side="bottom">{"Hide workspace"}</TooltipPopup>
-        </Tooltip>
       </PaneHeader>
       {activeThread ? (
         linked ? (

@@ -12,6 +12,7 @@ export interface BotWorkspaceView {
   readonly page: BotWorkspaceTab;
   readonly threadTab: BotThreadTarget | null;
   readonly doneShown: boolean;
+  readonly settingsShown: boolean;
 }
 
 export const DEFAULT_BOT_WORKSPACE_VIEW: BotWorkspaceView = {
@@ -19,6 +20,7 @@ export const DEFAULT_BOT_WORKSPACE_VIEW: BotWorkspaceView = {
   page: "work",
   threadTab: null,
   doneShown: false,
+  settingsShown: false,
 };
 
 interface BotWorkspaceStore {
@@ -54,7 +56,11 @@ export const useBotWorkspaceStore = create<BotWorkspaceStore>()(
           byBot: Object.fromEntries(
             Object.entries(saved?.byBot ?? current.byBot).map(([key, view]) => [
               key,
-              { ...view, page: view.page === "profile" ? "profile" : "work" },
+              {
+                ...view,
+                page: view.page === "profile" ? "profile" : "work",
+                settingsShown: view.settingsShown ?? false,
+              },
             ]),
           ),
         };

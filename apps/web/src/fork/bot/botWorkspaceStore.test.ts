@@ -7,12 +7,15 @@ it("restores saved tabs with a Work fallback and preserves the panel state", asy
   const previous = useBotWorkspaceStore.getState().byBot;
   try {
     const savedView = { ...DEFAULT_BOT_WORKSPACE_VIEW, surface: "file", doneShown: true } as const;
+    const { settingsShown: _settingsShown, ...legacyView } = savedView;
     await storage!.setItem(name!, {
       state: {
         byBot: Object.fromEntries(
           ["items", "library", "unknown", "work", "profile"].map((page) => [
             page,
-            { ...savedView, page },
+            page === "profile"
+              ? { ...savedView, page, settingsShown: true }
+              : { ...legacyView, page },
           ]),
         ),
       },
@@ -25,7 +28,7 @@ it("restores saved tabs with a Work fallback and preserves the panel state", asy
       library: { ...savedView, page: "work" },
       unknown: { ...savedView, page: "work" },
       work: { ...savedView, page: "work" },
-      profile: { ...savedView, page: "profile" },
+      profile: { ...savedView, page: "profile", settingsShown: true },
     });
   } finally {
     useBotWorkspaceStore.setState({ byBot: previous });

@@ -22,7 +22,6 @@ import {
   CircleUserRoundIcon,
   ClockIcon,
   QuoteIcon,
-  EllipsisIcon,
   ExternalLinkIcon,
   FileTextIcon,
   InboxIcon,
@@ -32,7 +31,6 @@ import {
   PencilIcon,
   PlayIcon,
   PlusIcon,
-  SettingsIcon,
   Trash2Icon,
 } from "lucide-react";
 import {
@@ -90,7 +88,7 @@ import {
   SettingsRow,
 } from "../../components/settings/settingsLayout";
 import { Input } from "../../components/ui/input";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import {
   Select,
   SelectItem,
@@ -98,7 +96,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../components/ui/select";
-import { SidebarInset } from "../../components/ui/sidebar";
+import { SidebarInset, useMobileSidebarSheetMounted } from "../../components/ui/sidebar";
 import {
   NumberField,
   NumberFieldDecrement,
@@ -112,6 +110,7 @@ import { tickTextContent } from "../../lib/tickTextContent";
 import { Switch } from "../../components/ui/switch";
 import { Textarea } from "../../components/ui/textarea";
 import { WorkEntryIcon } from "../../components/chat/TimelineToolActivityIcon";
+import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -130,14 +129,23 @@ import {
   useEnvironmentMachines,
   useEnvironments,
 } from "../../state/environments";
-import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import {
+  EMPTY_SERVER_PROVIDERS,
+  primaryServerKeybindingsAtom,
+  serverEnvironment,
+} from "../../state/server";
+import { PanelLayoutControls } from "../../components/chat/PanelLayoutControls";
+import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { isElectron } from "../../env";
+import { resolveShortcutCommand, shortcutLabelForCommand } from "../../keybindings";
+import { isTerminalFocused } from "../../lib/terminalFocus";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import { forkRequest } from "../forkApiAccess";
 import { DelegateModelPicker } from "../inbox/DelegateDialog";
 import { SIDEBAR_STATUS } from "../inbox/DelegationPane";
 import { IconAction } from "../inbox/IconAction";
 import { Collapsed, useShownRows } from "../ui/disclosure";
-import { CARD, CARD_ROW, LIST_ROW, PILL, SURFACE } from "../ui/styles";
+import { CARD, CARD_ROW, INLINE_ACTION, LIST_ROW, PILL, SURFACE } from "../ui/styles";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { PaneHeader } from "../inbox/PaneHeader";
 import { formatSpan, useFormatTimestamp } from "../presentation";
@@ -190,7 +198,7 @@ import { BotComposer, type BotComposerHandle } from "./BotComposer";
 import { BotAvatar } from "./BotAvatar";
 import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFormat";
 import { formatBotRoutineTime } from "./botSchedule";
-import { openFullBotThread, shouldOpenBotWorkspace } from "./botWorkspacePanelActions";
+import { openFullBotThread } from "./botWorkspacePanelActions";
 import { BotMessageAttachments } from "./BotMessageAttachments";
 import { revealCitedText } from "./revealCitedText";
 
@@ -618,13 +626,15 @@ export function BotChat({
   const [pending, setPending] = useState<ReadonlyArray<PendingBotMessage>>([]);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [editingSettings, setEditingSettings] = useState(false);
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
   // Wide screens remember the choice; narrow ones float it over the chat, closed until asked.
   const wide = useMediaQuery("xl");
   const [workspaceHidden, setWorkspaceHidden] = useState(
     () => readStored(WORKSPACE_STORAGE_KEY) === "hidden",
   );
   const [workspaceFloating, setWorkspaceFloating] = useState(false);
+  const [fileOpenedOverlay, setFileOpenedOverlay] = useState(false);
   const workspaceOpen = wide ? !workspaceHidden : workspaceFloating;
   const setWorkspaceOpen = (next: boolean) => {
     if (!wide) return setWorkspaceFloating(next);
@@ -632,6 +642,36 @@ export function BotChat({
     store(WORKSPACE_STORAGE_KEY, next ? "shown" : "hidden");
   };
   const data = detail.data;
+  const toggleWorkspace = () => {
+    setWorkspaceOpen(!workspaceOpen);
+    setFileOpenedOverlay(false);
+  };
+  const toggleWorkspaceFromShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (!data || mobileSidebarSheetMounted) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) toggleWorkspace();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the workspace panel shortcut
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isCommandPaletteOpen()) return;
+      const command = resolveShortcutCommand(event, keybindings, {
+        context: {
+          terminalFocus: isTerminalFocused(),
+          terminalOpen: false,
+          previewFocus: false,
+          previewOpen: false,
+          modelPickerOpen: false,
+          isWeb: !isElectron,
+          isDesktop: isElectron,
+        },
+      });
+      if (command === "rightPanel.toggle") toggleWorkspaceFromShortcut(event);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [keybindings]);
   const paging = useBotChatPaging(environmentId, botId, data, forkRequest);
   const { beforeSeq, loadOlder } = paging;
   const [chatStart, setChatStart] = useState<HTMLDivElement | null>(null);
@@ -667,13 +707,12 @@ export function BotChat({
   const embeddedProfile = embeddedBotWorkspace(data);
   const profile = useForkResource<BotWorkspace>(
     environmentId,
-    data && !embeddedProfile && (editingSettings || (workspaceOpen && files.pageSelected))
+    data && !embeddedProfile && workspaceOpen && files.pageSelected
       ? `/bots/profile?botId=${encodeURIComponent(botId)}`
       : null,
     (event) => invalidatesBot(event, botId, "profile"),
   );
   const profileData = embeddedProfile ?? profile.data;
-  const [fileOpenedOverlay, setFileOpenedOverlay] = useState(false);
   const openFileInPanel = (path: string, line?: number) => {
     if (!wide && !workspaceOpen) setFileOpenedOverlay(true);
     files.open(path, line);
@@ -721,12 +760,17 @@ export function BotChat({
   };
 
   const setPaused = async (paused: boolean) => {
-    setError(null);
     try {
       await forkRequest(environmentId, "/bots/pause", { method: "POST", body: { botId, paused } });
+      await detail.refresh();
+      return null;
     } catch (cause) {
-      setError(errorText(cause));
+      return errorText(cause);
     }
+  };
+  const resumeFromChat = async () => {
+    setError(null);
+    setError(await setPaused(false));
   };
 
   // A citation links to a thread; here its source is a post in this chat.
@@ -761,22 +805,54 @@ export function BotChat({
     </IconAction>
   ) : null;
 
+  const openPanelControls = (
+    <div
+      className={cn(
+        "absolute top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] z-50 mr-px flex h-[var(--workspace-topbar-height)] items-center gap-1 [-webkit-app-region:no-drag]",
+        mobileSidebarSheetMounted && "hidden",
+      )}
+      data-workspace-titlebar-controls
+    >
+      <PanelLayoutControls
+        showTerminalControl={false}
+        showThreadPanelControl={false}
+        terminalAvailable={false}
+        terminalOpen={false}
+        terminalShortcutLabel={null}
+        threadPanelOpen={false}
+        threadPanelPresentation="inline"
+        threadPanelShortcutLabel={null}
+        onToggleThreadPanel={() => undefined}
+        rightPanelAvailable={data !== null}
+        rightPanelOpen={data !== null && workspaceOpen}
+        rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
+        onToggleTerminal={() => undefined}
+        onToggleRightPanel={toggleWorkspace}
+      />
+    </div>
+  );
+
   return (
     <>
+      {openPanelControls}
       <section className="flex min-w-72 flex-1 flex-col">
-        <PaneHeader edge="list">
+        <PaneHeader
+          edge="list"
+          className={cn(
+            (!wide || !workspaceOpen) && "pr-(--workspace-controls-right) after:w-8 after:shrink-0",
+          )}
+        >
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {data ? (
               <>
                 <h2 className="min-w-0 max-w-full">
                   <button
                     type="button"
-                    aria-expanded={workspaceOpen && files.pageSelected}
+                    aria-expanded={workspaceOpen && files.pageSelected && files.page === "profile"}
                     onClick={() => {
-                      const open = shouldOpenBotWorkspace(workspaceOpen, files.pageSelected);
-                      files.showPage();
+                      files.showPage("profile");
                       setFileOpenedOverlay(false);
-                      setWorkspaceOpen(open);
+                      setWorkspaceOpen(true);
                     }}
                     className="flex max-w-full cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-sm font-medium transition-colors duration-120 hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   >
@@ -788,31 +864,6 @@ export function BotChat({
               </>
             ) : null}
           </div>
-          <Menu>
-            <MenuTrigger
-              render={<Button size="icon-xs" variant="ghost" aria-label="Bot actions" />}
-            >
-              <EllipsisIcon />
-            </MenuTrigger>
-            <MenuPopup align="end">
-              <MenuItem
-                disabled={workThreadRef === null}
-                {...(workThreadRef ? trigger((intent) => openThread(workThreadRef, intent)) : {})}
-              >
-                <ExternalLinkIcon />
-                Work thread
-              </MenuItem>
-              <MenuSeparator />
-              <MenuItem disabled={!data} onClick={() => setEditingSettings(true)}>
-                <SettingsIcon />
-                Settings
-              </MenuItem>
-              <MenuItem disabled={!data} onClick={() => void setPaused(!data?.bot.paused)}>
-                {data?.bot.paused ? <PlayIcon /> : <PauseIcon />}
-                {data?.bot.paused ? "Resume" : "Pause"}
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
         </PaneHeader>
         <AssistantSelectionToolbar
           viewport={chatViewport}
@@ -938,7 +989,7 @@ export function BotChat({
                 <button
                   type="button"
                   className={cn(PILL, "shrink-0")}
-                  onClick={() => void setPaused(false)}
+                  onClick={() => void resumeFromChat()}
                 >
                   Resume
                 </button>
@@ -962,10 +1013,6 @@ export function BotChat({
           name={data.bot.name}
           hasThread={workThreadId !== null}
           overlay={!wide}
-          onHide={() => {
-            setWorkspaceOpen(false);
-            setFileOpenedOverlay(false);
-          }}
           onCloseFile={(id) => {
             if (files.close(id) === 0 && !wide && fileOpenedOverlay && files.threadTab === null) {
               setWorkspaceOpen(false);
@@ -983,41 +1030,35 @@ export function BotChat({
               onOpenFile={(path) => files.open(path)}
               doneShown={files.doneShown}
               onDoneShownChange={files.setDoneShown}
+              profileControls={{
+                bot: { ...data.bot, ...profileData.bot },
+                workThreadAction: workThreadRef ? (
+                  <button
+                    type="button"
+                    aria-label="Open work thread"
+                    className={cn(
+                      INLINE_ACTION,
+                      "inline-flex shrink-0 items-center gap-1 rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    )}
+                    {...trigger((intent) => openThread(workThreadRef, intent))}
+                  >
+                    Work thread
+                    <ExternalLinkIcon aria-hidden className="size-3" />
+                  </button>
+                ) : null,
+                settingsShown: files.settingsShown,
+                onSettingsShownChange: files.setSettingsShown,
+                onPause: setPaused,
+                onDelete: () => setDeleting(true),
+                onSaved: async () => {
+                  await Promise.all([detail.refresh(), profile.refresh()]);
+                },
+              }}
             />
           ) : (
             <BotProfileStatus profile={profile} />
           )}
         </BotWorkspacePanel>
-      ) : null}
-      {editingSettings && data ? (
-        profileData ? (
-          <SettingsDialog
-            key={data.bot.id}
-            environmentId={environmentId}
-            bot={{ ...data.bot, ...profileData.bot }}
-            onDelete={() => {
-              setEditingSettings(false);
-              setDeleting(true);
-            }}
-            onClose={() => setEditingSettings(false)}
-          />
-        ) : (
-          <Dialog
-            open
-            onOpenChange={(open) => {
-              if (!open) setEditingSettings(false);
-            }}
-          >
-            <DialogPopup>
-              <DialogHeader>
-                <DialogTitle>Settings</DialogTitle>
-              </DialogHeader>
-              <DialogPanel>
-                <BotProfileStatus profile={profile} />
-              </DialogPanel>
-            </DialogPopup>
-          </Dialog>
-        )
       ) : null}
       {deleting && data ? (
         <DeleteBotDialog
@@ -1046,12 +1087,10 @@ function BotHeaderDetails({
       : undefined;
   const machine = useEnvironmentMachines().get(environmentId) ?? "server";
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const entries = deriveProviderInstanceEntries(config?.providers ?? EMPTY_SERVER_PROVIDERS);
-  const selection = data.bot.modelSelection;
-  const entry = entries.find((candidate) => candidate.instanceId === selection.instanceId);
-  const badge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
-  const model = entry?.models.find((candidate) => candidate.slug === selection.model);
-  const modelLabel = model ? getTriggerDisplayModelName(model, entry?.driverKind) : selection.model;
+  const { entry, badge, label } = botModelPresentation(
+    config?.providers ?? EMPTY_SERVER_PROVIDERS,
+    data.bot.modelSelection,
+  );
   return (
     <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs whitespace-nowrap text-muted-foreground">
       {environment ? (
@@ -1073,12 +1112,22 @@ function BotHeaderDetails({
           iconClassName="size-3 shrink-0 opacity-60"
         />
       ) : null}
-      <span className="min-w-0 truncate">
-        {badge && entry ? `${modelLabel} · ${entry.displayName}` : modelLabel}
-      </span>
+      <span className="min-w-0 truncate">{label}</span>
       {data.bot.paused ? <span className="shrink-0">· Paused</span> : null}
     </div>
   );
+}
+
+function botModelPresentation(
+  providers: Parameters<typeof deriveProviderInstanceEntries>[0],
+  selection: ModelSelection,
+) {
+  const entries = deriveProviderInstanceEntries(providers);
+  const entry = entries.find((candidate) => candidate.instanceId === selection.instanceId);
+  const badge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
+  const model = entry?.models.find((candidate) => candidate.slug === selection.model);
+  const modelLabel = model ? getTriggerDisplayModelName(model, entry?.driverKind) : selection.model;
+  return { entry, badge, label: badge ? `${modelLabel} · ${entry.displayName}` : modelLabel };
 }
 
 /** The bot at work, as the thread timeline's working row, with its latest step under it. */
@@ -1360,31 +1409,39 @@ function WorkspaceSection({
             type="button"
             onClick={() => onCollapsedChange(!collapsed)}
             aria-expanded={!collapsed}
-            className="group/fold flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-3.5 text-left text-xs font-medium text-muted-foreground outline-none transition-colors duration-120 hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            className="group/fold flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-3.5 text-left text-xs font-medium text-muted-foreground outline-none transition-colors duration-120 group-data-[profile]/workspace:pl-11.5 hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <span className="flex min-w-0 flex-1">{heading}</span>
             {/* Both share one cell, so the title keeps its width when the arrow replaces the count. */}
             <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end">
-              <span className="col-start-1 row-start-1 font-normal text-muted-foreground/70 tabular-nums group-hover/fold:invisible group-focus-visible/fold:invisible pointer-coarse:invisible">
-                {count}
-              </span>
+              {count === undefined ? null : (
+                <span className="col-start-1 row-start-1 font-normal text-muted-foreground/70 tabular-nums group-hover/fold:invisible group-focus-visible/fold:invisible pointer-coarse:invisible">
+                  {count}
+                </span>
+              )}
               <ChevronDownIcon
                 aria-hidden
                 className={cn(
-                  "invisible col-start-1 row-start-1 size-3.5 group-hover/fold:visible group-focus-visible/fold:visible pointer-coarse:visible",
+                  "col-start-1 row-start-1 size-3.5",
+                  count !== undefined &&
+                    "invisible group-hover/fold:visible group-focus-visible/fold:visible pointer-coarse:visible",
                   collapsed && "-rotate-90",
                 )}
               />
             </span>
           </button>
         ) : (
-          <h3 className="flex min-w-0 flex-1 px-3.5 text-xs font-medium text-muted-foreground">
+          <h3 className="flex min-w-0 flex-1 px-3.5 text-xs font-medium text-muted-foreground group-data-[profile]/workspace:pl-11.5">
             {heading}
           </h3>
         )}
-        {action}
+        {action ? <div className="flex group-data-[profile]/workspace:pr-3.5">{action}</div> : null}
       </div>
-      {collapsed ? null : card ? <div className={SURFACE}>{children}</div> : children}
+      {collapsed ? null : card ? (
+        <div className={cn(SURFACE, "group-data-[profile]/workspace:pl-11.5")}>{children}</div>
+      ) : (
+        children
+      )}
     </section>
   );
 }
@@ -1596,6 +1653,7 @@ function WorkspaceContent({
   onOpenFile,
   doneShown,
   onDoneShownChange,
+  profileControls,
 }: {
   readonly view: BotWorkspaceTab;
   readonly environmentId: EnvironmentId;
@@ -1606,6 +1664,7 @@ function WorkspaceContent({
   readonly onOpenFile: (path: string) => void;
   readonly doneShown: boolean;
   readonly onDoneShownChange: (shown: boolean) => void;
+  readonly profileControls: BotProfileControls;
 }) {
   const { threads, memory, role } = detail;
   const [error, setError] = useState<string | null>(null);
@@ -1659,8 +1718,15 @@ function WorkspaceContent({
 
   return (
     <>
-      <div className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col gap-5 overflow-y-auto py-4">
-        {error ? <p className="px-3 text-xs text-destructive-foreground">{error}</p> : null}
+      <div
+        data-profile={view === "profile" ? "" : undefined}
+        className="group/workspace flex min-h-0 flex-1 scrollbar-gutter-both flex-col gap-5 overflow-y-auto py-4"
+      >
+        {error ? (
+          <p className="px-3 text-xs text-destructive-foreground group-data-[profile]/workspace:pl-14.5">
+            {error}
+          </p>
+        ) : null}
         {view === "work" ? (
           <>
             {active.length > 0 ? (
@@ -1737,7 +1803,7 @@ function WorkspaceContent({
             ) : null}
           </>
         ) : (
-          <>
+          <BotProfile environmentId={environmentId} detail={detail} controls={profileControls}>
             <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
             {memory.length > 0 ? (
               <WorkspaceSection title="Memory" card>
@@ -1784,8 +1850,7 @@ function WorkspaceContent({
                 ))}
               </WorkspaceSection>
             ) : null}
-            <ConnectorsSection environmentId={environmentId} botId={botId} detail={detail} />
-          </>
+          </BotProfile>
         )}
       </div>
       {openFile !== null ? (
@@ -2285,38 +2350,81 @@ function CountField({
 
 const CONNECTOR_OFF: BotConnectorSettings = { enabled: false, permissions: {}, config: {} };
 
-/** Each change saves at once, like T3's own settings dialogs. */
-function SettingsDialog({
+function ProfileSettingRow({
+  title,
+  description,
+  control,
+}: {
+  readonly title: string;
+  readonly description?: string;
+  readonly control: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      <div className="min-w-32 flex-1">
+        <p className="text-sm">{title}</p>
+        {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
+      </div>
+      <div className="ml-auto flex max-w-full min-w-0 items-center gap-1">{control}</div>
+    </div>
+  );
+}
+
+interface BotProfileControls {
+  readonly bot: BotChatView["bot"] & BotWorkspace["bot"];
+  readonly workThreadAction: ReactNode;
+  readonly settingsShown: boolean;
+  readonly onSettingsShownChange: (shown: boolean) => void;
+  readonly onPause: (paused: boolean) => Promise<string | null>;
+  readonly onDelete: () => void;
+  readonly onSaved: () => Promise<void>;
+}
+
+function BotProfile({
   environmentId,
-  bot,
-  onDelete,
-  onClose,
+  detail,
+  controls,
+  children,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly bot: BotChatView["bot"] & BotWorkspace["bot"];
-  readonly onDelete: () => void;
-  readonly onClose: () => void;
+  readonly detail: BotWorkspace;
+  readonly controls: BotProfileControls;
+  readonly children: ReactNode;
 }) {
-  const [current, setCurrent] = useState({
-    name: bot.name,
-    modelSelection: bot.modelSelection,
-    settings: bot.settings,
-  });
+  const {
+    bot,
+    workThreadAction,
+    settingsShown,
+    onSettingsShownChange,
+    onPause,
+    onDelete,
+    onSaved,
+  } = controls;
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const [editingName, setEditingName] = useState(false);
+  const cancelRename = useRef(false);
+  const [saving, setSaving] = useState<{
+    name: string;
+    modelSelection: ModelSelection;
+    settings: BotSettings;
+  } | null>(null);
+  const current = saving ?? bot;
   const modes = useRuntimeModes(environmentId, current.modelSelection.instanceId);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ field: "name" | "settings"; text: string } | null>(null);
+  const [pausePending, setPausePending] = useState(false);
+  const [pauseError, setPauseError] = useState<string | null>(null);
   const settings = current.settings;
-  /** The server keeps connectors it is not sent; Profile edits those. */
   const save = async (
     patch: Partial<BotSettings> & { name?: string; modelSelection?: ModelSelection },
   ) => {
+    if (saving !== null) return;
     const { name, modelSelection, ...settingsPatch } = patch;
-    const before = current;
     const next = {
       name: name ?? current.name,
       modelSelection: modelSelection ?? current.modelSelection,
-      settings: { ...current.settings, ...settingsPatch },
+      settings: { ...settings, ...settingsPatch },
     };
-    setCurrent(next);
+    setSaving(next);
     setError(null);
     try {
       await forkRequest(environmentId, "/bots/settings", {
@@ -2332,155 +2440,190 @@ function SettingsDialog({
           },
         },
       });
+      await onSaved();
     } catch (cause) {
-      setCurrent(before);
-      setError(errorText(cause));
+      setError({ field: name === undefined ? "settings" : "name", text: errorText(cause) });
     }
+    setSaving(null);
   };
-  const rename = (input: HTMLInputElement) => {
+  const finishRename = (input: HTMLInputElement) => {
     const name = input.value.trim();
-    if (name === current.name) return;
-    if (name === "") {
-      input.value = current.name;
-      return;
-    }
-    void save({ name });
+    setEditingName(false);
+    if (!cancelRename.current && name !== "" && name !== current.name) void save({ name });
   };
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogPopup className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{current.name} settings</DialogTitle>
-          <DialogDescription>Changes apply right away.</DialogDescription>
-        </DialogHeader>
-        <DialogPanel>
-          <div className="flex flex-col gap-4">
-            <SettingsHeading title="Bot" />
-            <SettingsGroup>
-              <SettingsRow
-                title="Name"
-                control={
-                  <Input
-                    size="sm"
-                    className="w-full sm:w-56"
-                    aria-label="Bot name"
-                    maxLength={60}
-                    defaultValue={current.name}
-                    onBlur={(event) => rename(event.currentTarget)}
-                    onKeyDown={(event) => {
-                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                      if (event.key === "Enter") event.currentTarget.blur();
-                    }}
-                  />
-                }
-              />
-              <SettingsRow
-                title="Model"
-                description="Its own turns: reading, planning, and replying to you."
-                control={
-                  <DelegateModelPicker
-                    environmentId={environmentId}
-                    projectId={null}
-                    selection={current.modelSelection}
-                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                    onChange={(modelSelection) => void save({ modelSelection })}
-                  />
-                }
-              />
-              <SettingsRow
-                title="Threads it starts"
-                description={
-                  settings.threadModel === null
-                    ? "Same as its own model. It can still pick another for a thread."
-                    : "It can still pick another for a thread."
-                }
-                resetAction={
-                  settings.threadModel !== null ? (
-                    <SettingResetButton
-                      ariaLabel="Use its own model for threads it starts"
-                      onClick={() => void save({ threadModel: null })}
-                    />
-                  ) : null
-                }
-                control={
-                  <DelegateModelPicker
-                    environmentId={environmentId}
-                    projectId={null}
-                    selection={settings.threadModel ?? current.modelSelection}
-                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                    onChange={(threadModel) => void save({ threadModel })}
-                  />
-                }
-              />
-            </SettingsGroup>
-            <SettingsHeading title="Permissions" />
-            <SettingsGroup>
-              <SettingsRow
-                title="Permission mode"
-                description={resolveRuntimeModeOption(settings.runtimeMode).description}
-                control={
-                  <RuntimeModeSelect
-                    modes={modes}
-                    value={runtimeModeWithin(settings.runtimeMode, modes)}
-                    onChange={(runtimeMode) => void save({ runtimeMode })}
-                  />
-                }
-              />
-              <SettingsRow
-                title="Turns a day"
-                description={`${bot.turnsToday} used today.`}
-                control={
-                  <CountField
-                    label="turns a day"
-                    value={settings.turnsPerDay}
-                    min={1}
-                    max={10_000}
-                    onCommit={(turnsPerDay) => void save({ turnsPerDay })}
-                  />
-                }
-              />
-            </SettingsGroup>
-            <SettingsHeading title="Danger" />
-            <SettingsGroup>
-              <SettingsRow
-                title="Delete bot"
-                description="Threads it started stay."
-                control={
-                  <Button size="sm" variant="destructive-outline" onClick={onDelete}>
-                    <Trash2Icon />
-                    Delete
-                  </Button>
-                }
-              />
-            </SettingsGroup>
-            {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
-          </div>
-        </DialogPanel>
-        <DialogFooter>
-          <Button onClick={onClose}>Done</Button>
-        </DialogFooter>
-      </DialogPopup>
-    </Dialog>
+  const pause = async (paused: boolean) => {
+    setPausePending(true);
+    setPauseError(null);
+    setPauseError(await onPause(paused));
+    setPausePending(false);
+  };
+  const pauseLabel = bot.paused ? "Resume bot" : "Pause bot";
+  const { label: modelLabel } = botModelPresentation(
+    config?.providers ?? EMPTY_SERVER_PROVIDERS,
+    current.modelSelection,
   );
-}
 
-function SettingsHeading({
-  title,
-  description,
-}: {
-  readonly title: string;
-  readonly description?: string;
-}) {
   return (
-    <div className="flex flex-col gap-0.5 px-1 pt-2 first:pt-0">
-      <h3 className="text-sm font-medium">{title}</h3>
-      {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
-    </div>
+    <>
+      <section aria-label="Bot identity" className="px-3">
+        <div className={SURFACE}>
+          <div className="flex items-start gap-2">
+            <BotAvatar name={current.name} />
+            <div className="min-w-0 flex-1">
+              {editingName ? (
+                <Input
+                  autoFocus
+                  size="sm"
+                  aria-label="Bot name"
+                  maxLength={60}
+                  defaultValue={current.name}
+                  onBlur={(event) => finishRename(event.currentTarget)}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                    if (event.key !== "Enter" && event.key !== "Escape") return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    cancelRename.current = event.key === "Escape";
+                    event.currentTarget.blur();
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  aria-label={`Rename ${current.name}`}
+                  disabled={saving !== null}
+                  className="block max-w-full cursor-pointer truncate rounded-sm text-left text-sm font-medium hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default"
+                  onClick={() => {
+                    cancelRename.current = false;
+                    setEditingName(true);
+                  }}
+                >
+                  {current.name}
+                </button>
+              )}
+              <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                <span className="min-w-0 truncate">{modelLabel}</span>
+                {workThreadAction}
+              </div>
+              {error?.field === "name" ? (
+                <p role="alert" className="mt-1 text-xs text-destructive-foreground">
+                  {error.text}
+                </p>
+              ) : null}
+              {pauseError ? (
+                <p role="alert" className="mt-1 text-xs text-destructive-foreground">
+                  {pauseError}
+                </p>
+              ) : null}
+            </div>
+            <SharedTooltipTrigger label={pauseLabel} render={<span className="flex shrink-0" />}>
+              <Switch
+                aria-label={pauseLabel}
+                checked={!bot.paused}
+                disabled={pausePending}
+                onCheckedChange={(running) => void pause(!running)}
+              />
+            </SharedTooltipTrigger>
+          </div>
+        </div>
+      </section>
+      {children}
+      <WorkspaceSection
+        title="Settings"
+        collapsed={!settingsShown}
+        onCollapsedChange={(collapsed) => onSettingsShownChange(!collapsed)}
+        card
+      >
+        <fieldset className="contents" disabled={saving !== null}>
+          <ProfileSettingRow
+            title="Model"
+            description="Its own turns: reading, planning, and replying to you."
+            control={
+              <DelegateModelPicker
+                environmentId={environmentId}
+                projectId={null}
+                selection={current.modelSelection}
+                triggerClassName={cn(
+                  SETTINGS_PICKER_TRIGGER_CLASSNAME,
+                  "max-w-40 shrink sm:max-w-40",
+                )}
+                onChange={(modelSelection) => void save({ modelSelection })}
+              />
+            }
+          />
+          <ProfileSettingRow
+            title="Threads it starts"
+            description={
+              settings.threadModel === null
+                ? "Same as its own model. It can still pick another for a thread."
+                : "It can still pick another for a thread."
+            }
+            control={
+              <>
+                {settings.threadModel !== null ? (
+                  <SettingResetButton
+                    ariaLabel="Use its own model for threads it starts"
+                    onClick={() => void save({ threadModel: null })}
+                  />
+                ) : null}
+                <DelegateModelPicker
+                  environmentId={environmentId}
+                  projectId={null}
+                  selection={settings.threadModel ?? current.modelSelection}
+                  triggerClassName={cn(
+                    SETTINGS_PICKER_TRIGGER_CLASSNAME,
+                    "max-w-40 shrink sm:max-w-40",
+                  )}
+                  onChange={(threadModel) => void save({ threadModel })}
+                />
+              </>
+            }
+          />
+          <ProfileSettingRow
+            title="Permission mode"
+            description={resolveRuntimeModeOption(settings.runtimeMode).description}
+            control={
+              <RuntimeModeSelect
+                modes={modes}
+                value={runtimeModeWithin(settings.runtimeMode, modes)}
+                onChange={(runtimeMode) => void save({ runtimeMode })}
+              />
+            }
+          />
+          <ProfileSettingRow
+            title="Turns a day"
+            description={`${bot.turnsToday} used today.`}
+            control={
+              <CountField
+                key={settings.turnsPerDay}
+                label="turns a day"
+                value={settings.turnsPerDay}
+                min={1}
+                max={10_000}
+                onCommit={(turnsPerDay) => void save({ turnsPerDay })}
+              />
+            }
+          />
+          {error?.field === "settings" ? (
+            <p role="alert" className="text-xs text-destructive-foreground">
+              {error.text}
+            </p>
+          ) : null}
+        </fieldset>
+      </WorkspaceSection>
+      {settingsShown ? (
+        <>
+          <ConnectorsSection environmentId={environmentId} botId={bot.id} detail={detail} />
+          <div className="pl-14.5">
+            <div className="-ml-2">
+              <Button size="xs" variant="ghost-destructive" onClick={onDelete}>
+                Delete bot
+              </Button>
+            </div>
+          </div>
+        </>
+      ) : null}
+    </>
   );
 }
 

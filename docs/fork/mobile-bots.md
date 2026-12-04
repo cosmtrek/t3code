@@ -148,9 +148,9 @@ Profile shows Role, Memory, Library, Skills and Connectors. Library lists the bo
 first, with Show more for older files. Files and skills open in a read-only viewer.
 
 You can open a work thread, hand a thread back to the bot, reopen a set-aside item, and run a
-routine now. Editing the role, memory, connectors and settings is available on desktop, where
-connectors are added, changed and removed from Profile rather than the bot's Settings. Workspace follows
-chat and profile events for the bot on the environment's existing event stream.
+routine now. Editing the role, memory, connectors and settings is available on the web, in
+Profile. Workspace follows chat and profile events for the bot on the environment's existing event
+stream.
 
 ## Live updates
 

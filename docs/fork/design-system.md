@@ -89,6 +89,7 @@ not call sites.
 - A folding title shows its count at the right. On hover or focus the count gives way to a chevron
   in the same grid cell, so nothing shifts. The row gets `hover:bg-foreground/5`, like the
   sidebar's header rows. Touch screens show the chevron always; mobile folds on tapping the row.
+- A folding title without a count keeps its chevron visible.
 
 ### Rows and status
 

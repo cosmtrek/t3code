@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import type { ForkEvent } from "@t3tools/fork-client/sse";
 import type { BotChatMessage, BotDetail } from "@t3tools/fork-client/bots";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -16,12 +17,14 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { act, render } from "../../../test/render";
 import { clearComposerDraftsEnvironment, useComposerDraftStore } from "../../composerDraftStore";
+import { SharedTooltipProvider } from "../../components/ui/shared-tooltip";
 import {
   refreshExpiredAttachmentUploads,
   startAttachmentUpload,
   useAttachmentUploadStore,
 } from "../../lib/attachmentUploadQueue";
 import { forkRequest } from "../forkApiAccess";
+import { isMacPlatform } from "../../lib/utils";
 import { makeThreadFixture } from "../../test-fixtures";
 import { useThreadShell } from "../../state/entities";
 import { useEnvironmentShellStatus } from "../../state/shell";
@@ -66,6 +69,7 @@ vi.mock("../../state/server", async (original) => {
   const { Atom } = await import("effect/reactivity");
   return {
     ...(await original<typeof import("../../state/server")>()),
+    primaryServerKeybindingsAtom: Atom.make(DEFAULT_RESOLVED_KEYBINDINGS),
     environmentServerConfigsAtom: Atom.make(
       new Map([
         [
@@ -208,9 +212,264 @@ it.each(["split", "embedded"] as const)("loads %s bot profiles only when needed"
   );
   expect(profileReads()).toHaveLength(0);
   await title.click();
-  await screen.getByRole("tab", { name: "Profile" }).click();
+  await expect
+    .element(screen.getByRole("tab", { name: "Profile" }))
+    .toHaveAttribute("aria-selected", "true");
   await expect.element(screen.getByText(role)).toBeVisible();
   expect(profileReads()).toHaveLength(kind === "split" ? 1 : 0);
+});
+
+it.each([1024, 1440])("toggles Workspace from one spot at %ipx", async (width) => {
+  const botId = `panel-${width}`;
+  const storageKey = "t3code:bots-workspace";
+  const previous = localStorage.getItem(storageKey);
+  using _restore = {
+    [Symbol.dispose]: () => {
+      if (previous === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, previous);
+    },
+  };
+  localStorage.setItem(storageKey, "hidden");
+  setup(botId);
+  await page.viewport(width, 900);
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <div className="relative flex h-dvh">
+        <BotChat environmentId={environmentId} botId={botId} />
+      </div>
+    </SharedTooltipProvider>,
+  );
+  const toggle = screen.getByRole("button", { name: "Toggle right panel" });
+  const workspace = screen.getByRole("tablist", { name: "Workspace" });
+  const title = screen.getByRole("button", { name: botId, exact: true });
+  await expect.element(toggle).toBeEnabled();
+  await expect.element(workspace).not.toBeInTheDocument();
+  const box = toggle.element().getBoundingClientRect().toJSON();
+  const mac = isMacPlatform(navigator.platform);
+  const shortcut = mac ? "⌥⌘B" : "Ctrl+Alt+B";
+  await userEvent.hover(toggle);
+  await expect
+    .element(page.getByText(`Toggle right panel (${shortcut})`, { exact: true }))
+    .toBeVisible();
+
+  await toggle.click();
+  await expect.element(workspace).toBeVisible();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  expect(toggle.element().getBoundingClientRect().toJSON()).toEqual(box);
+
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await title.click();
+  await expect
+    .element(screen.getByRole("tab", { name: "Profile" }))
+    .toHaveAttribute("aria-selected", "true");
+  await title.click();
+  await expect.element(title).toHaveAttribute("aria-expanded", "true");
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+
+  const mod = mac ? "Meta" : "Control";
+  await userEvent.keyboard(`{${mod}>}{Alt>}b{/Alt}{/${mod}}`);
+  await expect.element(workspace).not.toBeInTheDocument();
+  await expect.element(toggle).toBeVisible();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  expect(toggle.element().getBoundingClientRect().toJSON()).toEqual(box);
+
+  await userEvent.keyboard(`{${mod}>}{Alt>}b{/Alt}{/${mod}}`);
+  await expect.element(workspace).toBeVisible();
+  await toggle.click();
+  await expect.element(workspace).not.toBeInTheDocument();
+  await expect.element(toggle).toBeVisible();
+  await title.click();
+  await expect
+    .element(screen.getByRole("tab", { name: "Profile" }))
+    .toHaveAttribute("aria-selected", "true");
+});
+
+it("pauses from the identity card and applies changes in folding Settings", async () => {
+  const botId = "inline-settings";
+  const widthKey = "t3code:bots-panel-width";
+  const previousWidth = localStorage.getItem(widthKey);
+  using _restoreWidth = {
+    [Symbol.dispose]: () => {
+      if (previousWidth === null) localStorage.removeItem(widthKey);
+      else localStorage.setItem(widthKey, previousWidth);
+    },
+  };
+  localStorage.setItem(widthKey, "280");
+  setup(botId);
+  let paused = false;
+  let turnsPerDay = 10;
+  vi.mocked(forkRequest).mockImplementation(async (_environment, path, options) => {
+    const body = options?.body;
+    if (path === "/bots/pause") {
+      paused = (body as { paused: boolean }).paused;
+      return {};
+    }
+    if (path === "/bots/settings") {
+      const budget = (body as { settings: { turnsPerDay: number } }).settings.turnsPerDay;
+      if (budget === 12) throw new Error("Could not save the turn limit.");
+      turnsPerDay = budget;
+      return {};
+    }
+    const detail = botDetail(botId, []);
+    return {
+      ...detail,
+      bot: { ...detail.bot, paused, settings: { ...detail.bot.settings, turnsPerDay } },
+    };
+  });
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await screen.getByRole("button", { name: botId, exact: true }).click();
+  const pause = screen.getByRole("switch", { name: "Pause bot" });
+  const resume = screen.getByRole("switch", { name: "Resume bot" });
+  await expect.element(pause).toBeChecked();
+  await expect
+    .element(screen.getByRole("button", { name: "Open work thread" }))
+    .not.toBeInTheDocument();
+  await pause.click();
+  await expect.element(resume).not.toBeChecked();
+  await expect.element(screen.getByRole("button", { name: "Resume" })).toBeVisible();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/pause", {
+    method: "POST",
+    body: { botId, paused: true },
+  });
+
+  await resume.click();
+  await expect.element(pause).toBeChecked();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/pause", {
+    method: "POST",
+    body: { botId, paused: false },
+  });
+
+  const fold = screen.getByRole("button", { name: "Settings", exact: true });
+  const budget = screen.getByLabelText("turns a day", { exact: true });
+  await expect.element(fold).toHaveAttribute("aria-expanded", "false");
+  await expect.element(budget).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("heading", { name: "Connectors" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Delete bot" })).not.toBeInTheDocument();
+  await fold.click();
+  await expect.element(fold).toHaveAttribute("aria-expanded", "true");
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await screen.getByRole("tab", { name: "Profile" }).click();
+  await expect.element(fold).toHaveAttribute("aria-expanded", "true");
+
+  const name = screen.getByRole("button", { name: `Rename ${botId}` });
+  const left = name.element().getBoundingClientRect().left;
+  const role = screen.getByText("Tell this bot its role in chat.");
+  const title = screen.getByText("Settings", { exact: true });
+  const permission = screen.getByText("Permission mode", { exact: true });
+  for (const text of [role, title, permission]) {
+    expect(text.element().getBoundingClientRect().left).toBeCloseTo(left, 0);
+  }
+  const mode = screen.getByLabelText("Permission mode", { exact: true });
+  expect(mode.element().getBoundingClientRect().top).toBeGreaterThan(
+    permission.element().getBoundingClientRect().bottom,
+  );
+  expect(mode.element().getBoundingClientRect().right).toBeCloseTo(
+    pause.element().getBoundingClientRect().right,
+    0,
+  );
+
+  const increase = screen.getByRole("button", { name: "More turns a day" });
+  await increase.click();
+  await expect.element(increase).toBeEnabled();
+  await expect.element(screen.getByLabelText("turns a day", { exact: true })).toHaveValue("11");
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/settings", {
+    method: "POST",
+    body: { botId, settings: { turnsPerDay: 11, runtimeMode: "auto", threadModel: null } },
+  });
+
+  await increase.click();
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Could not save the turn limit.");
+  await expect.element(screen.getByLabelText("turns a day", { exact: true })).toHaveValue("11");
+});
+
+it("renames from the identity card on Enter or blur and discards cancelled or blank names", async () => {
+  const botId = "profile-rename";
+  setup(botId);
+  let name = "Original name";
+  vi.mocked(forkRequest).mockImplementation(async (_environment, path, options) => {
+    const body = options?.body;
+    if (path === "/bots/settings") {
+      name = (body as { name: string }).name;
+      return {};
+    }
+    const detail = botDetail(botId, []);
+    return { ...detail, bot: { ...detail.bot, name } };
+  });
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await screen.getByRole("button", { name, exact: true }).click();
+  const rename = screen.getByRole("button", { name: "Rename Original name" });
+  const input = screen.getByRole("textbox", { name: "Bot name" });
+  await rename.click();
+  await expect.element(input).toHaveFocus();
+  await input.fill("Cancelled name");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(rename).toBeVisible();
+
+  await rename.click();
+  await input.fill("   ");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(rename).toBeVisible();
+  expect(forkRequest).not.toHaveBeenCalledWith(environmentId, "/bots/settings", expect.anything());
+
+  await rename.click();
+  await input.fill("  New name  ");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("button", { name: "New name", exact: true })).toBeVisible();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/settings", {
+    method: "POST",
+    body: {
+      botId,
+      name: "New name",
+      settings: { turnsPerDay: 10, runtimeMode: "auto", threadModel: null },
+    },
+  });
+
+  await screen.getByRole("button", { name: "Rename New name" }).click();
+  await input.fill("Saved on blur");
+  await userEvent.keyboard("{Tab}");
+  await expect
+    .element(screen.getByRole("button", { name: "Saved on blur", exact: true }))
+    .toBeVisible();
+});
+
+it("requires confirmation before deleting the bot from Settings", async () => {
+  const botId = "delete-from-settings";
+  setup(botId);
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await screen.getByRole("button", { name: botId, exact: true }).click();
+  await screen.getByRole("button", { name: "Settings", exact: true }).click();
+  const remove = screen.getByRole("button", { name: "Delete bot", exact: true });
+  const confirmation = page.getByRole("dialog", { name: `Delete ${botId}?` });
+  await remove.click();
+  await expect.element(confirmation).toBeVisible();
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(confirmation).not.toBeInTheDocument();
+  expect(forkRequest).not.toHaveBeenCalledWith(environmentId, "/bots/delete", expect.anything());
+
+  await remove.click();
+  await confirmation.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect.element(confirmation).not.toBeInTheDocument();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/delete", {
+    method: "POST",
+    body: { botId },
+  });
 });
 
 function transferFile() {
@@ -535,7 +794,7 @@ it("renders Handoff with an Inbox message link and Sent with the confirmed outgo
   expect(receiptFooter?.textContent).toBe(`${receiptTime?.textContent} · Lark`);
 });
 
-it("replaces the embedded thread tab, and the bot title opens and closes Profile", async () => {
+it("replaces the embedded thread tab and opens the work thread from Profile", async () => {
   const botId = "panel-bot";
   const first = ThreadId.make("work-one");
   const second = ThreadId.make("work-two");
@@ -601,15 +860,37 @@ it("replaces the embedded thread tab, and the bot title opens and closes Profile
   await expect.element(title).toHaveAttribute("aria-expanded", "true");
   await expect.element(screen.getByText("Embedded work-two")).not.toBeInTheDocument();
   await title.click();
-  await expect.element(title).toHaveAttribute("aria-expanded", "false");
-  await expect.element(screen.getByRole("tablist")).not.toBeInTheDocument();
-
-  await screen.getByRole("button", { name: "Bot actions" }).click();
-  await page.getByRole("menuitem", { name: "Work thread" }).click();
+  await expect.element(title).toHaveAttribute("aria-expanded", "true");
+  const workThread = screen.getByRole("button", { name: "Open work thread" });
+  await workThread.click();
   await expect.element(screen.getByText("Embedded work-one")).toBeVisible();
-  await screen.getByRole("button", { name: "Open full thread" }).click();
+  const openFullThread = screen.getByRole("button", { name: "Open full thread" });
+  const toggle = screen.getByRole("button", { name: "Toggle right panel" });
+  expect(openFullThread.element().getBoundingClientRect().right).toBeLessThan(
+    toggle.element().getBoundingClientRect().left,
+  );
+  await openFullThread.click();
   await vi.waitFor(() =>
     expect(screen.router?.state.location.pathname).toBe(`/${environmentId}/${first}`),
+  );
+});
+
+it("opens the Profile work thread in the main view with a modifier", async () => {
+  const botId = "work-thread-modifier";
+  const workThreadId = ThreadId.make("modified-work");
+  setup(botId, { bot: { ...botDetail(botId, []).bot, workThreadId } });
+  await page.viewport(1024, 768);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+  await screen.getByRole("button", { name: botId, exact: true }).click();
+  await screen.getByRole("button", { name: "Open work thread" }).click({
+    modifiers: ["ControlOrMeta"],
+  });
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(`/${environmentId}/${workThreadId}`),
   );
 });
 
@@ -922,9 +1203,10 @@ it("keeps the empty Role, Library, Connectors and Routines sections visible", as
   }
   await screen.getByRole("tab", { name: "Profile" }).click();
   await expect.element(screen.getByRole("button", { name: "Edit role" })).toBeVisible();
-  await expect.element(screen.getByText("Ask in chat to connect a service.")).toBeVisible();
   await expect.element(screen.getByText("Ask in chat to save a file here.")).toBeVisible();
   await expect.element(screen.getByText(/No memory/)).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect.element(screen.getByText("Ask in chat to connect a service.")).toBeVisible();
   await screen.getByRole("button", { name: "Add connector" }).click();
   await expect
     .element(page.getByRole("menuitem", { name: /Chat channels you add in Settings/ }))

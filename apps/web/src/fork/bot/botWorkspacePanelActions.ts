@@ -20,7 +20,3 @@ export function openFullBotThread(
         params: { environmentId: target.environmentId, threadId: target.threadId },
       });
 }
-
-export function shouldOpenBotWorkspace(panelOpen: boolean, profileSelected: boolean): boolean {
-  return !(panelOpen && profileSelected);
-}
