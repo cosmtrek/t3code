@@ -1,5 +1,5 @@
 import type { ModelSelection } from "@t3tools/contracts";
-import type { BotNotebook } from "@t3tools/fork-client/bots";
+import type { BotWorkspace } from "@t3tools/fork-client/bots";
 
 /**
  * Responses of `/api/fork/*`, mirrored from apps/server/src/fork (channels/hub.ts,
@@ -161,7 +161,7 @@ export interface InboxDelegation {
   readonly createdAt: string;
   readonly thread: LinkedThread | null;
   readonly handler?: { readonly kind: "bot"; readonly id: string; readonly name: string } | null;
-  readonly handlerStatus?: BotNotebook["items"][number]["status"] | null;
+  readonly handlerStatus?: BotWorkspace["items"][number]["status"] | null;
   /** The thread finished a run after the user last looked. */
   readonly agentUnseen: boolean;
   readonly hasDraft: boolean;

@@ -5,19 +5,19 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
-  BOT_NOTEBOOK_ITEM_LABELS,
-  botNotebookThreadState,
+  BOT_WORKSPACE_ITEM_LABELS,
+  botWorkspaceThreadState,
   botNotePath,
   canReopenBotItem,
   botScheduleLabel,
-  formatBotNotebookRunDuration,
-  isBotNotebookThreadWorking,
-  type BotNotebook,
-  type BotNotebookCard,
-  type BotNotebookThreadLiveState,
-  type BotNotebookThreadStatus,
+  formatBotWorkspaceRunDuration,
+  isBotWorkspaceThreadWorking,
+  type BotWorkspaceCard,
+  type BotWorkspaceThreadLiveState,
+  type BotWorkspaceThreadStatus,
   type BotNoteKind,
-  type BotProfile,
+  type BotWorkspace,
+  type BotWorkspaceTab,
 } from "@t3tools/fork-client/bots";
 import { invalidatesBot } from "@t3tools/fork-client/sse";
 import { Atom } from "effect/reactivity";
@@ -51,34 +51,33 @@ import { forkRequest } from "../forkApi";
 import { useForkResource } from "../useForkResource";
 import { useListedBotName } from "./botListings";
 import {
-  botNotebookErrorInSection,
-  botNotebookNextTime,
-  botNotebookView,
-  invalidatesBotNotebook,
-  runBotNotebookAction,
-  type BotNotebookAction,
-  type BotNotebookTab,
-} from "./botNotebook";
-import type { BotNotebookParams } from "./botNotebookNavigation";
+  botWorkspaceErrorInSection,
+  botWorkspaceNextTime,
+  botWorkspaceView,
+  invalidatesBotWorkspace,
+  runBotWorkspaceAction,
+  type BotWorkspaceAction,
+} from "./botWorkspace";
+import type { BotWorkspaceParams } from "./botWorkspaceNavigation";
 
-type NotebookIdentity = { readonly environmentId: EnvironmentId; readonly botId: string };
+type WorkspaceIdentity = { readonly environmentId: EnvironmentId; readonly botId: string };
 
-type NotebookFile = {
+type WorkspaceFile = {
   readonly kind: BotNoteKind;
   readonly name: string;
   readonly title: string;
 };
 
-type BotNotebookNoteParams = BotNotebookParams & NotebookFile;
-type NotebookThread = BotNotebook["threads"][number];
+type BotWorkspaceFileParams = BotWorkspaceParams & WorkspaceFile;
+type WorkspaceThread = BotWorkspace["threads"][number];
 
-export function BotNotebookRouteScreen({ route }: StaticScreenProps<BotNotebookParams>) {
+export function BotWorkspaceRouteScreen({ route }: StaticScreenProps<BotWorkspaceParams>) {
   const navigation = useNavigation();
   const { botId } = route.params;
   const environmentId = EnvironmentId.make(route.params.environmentId);
   const botName = useListedBotName(environmentId, botId);
   return (
-    <BotNotebookScreen
+    <BotWorkspaceScreen
       key={`${environmentId}:${botId}`}
       environmentId={environmentId}
       botId={botId}
@@ -88,17 +87,17 @@ export function BotNotebookRouteScreen({ route }: StaticScreenProps<BotNotebookP
   );
 }
 
-export function BotNotebookInspector(props: NotebookIdentity & { readonly botName?: string }) {
+export function BotWorkspaceInspector(props: WorkspaceIdentity & { readonly botName?: string }) {
   return (
     <Inspector
       content={{
-        active: "bot-notebook",
+        active: "bot-workspace",
         resetKeys: [props.environmentId, props.botId],
         panes: [
           {
-            key: "bot-notebook",
+            key: "bot-workspace",
             render: () => (
-              <BotNotebookScreen key={`${props.environmentId}:${props.botId}`} {...props} />
+              <BotWorkspaceScreen key={`${props.environmentId}:${props.botId}`} {...props} />
             ),
           },
         ],
@@ -107,25 +106,25 @@ export function BotNotebookInspector(props: NotebookIdentity & { readonly botNam
   );
 }
 
-function BotNotebookScreen({
+function BotWorkspaceScreen({
   environmentId,
   botId,
   botName,
   onBack,
-}: NotebookIdentity & { readonly botName?: string; readonly onBack?: () => void }) {
+}: WorkspaceIdentity & { readonly botName?: string; readonly onBack?: () => void }) {
   const navigation = useNavigation();
   const openThreadLink = useOpenThreadLink(environmentId);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const lock = useRef({ pending: false });
   const [pending, setPending] = useState(false);
-  const [actionError, setActionError] = useState<NotebookActionError | null>(null);
-  const profile = useForkResource<BotProfile>(
+  const [actionError, setActionError] = useState<WorkspaceActionError | null>(null);
+  const profile = useForkResource<BotWorkspace>(
     environmentId,
     `/bots/profile?botId=${encodeURIComponent(botId)}`,
-    (event) => invalidatesBotNotebook(event, botId),
+    (event) => invalidatesBotWorkspace(event, botId),
   );
-  const run = (action: BotNotebookAction) => {
-    void runBotNotebookAction({
+  const run = (action: BotWorkspaceAction) => {
+    void runBotWorkspaceAction({
       lock: lock.current,
       botId,
       action,
@@ -138,16 +137,16 @@ function BotNotebookScreen({
   };
   const openThread = (threadId: string) =>
     openThreadLink(scopeThreadRef(environmentId, ThreadId.make(threadId)));
-  const openFile = (file: NotebookFile) =>
-    navigation.dispatch(StackActions.push("BotNotebookNote", { environmentId, botId, ...file }));
+  const openFile = (file: WorkspaceFile) =>
+    navigation.dispatch(StackActions.push("BotWorkspaceFile", { environmentId, botId, ...file }));
 
   return (
-    <NotebookScreen title="Workspace" subtitle={botName} onBack={onBack}>
+    <WorkspaceScreen title="Workspace" subtitle={botName} onBack={onBack}>
       {profile.error ? (
-        <NotebookLoadError message={profile.error.message} onRetry={profile.refresh} />
+        <WorkspaceLoadError message={profile.error.message} onRetry={profile.refresh} />
       ) : null}
       {profile.data ? (
-        <NotebookSections
+        <WorkspaceSections
           environmentId={environmentId}
           profile={profile.data}
           disabled={pending || !canOperate}
@@ -159,11 +158,11 @@ function BotNotebookScreen({
       ) : !profile.error ? (
         <AppActivityIndicator className="my-8" colorClassName="accent-icon" />
       ) : null}
-    </NotebookScreen>
+    </WorkspaceScreen>
   );
 }
 
-export function BotNotebookNoteRouteScreen({ route }: StaticScreenProps<BotNotebookNoteParams>) {
+export function BotWorkspaceFileRouteScreen({ route }: StaticScreenProps<BotWorkspaceFileParams>) {
   const navigation = useNavigation();
   const { botId, kind, name, title } = route.params;
   const environmentId = EnvironmentId.make(route.params.environmentId);
@@ -174,7 +173,7 @@ export function BotNotebookNoteRouteScreen({ route }: StaticScreenProps<BotNoteb
   );
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   return (
-    <NotebookScreen title={title} onBack={() => navigation.goBack()}>
+    <WorkspaceScreen title={title} onBack={() => navigation.goBack()}>
       {note.data ? (
         kind !== "note" || name.endsWith(".md") ? (
           <SelectableMarkdownText
@@ -188,15 +187,15 @@ export function BotNotebookNoteRouteScreen({ route }: StaticScreenProps<BotNoteb
           </Text>
         )
       ) : note.error ? (
-        <NotebookLoadError message={note.error.message} onRetry={note.refresh} />
+        <WorkspaceLoadError message={note.error.message} onRetry={note.refresh} />
       ) : (
         <AppActivityIndicator className="my-8" colorClassName="accent-icon" />
       )}
-    </NotebookScreen>
+    </WorkspaceScreen>
   );
 }
 
-function NotebookScreen(props: {
+function WorkspaceScreen(props: {
   readonly title: string;
   readonly subtitle?: string;
   readonly onBack?: () => void;
@@ -228,16 +227,16 @@ function NotebookScreen(props: {
   );
 }
 
-function NotebookLoadError(props: { readonly message: string; readonly onRetry: () => void }) {
+function WorkspaceLoadError(props: { readonly message: string; readonly onRetry: () => void }) {
   return (
     <View className="gap-1 px-2">
-      <NotebookError message={props.message} />
+      <WorkspaceError message={props.message} />
       <Button label="Retry" tone="text" size="compact" onPress={props.onRetry} />
     </View>
   );
 }
 
-function NotebookError({ message }: { readonly message: string }) {
+function WorkspaceError({ message }: { readonly message: string }) {
   return (
     <Text accessibilityLiveRegion="polite" selectable className="text-sm text-danger-foreground">
       {message}
@@ -245,7 +244,7 @@ function NotebookError({ message }: { readonly message: string }) {
   );
 }
 
-function NotebookRow({ children }: { readonly children: ReactNode }) {
+function WorkspaceRow({ children }: { readonly children: ReactNode }) {
   return <View className="gap-1 px-4 py-3">{children}</View>;
 }
 
@@ -293,7 +292,7 @@ function RoleSection({ role }: { readonly role: string }) {
   const collapsed = canCollapse && !expanded;
   return (
     <SettingsSection title="Role">
-      <NotebookRow>
+      <WorkspaceRow>
         <View style={collapsed ? { maxHeight: collapsedHeight, overflow: "hidden" } : undefined}>
           <View
             onLayout={(event) => {
@@ -315,7 +314,7 @@ function RoleSection({ role }: { readonly role: string }) {
             className="self-center"
           />
         ) : null}
-      </NotebookRow>
+      </WorkspaceRow>
     </SettingsSection>
   );
 }
@@ -326,22 +325,22 @@ const CONNECTOR_STATUS = {
   down: { label: "Down", color: "text-danger-foreground" },
 } as const;
 
-const NOTEBOOK_TABS = [
+const WORKSPACE_TABS = [
   { value: "items", label: "Items" },
   { value: "library", label: "Library" },
   { value: "profile", label: "Profile" },
-] as const satisfies ReadonlyArray<{ value: BotNotebookTab; label: string }>;
+] as const satisfies ReadonlyArray<{ value: BotWorkspaceTab; label: string }>;
 
-type NotebookActionError = {
-  readonly type: BotNotebookAction["type"];
+type WorkspaceActionError = {
+  readonly type: BotWorkspaceAction["type"];
   readonly message: string;
 };
 
-const emptyNotebookThreadStates = Atom.make(new Map<string, BotNotebookThreadLiveState>());
-const notebookThreadStates = Atom.family((key: string) => {
+const emptyWorkspaceThreadStates = Atom.make(new Map<string, BotWorkspaceThreadLiveState>());
+const workspaceThreadStates = Atom.family((key: string) => {
   const [environmentId, threadIds] = JSON.parse(key) as [EnvironmentId, string[]];
   return Atom.make((get) => {
-    const states = new Map<string, BotNotebookThreadLiveState>();
+    const states = new Map<string, BotWorkspaceThreadLiveState>();
     for (const id of threadIds) {
       const shell = get(
         environmentThreadShells.quietThreadShellAtom(
@@ -360,7 +359,7 @@ const notebookThreadStates = Atom.family((key: string) => {
   });
 });
 
-function NotebookSections({
+function WorkspaceSections({
   environmentId,
   profile,
   disabled,
@@ -370,34 +369,31 @@ function NotebookSections({
   onOpenFile,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly profile: BotProfile;
+  readonly profile: BotWorkspace;
   readonly disabled: boolean;
-  readonly error: NotebookActionError | null;
-  readonly onAction: (action: BotNotebookAction) => void;
+  readonly error: WorkspaceActionError | null;
+  readonly onAction: (action: BotWorkspaceAction) => void;
   readonly onOpenThread: (threadId: string) => void;
-  readonly onOpenFile: (file: NotebookFile) => void;
+  readonly onOpenFile: (file: WorkspaceFile) => void;
 }) {
-  const [tab, setTab] = useState<BotNotebookTab>("items");
+  const [tab, setTab] = useState<BotWorkspaceTab>("items");
   const [doneExpanded, setDoneExpanded] = useState(false);
   const liveStates = useAtomValue(
-    tab === "items" && profile.notebook.threads.length > 0
-      ? notebookThreadStates(
-          JSON.stringify([
-            environmentId,
-            profile.notebook.threads.map((thread) => thread.threadId),
-          ]),
+    tab === "items" && profile.threads.length > 0
+      ? workspaceThreadStates(
+          JSON.stringify([environmentId, profile.threads.map((thread) => thread.threadId)]),
         )
-      : emptyNotebookThreadStates,
+      : emptyWorkspaceThreadStates,
   );
-  const view = botNotebookView(profile, liveStates);
-  const errorInSection = error !== null && botNotebookErrorInSection(view, tab, error.type);
-  const sectionError = (type: BotNotebookAction["type"]) =>
+  const view = botWorkspaceView(profile, liveStates);
+  const errorInSection = error !== null && botWorkspaceErrorInSection(view, tab, error.type);
+  const sectionError = (type: BotWorkspaceAction["type"]) =>
     errorInSection && error.type === type ? error.message : null;
   const props = { view, disabled, onAction, onOpenThread, sectionError };
   return (
     <>
-      <SegmentedControl options={NOTEBOOK_TABS} selected={tab} onSelect={setTab} role="tab" />
-      {error && !errorInSection ? <NotebookError message={error.message} /> : null}
+      <SegmentedControl options={WORKSPACE_TABS} selected={tab} onSelect={setTab} role="tab" />
+      {error && !errorInSection ? <WorkspaceError message={error.message} /> : null}
       {tab === "items" ? (
         <ItemsTab
           {...props}
@@ -416,11 +412,11 @@ function NotebookSections({
 }
 
 type TabProps = {
-  readonly view: ReturnType<typeof botNotebookView>;
+  readonly view: ReturnType<typeof botWorkspaceView>;
   readonly disabled: boolean;
-  readonly onAction: (action: BotNotebookAction) => void;
+  readonly onAction: (action: BotWorkspaceAction) => void;
   readonly onOpenThread: (threadId: string) => void;
-  readonly sectionError: (type: BotNotebookAction["type"]) => string | null;
+  readonly sectionError: (type: BotWorkspaceAction["type"]) => string | null;
 };
 
 function ItemsTab({
@@ -435,14 +431,14 @@ function ItemsTab({
   onDoneExpandedChange,
 }: TabProps & {
   readonly environmentId: EnvironmentId;
-  readonly liveStates: ReadonlyMap<string, BotNotebookThreadLiveState>;
+  readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
   readonly doneExpanded: boolean;
   readonly onDoneExpandedChange: (expanded: boolean) => void;
 }) {
   const handbackError = sectionError("handback");
   const handbackNotice = handbackError ? (
     <View className={SECTION_INSET}>
-      <NotebookError message={handbackError} />
+      <WorkspaceError message={handbackError} />
     </View>
   ) : null;
   const reopenError = sectionError("reopen");
@@ -467,9 +463,9 @@ function ItemsTab({
           </View>
         ) : (
           <SettingsSection>
-            <NotebookRow>
+            <WorkspaceRow>
               <Text className="text-sm text-foreground-muted">Nothing active.</Text>
-            </NotebookRow>
+            </WorkspaceRow>
           </SettingsSection>
         )}
       </View>
@@ -485,7 +481,7 @@ function ItemsTab({
           </Pressable>
           {reopenError ? (
             <View className={SECTION_INSET}>
-              <NotebookError message={reopenError} />
+              <WorkspaceError message={reopenError} />
             </View>
           ) : null}
           {doneExpanded ? (
@@ -519,7 +515,7 @@ function SectionTitle({ title, count }: { readonly title: string; readonly count
   );
 }
 
-const cardKey = (card: BotNotebookCard) =>
+const cardKey = (card: BotWorkspaceCard) =>
   card.kind === "item" ? `item:${card.item.id}` : `thread:${card.thread.threadId}`;
 
 /** As on desktop: an item with the threads it ran, or a thread of no item, on one card. */
@@ -532,15 +528,15 @@ function WorkCard({
   onHandBack,
   onReopen,
 }: {
-  readonly card: BotNotebookCard;
+  readonly card: BotWorkspaceCard;
   readonly environmentId: EnvironmentId;
-  readonly liveStates: ReadonlyMap<string, BotNotebookThreadLiveState>;
+  readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
   readonly disabled: boolean;
   readonly onOpenThread: (threadId: string) => void;
   readonly onHandBack: (threadId: string) => void;
   readonly onReopen: (itemId: number) => void;
 }) {
-  const renderThread = (thread: NotebookThread) => (
+  const renderThread = (thread: WorkspaceThread) => (
     <ThreadRow
       key={thread.threadId}
       thread={thread}
@@ -591,7 +587,7 @@ function WorkCard({
                     : "text-foreground-muted",
               )}
             >
-              {BOT_NOTEBOOK_ITEM_LABELS[status]}
+              {BOT_WORKSPACE_ITEM_LABELS[status]}
             </Text>
           ) : null}
           {item.setAside && item.status !== "done" ? (
@@ -623,8 +619,8 @@ function LibraryTab({
   notes,
   onOpenFile,
 }: {
-  readonly notes: BotProfile["notes"];
-  readonly onOpenFile: (file: NotebookFile) => void;
+  readonly notes: BotWorkspace["notes"];
+  readonly onOpenFile: (file: WorkspaceFile) => void;
 }) {
   const sorted = [...notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const { shown, expanded, canExpand, toggle } = useShownRows(sorted, LIBRARY_PREVIEW_COUNT);
@@ -632,15 +628,15 @@ function LibraryTab({
     <View className="gap-2">
       <SettingsSection>
         {notes.length === 0 ? (
-          <NotebookRow>
+          <WorkspaceRow>
             <Text className="text-sm text-foreground-muted">Ask in chat to save a file here.</Text>
-          </NotebookRow>
+          </WorkspaceRow>
         ) : null}
         {shown.map((note) => {
           const dot = note.name.lastIndexOf(".");
           const extension = dot > 0 ? note.name.slice(dot + 1).toUpperCase() : null;
           return (
-            <NotebookRow key={note.name}>
+            <WorkspaceRow key={note.name}>
               <FileRow
                 title={note.name}
                 wrapTitle
@@ -656,7 +652,7 @@ function LibraryTab({
                 }
                 onPress={() => onOpenFile({ kind: "note", name: note.name, title: note.name })}
               />
-            </NotebookRow>
+            </WorkspaceRow>
           );
         })}
       </SettingsSection>
@@ -673,10 +669,10 @@ function ProfileTab({
   profile,
   onOpenFile,
 }: TabProps & {
-  readonly profile: BotProfile;
-  readonly onOpenFile: (file: NotebookFile) => void;
+  readonly profile: BotWorkspace;
+  readonly onOpenFile: (file: WorkspaceFile) => void;
 }) {
-  const { notebook, skills } = profile;
+  const { routines, memory, skills } = profile;
   const runError = sectionError("run") ?? sectionError("remove");
   const confirmRemove = (routineId: number, title: string) =>
     Alert.alert(`Delete "${title}"?`, "The routine will stop running.", [
@@ -693,26 +689,26 @@ function ProfileTab({
         <RoleSection key={profile.role} role={profile.role} />
       ) : (
         <SettingsSection title="Role">
-          <NotebookRow>
+          <WorkspaceRow>
             <Text className="text-sm text-foreground-muted">Tell this bot its role in chat.</Text>
-          </NotebookRow>
+          </WorkspaceRow>
         </SettingsSection>
       )}
       <SettingsSection title="Routines">
-        {notebook.routines.length === 0 ? (
-          <NotebookRow>
+        {routines.length === 0 ? (
+          <WorkspaceRow>
             <Text className="text-sm text-foreground-muted">Ask in chat to set a routine.</Text>
-          </NotebookRow>
+          </WorkspaceRow>
         ) : null}
         {runError ? (
-          <NotebookRow>
-            <NotebookError message={runError} />
-          </NotebookRow>
+          <WorkspaceRow>
+            <WorkspaceError message={runError} />
+          </WorkspaceRow>
         ) : null}
-        {notebook.routines.map((routine) => {
-          const next = routine.nextDueAt ? botNotebookNextTime(routine.nextDueAt) : "";
+        {routines.map((routine) => {
+          const next = routine.nextDueAt ? botWorkspaceNextTime(routine.nextDueAt) : "";
           return (
-            <NotebookRow key={routine.id}>
+            <WorkspaceRow key={routine.id}>
               <View className="flex-row items-center gap-1">
                 <View className="min-w-0 flex-1 gap-1">
                   <Text numberOfLines={1} className="text-base text-foreground">
@@ -743,14 +739,14 @@ function ProfileTab({
                   </Pressable>
                 </Menu>
               </View>
-            </NotebookRow>
+            </WorkspaceRow>
           );
         })}
       </SettingsSection>
       {skills.length > 0 ? (
         <SettingsSection title="Skills">
           {skills.map((skill) => (
-            <NotebookRow key={skill.path}>
+            <WorkspaceRow key={skill.path}>
               <FileRow
                 title={skill.name}
                 detail={skill.description}
@@ -767,28 +763,28 @@ function ProfileTab({
                   })
                 }
               />
-            </NotebookRow>
+            </WorkspaceRow>
           ))}
         </SettingsSection>
       ) : null}
-      {notebook.memory.length > 0 ? <MemorySection memory={notebook.memory} /> : null}
+      {memory.length > 0 ? <MemorySection memory={memory} /> : null}
       <SettingsSection title="Connectors">
         {view.connectors.length === 0 ? (
-          <NotebookRow>
+          <WorkspaceRow>
             <Text className="text-sm text-foreground-muted">Ask in chat to connect a service.</Text>
-          </NotebookRow>
+          </WorkspaceRow>
         ) : (
           view.connectors.map((connector) => {
             const status = CONNECTOR_STATUS[connector.status];
             return (
-              <NotebookRow key={connector.id}>
+              <WorkspaceRow key={connector.id}>
                 <View className="flex-row items-center gap-2">
                   <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
                     {connector.name}
                   </Text>
                   <Text className={cn("font-t3-medium text-xs", status.color)}>{status.label}</Text>
                 </View>
-              </NotebookRow>
+              </WorkspaceRow>
             );
           })
         )}
@@ -823,7 +819,7 @@ const LIVE_THREAD_STATUS_LABELS = {
   limited: "Limited",
 } as const;
 
-function threadPresentation(state: BotNotebookThreadStatus | "takenOver") {
+function threadPresentation(state: BotWorkspaceThreadStatus | "takenOver") {
   if (
     state === "active" ||
     state === "stopped" ||
@@ -854,7 +850,7 @@ function ThreadRunDuration({
   const now = toServerClock(environmentId, useNowMinuteMs());
   return (
     <Text className="text-xs text-foreground-muted tabular-nums opacity-70">
-      {formatBotNotebookRunDuration(startedAt, now)}
+      {formatBotWorkspaceRunDuration(startedAt, now)}
     </Text>
   );
 }
@@ -867,15 +863,15 @@ function ThreadRow({
   onOpen,
   onHandBack,
 }: {
-  readonly thread: NotebookThread;
+  readonly thread: WorkspaceThread;
   readonly environmentId: EnvironmentId;
-  readonly liveState: BotNotebookThreadLiveState | undefined;
+  readonly liveState: BotWorkspaceThreadLiveState | undefined;
   readonly disabled: boolean;
   readonly onOpen: (threadId: string) => void;
   readonly onHandBack: (threadId: string) => void;
 }) {
-  const state = liveState?.status ?? botNotebookThreadState(thread.status);
-  const working = isBotNotebookThreadWorking(state);
+  const state = liveState?.status ?? botWorkspaceThreadState(thread.status);
+  const working = isBotWorkspaceThreadWorking(state);
   const status = threadPresentation(thread.takenOver ? "takenOver" : state);
   const startedAt = working ? liveState?.startedAt : null;
   const title = thread.title ?? "Untitled thread";
@@ -930,24 +926,24 @@ function ClampedNote({ text }: { readonly text: string }) {
   );
 }
 
-function MemorySection({ memory }: { readonly memory: BotNotebook["memory"] }) {
+function MemorySection({ memory }: { readonly memory: BotWorkspace["memory"] }) {
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   const { shown, expanded, canExpand, toggle } = useShownRows(memory, MEMORY_PREVIEW_COUNT);
   return (
     <SettingsSection title="Memory">
       {shown.map((entry) => (
-        <NotebookRow key={entry.id}>
+        <WorkspaceRow key={entry.id}>
           <SelectableMarkdownText
             markdown={entry.text}
             textStyle={nativeTextStyle}
             onLinkPress={openWebLink}
           />
-        </NotebookRow>
+        </WorkspaceRow>
       ))}
       {canExpand ? (
-        <NotebookRow>
+        <WorkspaceRow>
           <ShowMoreButton expanded={expanded} onPress={toggle} className="min-h-8" />
-        </NotebookRow>
+        </WorkspaceRow>
       ) : null}
     </SettingsSection>
   );

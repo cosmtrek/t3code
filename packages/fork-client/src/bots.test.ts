@@ -4,11 +4,11 @@ import {
   botAttention,
   botFailureLabel,
   botFailureTime,
-  botNotebookThreadState,
+  botWorkspaceThreadState,
   botNotePath,
   botScheduleLabel,
-  formatBotNotebookRunDuration,
-  partitionBotNotebook,
+  formatBotWorkspaceRunDuration,
+  partitionBotWorkspace,
   canReopenBotItem,
   botRoutineNote,
   groupBotChat,
@@ -21,8 +21,8 @@ import {
   withPendingMessages,
   type BotChatMessage,
   type BotChatPage,
-  type BotNotebook,
-  type BotNotebookThreadLiveState,
+  type BotWorkspace,
+  type BotWorkspaceThreadLiveState,
   type BotSummary,
 } from "./bots.ts";
 
@@ -446,11 +446,11 @@ it("includes a second date only when failures cross local midnight", () => {
   expect(botFailureTime(first, following, full, clock, utcDay)).toBe("29 Nov 20:21–30 Nov 20:31");
 });
 
-describe("Notebook", () => {
+describe("Workspace", () => {
   it("cards open items and live loose threads as Active, the rest as Done, newest first", () => {
     const item = (
       id: number,
-      status: BotNotebook["items"][number]["status"],
+      status: BotWorkspace["items"][number]["status"],
       setAside = false,
       updatedAt: string = said.createdAt,
     ) => ({
@@ -487,7 +487,7 @@ describe("Notebook", () => {
     const stopped = thread("d", 1, "failed");
     const finished = thread("e", null, "completed");
     expect(
-      partitionBotNotebook({
+      partitionBotWorkspace({
         items: [waiting, doneEarlier, aside, doneAside, doneLater],
         threads: [
           linked,
@@ -502,7 +502,6 @@ describe("Notebook", () => {
           thread("j", 5, "failed"),
         ],
         routines: [],
-        memory: [],
       }),
     ).toEqual({
       active: [
@@ -524,7 +523,7 @@ describe("Notebook", () => {
     expect(
       [doneLater, aside, followUp, { ...followUp, status: "open" as const }].map(canReopenBotItem),
     ).toEqual([true, true, false, true]);
-    expect([linked, owned, stopped].map(({ status }) => botNotebookThreadState(status))).toEqual([
+    expect([linked, owned, stopped].map(({ status }) => botWorkspaceThreadState(status))).toEqual([
       "active",
       "finished",
       "stopped",
@@ -550,12 +549,12 @@ describe("Notebook", () => {
       createdAt: at(10),
       follow: "now" as const,
     });
-    const live = (status: BotNotebookThreadLiveState["status"], updatedAt = at(10)) => ({
+    const live = (status: BotWorkspaceThreadLiveState["status"], updatedAt = at(10)) => ({
       status,
       startedAt: null,
       updatedAt,
     });
-    const { active, done } = partitionBotNotebook(
+    const { active, done } = partitionBotWorkspace(
       {
         items,
         threads: [
@@ -580,7 +579,6 @@ describe("Notebook", () => {
             nextDueAt: null,
           },
         ],
-        memory: [],
       },
       new Map([
         ["approval", live("approval")],
@@ -617,9 +615,9 @@ describe("Notebook", () => {
 
   it("formats elapsed run time at minute precision", () => {
     const start = "2026-11-29T10:00:30Z";
-    expect(formatBotNotebookRunDuration(start, Date.parse("2026-11-29T10:00:00Z"))).toBe("0m");
-    expect(formatBotNotebookRunDuration(start, Date.parse("2026-11-29T10:26:00Z"))).toBe("25m");
-    expect(formatBotNotebookRunDuration(start, Date.parse("2026-11-29T11:26:00Z"))).toBe("1h 25m");
+    expect(formatBotWorkspaceRunDuration(start, Date.parse("2026-11-29T10:00:00Z"))).toBe("0m");
+    expect(formatBotWorkspaceRunDuration(start, Date.parse("2026-11-29T10:26:00Z"))).toBe("25m");
+    expect(formatBotWorkspaceRunDuration(start, Date.parse("2026-11-29T11:26:00Z"))).toBe("1h 25m");
   });
 
   it("formats interval and daily schedules, including selected weekdays and legacy daily data", () => {

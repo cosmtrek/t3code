@@ -111,7 +111,7 @@ the signal names their conversation or omits the conversation ID.
 | A listing the overview stopped waiting for landed (`{ type: "counts" }`) | `Inbox.overview`                 |
 | A thread wrote to its context folder (300 ms debounce)                   | `fs.watch` in `InboxRuntime`     |
 | A linked thread's run status changed, or it was archived or deleted      | `linkedThreads.ts`               |
-| A Bot notebook changes                                                   | Inbox follows Bot profile events |
+| A Bot workspace changes                                                  | Inbox follows Bot profile events |
 | Save, remove, delegate, send, read, seen, or read all                    | the operation itself             |
 
 State is derived on fetch. Requests for one channel share a derivation until the hub's

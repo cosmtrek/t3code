@@ -6,16 +6,16 @@ import {
   useWorkspacePaneState,
 } from "../../features/layout/AdaptiveWorkspaceLayout";
 
-export type BotNotebookParams = {
+export type BotWorkspaceParams = {
   readonly environmentId: string;
   readonly botId: string;
 };
 
-export function useOpenBotNotebook() {
+export function useOpenBotWorkspace() {
   const navigation = useNavigation();
   const { showInspector } = useAdaptiveWorkspaceLayout();
   const { fileInspector } = useWorkspacePaneState();
-  return (params: BotNotebookParams, registerInspector: () => void) => {
+  return (params: BotWorkspaceParams, registerInspector: () => void) => {
     const presentation = resolveMobileSideThreadPresentation({
       inspectorAvailable: fileInspector.supported,
     });
@@ -23,7 +23,7 @@ export function useOpenBotNotebook() {
       registerInspector();
       showInspector();
     } else {
-      navigation.dispatch(StackActions.push("BotNotebook", params));
+      navigation.dispatch(StackActions.push("BotWorkspace", params));
     }
   };
 }

@@ -69,8 +69,8 @@ import { useEnvironments } from "../../state/environments";
 import { asForkError, forkRequest, subscribeToForkEvents } from "../forkApi";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useForkResource } from "../useForkResource";
-import { BotNotebookInspector } from "./BotNotebookRouteScreen";
-import { useOpenBotNotebook } from "./botNotebookNavigation";
+import { BotWorkspaceInspector } from "./BotWorkspaceRouteScreen";
+import { useOpenBotWorkspace } from "./botWorkspaceNavigation";
 import { BotUserMarkdown } from "./BotUserMarkdown";
 import { BotAssistantMarkdown } from "./BotAssistantMarkdown";
 import { appendBotCitation } from "./botCitation";
@@ -131,8 +131,8 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const navigation = useNavigation();
   const returnToList = useAndroidWorkspaceBack();
   const { layout } = useAdaptiveWorkspaceLayout();
-  const openNotebook = useOpenBotNotebook();
-  const [notebookInspector, setNotebookInspector] = useState(false);
+  const openWorkspace = useOpenBotWorkspace();
+  const [workspaceInspector, setWorkspaceInspector] = useState(false);
   const openThreadRef = useOpenThreadLink(environmentId);
   const composerBottomInset = useComposerBottomInset();
   const deviceType = useDeviceType();
@@ -287,7 +287,8 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
           {
             accessibilityLabel: "Workspace",
             icon: "square.grid.2x2",
-            onPress: () => openNotebook({ environmentId, botId }, () => setNotebookInspector(true)),
+            onPress: () =>
+              openWorkspace({ environmentId, botId }, () => setWorkspaceInspector(true)),
           },
         ]}
         menus={[
@@ -326,8 +327,8 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
           },
         ]}
       />
-      {notebookInspector ? (
-        <BotNotebookInspector
+      {workspaceInspector ? (
+        <BotWorkspaceInspector
           environmentId={environmentId}
           botId={botId}
           botName={data?.bot.name}

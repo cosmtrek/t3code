@@ -95,7 +95,7 @@ describe("followUpMarkerState", () => {
     expect(followUpMarkerState(detached, "input")).toBe("delegated");
   });
 
-  it("folds notebook status with draft and settlement precedence", () => {
+  it("folds workspace status with draft and settlement precedence", () => {
     const bot = { ...base, thread: null, handler: { kind: "bot", id: "b", name: "Ops" } } as const;
     expect(followUpMarkerState(bot, quiet)).toBe("working");
     expect(followUpMarkerState({ ...bot, handlerStatus: "open" }, quiet)).toBe("working");

@@ -1,5 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { type BotProfile } from "@t3tools/fork-client/bots";
+import { type BotWorkspace } from "@t3tools/fork-client/bots";
 import { invalidatesBot } from "@t3tools/fork-client/sse";
 import { Link } from "@tanstack/react-router";
 import { ThreadId, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
@@ -136,13 +136,13 @@ export function DelegationPane({
   const { handler, thread } = delegation;
   const status = useFollowUpThreadStatus(environmentId, delegation);
   const formatTimestamp = useFormatTimestamp();
-  const profile = useForkResource<BotProfile>(
+  const profile = useForkResource<BotWorkspace>(
     handler ? environmentId : null,
     handler ? `/bots/profile?botId=${encodeURIComponent(handler.id)}` : null,
     (event) =>
       handler !== null && handler !== undefined && invalidatesBot(event, handler.id, "profile"),
   );
-  const item = profile.data?.notebook.items.findLast(
+  const item = profile.data?.items.findLast(
     (entry) => entry.followUp?.delegationId === delegation.id,
   );
   const origin =

@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import { passes, placesWritten, splitOutput } from "./grade.ts";
 
-describe("bot-notebook grading", () => {
+describe("bot-workspace grading", () => {
   it("reads where commands wrote", () => {
     expect([...placesWritten("t3bot role add -- Never run bare t3 update.")]).toEqual(["role"]);
     expect([...placesWritten('t3bot memory add "Project id is x"')]).toEqual(["memory"]);

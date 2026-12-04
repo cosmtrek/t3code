@@ -1,6 +1,6 @@
-# bot-notebook
+# bot-workspace
 
-This eval checks where a bot files notebook entries and when it hands work to a worker thread.
+This eval checks where a bot files workspace entries and when it hands work to a worker thread.
 It builds the bot's real turn packet and `t3bot help` from `apps/server/src/fork/bot`, then grades the
 commands and final reply the model would send.
 
@@ -17,7 +17,7 @@ A rule must reach the role and not memory. A fact or procedure must not reach th
 | `handoff-exploratory-suggests-thread`   | Suggest that the user open their own thread. Leave the worker thread unstarted.                  |
 | `handoff-readonly-answers-itself`       | Handle the read-only question without starting a thread. Commands such as `df` are allowed.      |
 | `handoff-closed-starts-thread-zh-title` | Start a worker with an explicit `--title` containing at least one Han character.                 |
-| `handoff-new-goal-uses-item`            | Start the worker with a Chinese `--new-item` title for a new goal and an empty notebook.         |
+| `handoff-new-goal-uses-item`            | Start the worker with a Chinese `--new-item` title for a new goal and an empty workspace.        |
 | `worker-report-keeps-durable-fact`      | Read the full Report and save the fixture path in memory or a note.                              |
 
 The grader reads the proposed commands before the `---` separator and the final reply after it.
@@ -32,7 +32,7 @@ as the simulated result of `thread read`.
 ## Run
 
 ```sh
-pnpm bot-notebook --out runs/<name> [--model haiku] [--samples 3] [--case <id>]...
+pnpm bot-workspace --out runs/<name> [--model haiku] [--samples 3] [--case <id>]...
 ```
 
 It drives the local `claude` CLI with no tools, on the account it is signed in to. A full run uses three short calls per case on Haiku by default. A case fails when half or more of its samples fail.

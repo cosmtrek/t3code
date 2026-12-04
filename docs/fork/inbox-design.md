@@ -64,7 +64,7 @@ draft replaces the previous approval. You can edit and send from Inbox or approv
 written from Bot chat. Sending clears the draft and invalidates the pending approval.
 
 Settle and Un-settle also close and reopen the Bot work item. Marking the item done in the Bot
-notebook leaves the Inbox follow-up open for you to settle.
+workspace leaves the Inbox follow-up open for you to settle.
 
 ### One list, one order
 

@@ -1309,7 +1309,7 @@ class BotDatabase {
       .run(botId, at);
   }
 
-  // Notebook
+  // Workspace
 
   assignFollowUp(
     botId: string,

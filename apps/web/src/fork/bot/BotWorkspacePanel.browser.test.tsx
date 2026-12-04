@@ -7,7 +7,7 @@ import { render } from "../../../test/render";
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { OpenFileInPanelContext } from "../openFileInPanel";
-import { BotFilePanel, useBotFiles } from "./BotFilePanel";
+import { BotWorkspacePanel, useBotWorkspace } from "./BotWorkspacePanel";
 import { useBotWorkspaceStore } from "./botWorkspaceStore";
 
 vi.mock(import("../../state/entities"), async (original) => ({
@@ -39,7 +39,7 @@ vi.mock("../../components/files/FilePreviewPanel", () => ({
 }));
 
 function Harness({ threadId }: { threadId: string | null }) {
-  const files = useBotFiles(EnvironmentId.make("test"), "bot", threadId, "/workspace");
+  const files = useBotWorkspace(EnvironmentId.make("test"), "bot", threadId, "/workspace");
   const [open, setOpen] = useState(true);
   return (
     <>
@@ -63,7 +63,7 @@ function Harness({ threadId }: { threadId: string | null }) {
       <button onClick={() => files.open("/workspace/b.ts", 2)}>Second file</button>
       <button onClick={() => setOpen(true)}>Show panel</button>
       {open && (
-        <BotFilePanel
+        <BotWorkspacePanel
           files={files}
           cwd="/workspace"
           name="Bot"
@@ -73,7 +73,7 @@ function Harness({ threadId }: { threadId: string | null }) {
           onCloseFile={files.close}
         >
           <p>{files.page === "items" ? "Items content" : "Profile content"}</p>
-        </BotFilePanel>
+        </BotWorkspacePanel>
       )}
     </>
   );
@@ -183,7 +183,7 @@ it("keeps overflowing tabs on one scrollable row without growing the header", as
 });
 
 function EmbeddedThreadHarness() {
-  const files = useBotFiles(EnvironmentId.make("test"), "bot", "work-thread", "/workspace");
+  const files = useBotWorkspace(EnvironmentId.make("test"), "bot", "work-thread", "/workspace");
   return (
     <>
       <OpenFileInPanelContext value={files.open}>
@@ -194,7 +194,7 @@ function EmbeddedThreadHarness() {
           threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("w") }}
         />
       </OpenFileInPanelContext>
-      <BotFilePanel
+      <BotWorkspacePanel
         files={files}
         cwd="/workspace"
         name="Bot"
@@ -204,7 +204,7 @@ function EmbeddedThreadHarness() {
         onCloseFile={files.close}
       >
         <p>Items content</p>
-      </BotFilePanel>
+      </BotWorkspacePanel>
     </>
   );
 }

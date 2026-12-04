@@ -141,14 +141,48 @@ export interface BotChatView extends BotChatTail {
   readonly questions: ReadonlyArray<BotQuestion>;
 }
 
-export interface BotProfile {
+export interface BotWorkspace {
   readonly bot: {
     readonly settings: BotSettings;
     readonly lastTurnDay: string | null;
     readonly turnsToday: number;
   };
   readonly role: string;
-  readonly notebook: BotNotebook;
+  readonly items: ReadonlyArray<{
+    readonly id: number;
+    readonly title: string;
+    readonly titlePending?: true;
+    readonly status: "open" | "waiting" | "done";
+    readonly note: string;
+    readonly initialInstructions?: string;
+    readonly updatedAt: string;
+    readonly setAside: boolean;
+    /** Set for an inbox follow-up; once done it is settled and cannot reopen. */
+    readonly followUp?: { readonly delegationId: string };
+  }>;
+  /** Bot-owned threads that are unarchived and unsettled. If the thread snapshot is unavailable, includes all registered threads with null titles. */
+  readonly threads: ReadonlyArray<{
+    readonly threadId: string;
+    readonly itemId: number | null;
+    readonly routineId?: number | null;
+    readonly follow: "now" | "attention" | "routine";
+    readonly title: string | null;
+    readonly createdAt: string;
+    /** Its latest run's status, as the bot last saw it. */
+    readonly status: string;
+    /** The user typed in it; it is theirs until they hand it back. */
+    readonly takenOver: boolean;
+  }>;
+  readonly routines: ReadonlyArray<{
+    readonly id: number;
+    readonly title: string;
+    readonly prompt: string;
+    readonly schedule:
+      | { readonly type: "daily"; readonly time: string; readonly weekdays?: ReadonlyArray<number> }
+      | { readonly type: "every"; readonly minutes: number };
+    readonly nextDueAt: string | null;
+  }>;
+  readonly memory: ReadonlyArray<{ readonly id: number; readonly text: string }>;
   /** The folder the bot keeps longer notes in, and its files, newest first. */
   readonly notesPath: string;
   readonly notes: ReadonlyArray<{
@@ -168,10 +202,12 @@ export interface BotProfile {
   readonly connectors: ReadonlyArray<BotConnectorInstance>;
 }
 
-export type BotDetail = BotChatView & BotProfile;
+export type BotWorkspaceTab = "items" | "library" | "profile";
 
-export function embeddedBotProfile(chat: BotChatView | null): BotProfile | null {
-  return chat !== null && "notebook" in chat ? (chat as BotDetail) : null;
+export type BotDetail = BotChatView & BotWorkspace;
+
+export function embeddedBotWorkspace(chat: BotChatView | null): BotWorkspace | null {
+  return chat !== null && "items" in chat ? (chat as BotDetail) : null;
 }
 
 export interface LoadedBotChat {
@@ -233,53 +269,16 @@ export function mergeBotChat(
   };
 }
 
-export interface BotNotebook {
-  readonly items: ReadonlyArray<{
-    readonly id: number;
-    readonly title: string;
-    readonly titlePending?: true;
-    readonly status: "open" | "waiting" | "done";
-    readonly note: string;
-    readonly initialInstructions?: string;
-    readonly updatedAt: string;
-    readonly setAside: boolean;
-    /** Set for an inbox follow-up; once done it is settled and cannot reopen. */
-    readonly followUp?: { readonly delegationId: string };
-  }>;
-  readonly threads: ReadonlyArray<{
-    readonly threadId: string;
-    readonly itemId: number | null;
-    readonly routineId?: number | null;
-    readonly follow: "now" | "attention" | "routine";
-    readonly title: string | null;
-    readonly createdAt: string;
-    /** Its latest run's status, as the bot last saw it. */
-    readonly status: string;
-    /** The user typed in it; it is theirs until they hand it back. */
-    readonly takenOver: boolean;
-  }>;
-  readonly routines: ReadonlyArray<{
-    readonly id: number;
-    readonly title: string;
-    readonly prompt: string;
-    readonly schedule:
-      | { readonly type: "daily"; readonly time: string; readonly weekdays?: ReadonlyArray<number> }
-      | { readonly type: "every"; readonly minutes: number };
-    readonly nextDueAt: string | null;
-  }>;
-  readonly memory: ReadonlyArray<{ readonly id: number; readonly text: string }>;
-}
-
-type NotebookThread = BotNotebook["threads"][number];
+type WorkspaceThread = BotWorkspace["threads"][number];
 
 const ACTIVE_RUN = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const STOPPED_RUN = new Set(["failed", "interrupted", "cancelled"]);
 
-export function botNotebookThreadState(status: string) {
+export function botWorkspaceThreadState(status: string) {
   return ACTIVE_RUN.has(status) ? "active" : STOPPED_RUN.has(status) ? "stopped" : "finished";
 }
 
-export interface BotNotebookThreadLiveState {
+export interface BotWorkspaceThreadLiveState {
   readonly status:
     | "approval"
     | "input"
@@ -294,85 +293,85 @@ export interface BotNotebookThreadLiveState {
   readonly updatedAt: string;
 }
 
-export type BotNotebookThreadStatus =
-  | BotNotebookThreadLiveState["status"]
-  | ReturnType<typeof botNotebookThreadState>;
+export type BotWorkspaceThreadStatus =
+  | BotWorkspaceThreadLiveState["status"]
+  | ReturnType<typeof botWorkspaceThreadState>;
 
-export function isBotNotebookThreadWorking(status: BotNotebookThreadStatus) {
+export function isBotWorkspaceThreadWorking(status: BotWorkspaceThreadStatus) {
   return status === "active" || status === "preparing" || status === "working";
 }
 
-export function formatBotNotebookRunDuration(startedAt: string, now: number): string {
+export function formatBotWorkspaceRunDuration(startedAt: string, now: number): string {
   const minutes = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 60_000));
   return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-export const BOT_NOTEBOOK_ITEM_LABELS = {
+export const BOT_WORKSPACE_ITEM_LABELS = {
   "needs-you": "Needs you",
   "in-progress": "In progress",
   waiting: "Waiting on others",
 } as const;
 
-type BotNotebookItemStatus = keyof typeof BOT_NOTEBOOK_ITEM_LABELS;
+type BotWorkspaceItemStatus = keyof typeof BOT_WORKSPACE_ITEM_LABELS;
 
 const STATUS_PRIORITY = { "needs-you": 0, "in-progress": 1, waiting: 2, none: 3 } as const;
 
-function threadItemStatus(status: BotNotebookThreadStatus): BotNotebookItemStatus | null {
+function threadItemStatus(status: BotWorkspaceThreadStatus): BotWorkspaceItemStatus | null {
   if (status === "approval" || status === "input") return "needs-you";
-  return isBotNotebookThreadWorking(status) ? "in-progress" : null;
+  return isBotWorkspaceThreadWorking(status) ? "in-progress" : null;
 }
 
 /** One card in Active or Done: an item with every thread it ran, or a thread of no item. */
-export type BotNotebookCard =
+export type BotWorkspaceCard =
   | {
       readonly kind: "item";
-      readonly item: BotNotebook["items"][number];
-      readonly status?: BotNotebookItemStatus;
+      readonly item: BotWorkspace["items"][number];
+      readonly status?: BotWorkspaceItemStatus;
       /** Newest first. */
-      readonly threads: ReadonlyArray<NotebookThread>;
+      readonly threads: ReadonlyArray<WorkspaceThread>;
     }
   | {
       readonly kind: "thread";
-      readonly thread: NotebookThread;
+      readonly thread: WorkspaceThread;
       readonly routineTitle?: string;
     };
 
 const cardTime = (
-  card: BotNotebookCard,
-  liveStates?: ReadonlyMap<string, BotNotebookThreadLiveState>,
+  card: BotWorkspaceCard,
+  liveStates?: ReadonlyMap<string, BotWorkspaceThreadLiveState>,
 ) =>
   card.kind === "item"
     ? card.item.updatedAt
     : (liveStates?.get(card.thread.threadId)?.updatedAt ?? card.thread.createdAt);
 
 /**
- * Splits the notebook into Active (open items, and threads of no item that still run or that the
+ * Splits the workspace into Active (open items, and threads of no item that still run or that the
  * user took over) and Done (settled items, and the other threads of no item).
  * Active puts the most pressing work first, then orders by recency within each priority.
  * Threads of an item the bot no longer lists are left out.
  */
-export function partitionBotNotebook(
-  notebook: BotNotebook,
-  liveStates?: ReadonlyMap<string, BotNotebookThreadLiveState>,
+export function partitionBotWorkspace(
+  workspace: Pick<BotWorkspace, "items" | "threads" | "routines">,
+  liveStates?: ReadonlyMap<string, BotWorkspaceThreadLiveState>,
 ) {
-  const statusOf = (thread: NotebookThread) =>
-    liveStates?.get(thread.threadId)?.status ?? botNotebookThreadState(thread.status);
-  const threadsByItem = new Map(notebook.items.map((item) => [item.id, [] as NotebookThread[]]));
-  const loose: NotebookThread[] = [];
-  for (const thread of notebook.threads.toReversed()) {
+  const statusOf = (thread: WorkspaceThread) =>
+    liveStates?.get(thread.threadId)?.status ?? botWorkspaceThreadState(thread.status);
+  const threadsByItem = new Map(workspace.items.map((item) => [item.id, [] as WorkspaceThread[]]));
+  const loose: WorkspaceThread[] = [];
+  for (const thread of workspace.threads.toReversed()) {
     if (thread.itemId === null) loose.push(thread);
     else threadsByItem.get(thread.itemId)?.push(thread);
   }
-  const active: BotNotebookCard[] = [];
-  const done: BotNotebookCard[] = [];
-  for (const item of notebook.items) {
+  const active: BotWorkspaceCard[] = [];
+  const done: BotWorkspaceCard[] = [];
+  for (const item of workspace.items) {
     const threads = threadsByItem.get(item.id) ?? [];
     const card = { kind: "item" as const, item, threads };
     if (item.status === "done" || item.setAside) {
       done.push(card);
       continue;
     }
-    let status: BotNotebookItemStatus | null = item.status === "waiting" ? "waiting" : null;
+    let status: BotWorkspaceItemStatus | null = item.status === "waiting" ? "waiting" : null;
     for (const thread of threads) {
       const candidate = threadItemStatus(statusOf(thread));
       if (candidate !== null && STATUS_PRIORITY[candidate] < STATUS_PRIORITY[status ?? "none"]) {
@@ -381,7 +380,7 @@ export function partitionBotNotebook(
     }
     active.push(status === null ? card : { ...card, status });
   }
-  const routineTitles = new Map(notebook.routines.map(({ id, title }) => [id, title]));
+  const routineTitles = new Map(workspace.routines.map(({ id, title }) => [id, title]));
   for (const thread of loose) {
     const live = thread.takenOver || threadItemStatus(statusOf(thread)) !== null;
     const routineTitle = thread.routineId == null ? undefined : routineTitles.get(thread.routineId);
@@ -391,11 +390,11 @@ export function partitionBotNotebook(
       ...(routineTitle === undefined ? {} : { routineTitle }),
     });
   }
-  const priority = (card: BotNotebookCard) =>
+  const priority = (card: BotWorkspaceCard) =>
     STATUS_PRIORITY[
       (card.kind === "item" ? card.status : threadItemStatus(statusOf(card.thread))) ?? "none"
     ];
-  const newestFirst = (a: BotNotebookCard, b: BotNotebookCard) =>
+  const newestFirst = (a: BotWorkspaceCard, b: BotWorkspaceCard) =>
     cardTime(b).localeCompare(cardTime(a));
   return {
     active: active.sort(
@@ -408,11 +407,11 @@ export function partitionBotNotebook(
 }
 
 /** A settled inbox follow-up cannot reopen; anything else in Done can. */
-export function canReopenBotItem(item: BotNotebook["items"][number]) {
+export function canReopenBotItem(item: BotWorkspace["items"][number]) {
   return !(item.status === "done" && item.followUp);
 }
 
-export function enabledBotConnectors(profile: BotProfile) {
+export function enabledBotConnectors(profile: BotWorkspace) {
   return profile.connectors.filter(
     (instance) => profile.bot.settings.connectors[instance.id]?.enabled === true,
   );
@@ -420,7 +419,7 @@ export function enabledBotConnectors(profile: BotProfile) {
 
 const DAY_NAMES = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-export function botScheduleLabel(schedule: BotNotebook["routines"][number]["schedule"]) {
+export function botScheduleLabel(schedule: BotWorkspace["routines"][number]["schedule"]) {
   if (schedule.type === "every") return `Every ${schedule.minutes} min`;
   const days = schedule.weekdays;
   return !days || days.length === 0 || days.length === 7

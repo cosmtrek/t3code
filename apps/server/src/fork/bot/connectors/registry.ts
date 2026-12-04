@@ -15,7 +15,7 @@ const CONNECTORS: ReadonlyArray<Connector> = [chatConnector];
 export const RESERVED_COMMANDS: ReadonlySet<string> = new Set([
   "help",
   "say",
-  "notebook",
+  "workspace",
   "role",
   "item",
   "routine",

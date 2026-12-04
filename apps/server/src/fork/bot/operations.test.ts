@@ -570,7 +570,7 @@ const withChat = <E>(
     ),
   );
 
-describe("bot notebook", () => {
+describe("bot workspace", () => {
   it.effect("shows owned active, unsettled threads using current T3 state and titles", () =>
     withHarness((h) =>
       Effect.gen(function* () {
@@ -641,7 +641,7 @@ describe("bot notebook", () => {
             },
           });
         }
-        const read = h.bot.readNotebook(botId).pipe(
+        const read = h.bot.readWorkspace(botId).pipe(
           Effect.provideService(ThreadManagement.ThreadManagementService, {
             ...management,
             getShellSnapshot: (options) => projections.getShellSnapshot(options).pipe(Effect.orDie),
@@ -686,7 +686,7 @@ describe("bot notebook", () => {
           "override",
         ]);
 
-        const fallback = yield* h.bot.readNotebook(botId).pipe(
+        const fallback = yield* h.bot.readWorkspace(botId).pipe(
           Effect.provideService(ThreadManagement.ThreadManagementService, {
             ...management,
             getShellSnapshot: () =>
@@ -2508,7 +2508,7 @@ describe("bot turns", () => {
       ),
   );
 
-  it.effect("refreshes Inbox handler status when the Bot changes its notebook item", () =>
+  it.effect("refreshes Inbox handler status when the Bot changes its workspace item", () =>
     withChat((h) =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -2885,7 +2885,7 @@ describe("bot turns", () => {
           { itemId: aside, routineId: null },
           { itemId: null, routineId },
         ]);
-        expect(yield* tool("notebook")).toContain(`for routine #${routineId}`);
+        expect(yield* tool("workspace")).toContain(`for routine #${routineId}`);
         expect(yield* tool("thread", "list")).toContain(`for routine #${routineId}`);
       }),
     ),
@@ -3527,7 +3527,7 @@ describe("bot turns", () => {
     ),
   );
 
-  it.effect("reopens a done item from the notebook, but not a settled inbox followUp", () =>
+  it.effect("reopens a done item from the workspace, but not a settled inbox followUp", () =>
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });

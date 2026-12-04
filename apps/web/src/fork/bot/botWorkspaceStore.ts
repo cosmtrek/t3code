@@ -1,16 +1,15 @@
 import type { EnvironmentId } from "@t3tools/contracts";
+import type { BotWorkspaceTab } from "@t3tools/fork-client/bots";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import { resolveStorage } from "../../lib/storage";
-import type { BotThreadTarget } from "./botPanel";
-
-export type BotPanelPage = "items" | "library" | "profile";
+import type { BotThreadTarget } from "./botWorkspacePanelActions";
 
 /** What a bot's Workspace panel shows; its file tabs live in the right panel store. */
 export interface BotWorkspaceView {
   readonly surface: "page" | "file" | "thread";
-  readonly page: BotPanelPage;
+  readonly page: BotWorkspaceTab;
   readonly threadTab: BotThreadTarget | null;
   readonly doneShown: boolean;
 }

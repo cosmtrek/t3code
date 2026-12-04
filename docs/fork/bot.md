@@ -30,7 +30,7 @@ Bot:  Fixed and pushed, CI green. Still tracking: Android build for 0.1.11 (wait
 
 Under the hood a bot is **state held by a service, plus short agent turns**:
 
-- **State lives in the bot service**: its notebook (below), its chat with the user, and which
+- **State lives in the bot service**: its workspace (below), its chat with the user, and which
   threads it owns. Nothing important lives only in a model's context.
 - **Thinking happens in T3 threads** on the user's own provider subscription. Each wake runs one
   turn in the bot's work thread and the turn ends.
@@ -88,35 +88,36 @@ The bot's own work threads have no project; the threads it starts for work go in
 work is in.
 
 Each bot has its own state: role, items, routines, memory, its chat, and its threads.
-Nothing is shared between bots except skills a bot writes to the shared folder (see [The notebook](#the-notebook)).
+Nothing is shared between bots except skills a bot writes to the shared folder (see [The workspace](#the-workspace)).
 
 ## Creating a bot
 
 Name the bot and tell it what to do in the creation dialog or later in its chat. A job description
 entered during creation is sent as the first chat message and starts the bot's first turn. The bot
-adds the rules you give it to its role and keeps track of details in its notebook.
+adds the rules you give it to its role and keeps track of details in its workspace.
 
-## The notebook
+## The workspace
 
-Each bot keeps one notebook, the single source of what it knows and does. The user can open and
+Each bot keeps one workspace, the single source of what it knows and does. The user can open and
 edit every part of it on the Bots page.
 
-| Part     | Holds                                                                                                   |
-| -------- | ------------------------------------------------------------------------------------------------------- |
-| Role     | What the user wants from it: its job, scope, and rules for how to act. The user owns it                 |
-| Scope    | Projects it may work in and read                                                                        |
-| Routines | Its own scheduled tasks ("09:00 daily: open PRs and CI"), which it creates and edits itself             |
-| Items    | The user's goals still followed up, one line each with status, next step, threads, and what it waits on |
-| Memory   | Facts the bot found, one per line, at most 4 KB: paths, ids, who owns what, how things are set up       |
-| Notes    | Longer Markdown files in the bot's own folder, read when needed; memory lines can point to them         |
-| Skills   | How-tos the bot writes for itself as `SKILL.md` folders, its own or shared with every bot               |
+| Part       | Holds                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------- |
+| Role       | What the user wants from it: its job, scope, and rules for how to act. The user owns it                 |
+| Threads    | Work threads the bot owns and follows                                                                   |
+| Routines   | Its own scheduled tasks ("09:00 daily: open PRs and CI"), which it creates and edits itself             |
+| Items      | The user's goals still followed up, one line each with status, next step, threads, and what it waits on |
+| Memory     | Facts the bot found, one per line, at most 4 KB: paths, ids, who owns what, how things are set up       |
+| Notes      | Longer Markdown files in the bot's own folder, read when needed; memory lines can point to them         |
+| Skills     | How-tos the bot writes for itself as `SKILL.md` folders, its own or shared with every bot               |
+| Connectors | Connections the bot can use to work with external services                                              |
 
 The line between role and memory is who decides. A rule the user states ("always", "never", "ask me
 before") goes in the role: the bot appends it with `role add`, one rule at a time, and the change
 takes effect without a question. What the bot learns about the world goes in
 memory, which it keeps up itself. Steps for how to do a task go in a skill, even when the user gave
 them. A rule the bot filed as memory has **Move to role** on the Bots page. The
-[bot-notebook eval](../../evals/bot-notebook/) checks this split.
+[bot-workspace eval](../../evals/bot-workspace/) checks this split.
 
 Routines and items are written by the bot from the conversation and corrected by the user either by
 telling the bot or by editing them. An item that waits on someone outside the bot is
@@ -125,14 +126,13 @@ a line in it (`waiting: product confirms the copy`), not a separate state.
 Each routine has **Run now** on the Bots page, to try a new routine or rerun one without waiting
 for its time. It wakes the bot exactly as the timer would.
 
-The notebook stays small, because every turn reads it:
+The workspace stays small, because every turn reads it:
 
 - **Stale items.** The first turn of each day lists the open items nobody has touched for 7 days,
   so the bot can take one step, ask one question, or close them. An item untouched for 14 days is
-  set aside: it leaves the notebook's main list and the wake packet, stays readable, and the user
+  set aside: it leaves the workspace's main list and the wake packet, stays readable, and the user
   can reopen it.
-- **Owned threads.** The notebook lists threads that still exist in T3 and are both unarchived and
-  unsettled.
+- **Owned threads.** The workspace normally lists only unarchived, unsettled threads the bot owns.
 - **Memory.** When something changes, the bot rewrites the old note instead of adding a second
   one, and deletes notes that no longer hold. A note that would push memory past 4 KB is refused
   until the bot merges or removes others.
@@ -147,7 +147,7 @@ A bot spans projects and works for users with no chat adapter at all; the inbox 
 the chat app. Where the user talks to a bot and what the bot can read are separate: any bot can
 read any conversation of the chat channel through the service, whatever page the user is on.
 
-- Each bot has one chat with the user. The user asks; the bot answers from its notebook and, when
+- Each bot has one chat with the user. The user asks; the bot answers from its workspace and, when
   needed, by reading its threads or conversations.
 - The bot posts there when it finishes something worth knowing or needs a decision. A question
   blocks only that item, not the bot. The bot's sidebar row shows one status, the most pressing:
@@ -160,7 +160,7 @@ read any conversation of the chat channel through the service, whatever page the
 - A message can carry images and files (planned, see
   [Attachments](./bot-architecture.md#attachments-planned)), as a thread message can. The bot sees
   the images and can read every file again on a later day.
-- The chat is a log, not the bot's memory. A turn sees the recent messages plus the notebook.
+- The chat is a log, not the bot's memory. A turn sees the recent messages plus the workspace.
 
 Bots and the inbox connect so each signal still has one place:
 
@@ -209,7 +209,7 @@ wakes the bot now is set per item when the bot starts or adopts a thread:
 A thread that needs an answer always wakes the bot, since it is blocked until someone replies.
 Queued events go into the next wake packet as one digest, so ten finished threads cost one turn.
 
-**Think.** The service builds a self-contained wake packet: the notebook, the recent chat, and a
+**Think.** The service builds a self-contained wake packet: the workspace, the recent chat, and a
 digest of what woke it. Thread transcripts, chat history, and diffs are not pasted in; the bot
 fetches what it needs through its tools. A routine that starts late (the server was down or the
 bot was busy) says both when it was due and the time now, so the bot does not act as if it were
@@ -217,11 +217,11 @@ still 09:00.
 
 **Act.** The bot acts only through the `t3bot` tools, which call the bot service:
 
-| Area     | Tools                                                                                                     |
-| -------- | --------------------------------------------------------------------------------------------------------- |
-| Notebook | read and edit role, routines, items, memory                                                               |
-| Threads  | read threads in scope; start a thread; message, interrupt, or settle a thread it owns                     |
-| Chat     | reply to or ask the user; list and read any conversation; send to one (the approval card shows the draft) |
+| Area      | Tools                                                                                                     |
+| --------- | --------------------------------------------------------------------------------------------------------- |
+| Workspace | read and edit role, routines, items, memory                                                               |
+| Threads   | read threads in scope; start a thread; message, interrupt, or settle a thread it owns                     |
+| Chat      | reply to or ask the user; list and read any conversation; send to one (the approval card shows the draft) |
 
 ## Context length
 
@@ -232,7 +232,7 @@ Compaction and long contexts are safe because no turn depends on an earlier one:
 - Each bot has one work thread. When it grows past a size limit, and at least daily, the service
   starts a fresh provider session in the same thread instead of carrying the old context.
 - The packet itself has a hard size cap.
-- What the bot must remember, it writes to its notebook before the turn ends.
+- What the bot must remember, it writes to its workspace before the turn ends.
 - Large inputs are read on demand and in pages, because cheap models skim long inputs.
 
 This does not cost prompt caching. Each wake is a new message in the same provider session, so
@@ -245,7 +245,7 @@ turn after a rotation. Rotation therefore happens daily or by size, never per wa
 The role is soft guidance. Permissions are hard: per action allow or ask, set by the user per bot
 and enforced by the service; what a bot may never do is not a setting. An `ask` action becomes a question in the bot's chat.
 
-Only actions the bot service performs can be gated. Defaults: reading, notebook edits other than
+Only actions the bot service performs can be gated. Defaults: reading, workspace edits other than
 its role, and work in its own threads are allowed, in the permission mode the user gave the bot,
 full access included. Sending a chat message and going over budget are ask.
 Messaging threads it does not own and changing its own permissions are denied. The full table is in [bot-architecture.md](./bot-architecture.md#permissions).
@@ -319,13 +319,13 @@ database changes, a few seams.
 - Server: `apps/server/src/fork/bot/`. It subscribes to `streamDomainEvents`, starts threads with
   `launchThread`, runs its own timer for routines, and reads and sends chat messages through the inbox's
   operations and `ChannelHub`.
-- Web: `apps/web/src/fork/bot/`: the Bots page (bot list, chat, notebook, owned threads). The
+- Web: `apps/web/src/fork/bot/`: the Bots page (bot list, chat, workspace, owned threads). The
   chat view reuses the inbox's message list and `ReplyBox`. Permissions, budget, and pause live on
   the same page.
 - Tools: the `t3bot` CLI becomes the bot's tool surface, calling `/api/fork/bots/*` with a per-bot
   token; the service checks every call against that bot.
 - State: `<stateDir>/bots/` (`bots.sqlite` for chats, owned threads, and sent-message ids; per bot
-  a notebook folder).
+  a `workspace/` directory for its work thread).
 - The chat adapter stays a separate process and stays only a transport.
 
 ## Not in v1

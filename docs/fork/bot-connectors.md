@@ -19,7 +19,7 @@ provider's own configuration is global to every thread and bypasses the bot's pe
 
 ## The model
 
-- **Core** is what makes a bot a bot: `say`, `ask`, the notebook, routines, skills, and threads.
+- **Core** is what makes a bot a bot: `say`, `ask`, the workspace, routines, skills, and threads.
   These stay in the bot service and are not connectors, T3's own capabilities included.
 - **A connector** is an outside system the bot uses through `t3bot`. It has a **kind**, code in
   the fork (`chat` now, `exec` and `mcp` later), and **instances**, which come from configuration:
@@ -46,7 +46,7 @@ t3bot lark send <conversation> [--reply-to <message>] -
 - One rule for every kind: `t3bot <instance> <operation>`. A later `exec` instance reads
   `t3bot gh pr view 12`, an `mcp` one `t3bot notion call search -`. The kind never appears in a
   command.
-- Core command names (`help`, `say`, `notebook`, `role`, `item`, `routine`, `memory`, `thread`)
+- Core command names (`help`, `say`, `workspace`, `role`, `item`, `routine`, `memory`, `thread`)
   are reserved, and so is `chat`. An instance whose id is taken is shown as down with that reason
   and gets no command. `t3bot chat …` answers with the instances to use instead, so a bot with an
   old skill corrects itself.

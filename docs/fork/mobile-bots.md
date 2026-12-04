@@ -1,7 +1,7 @@
 # Bots on mobile (draft)
 
 Status: steps 1–5 and per-bot attachment drafts are implemented. Steps 1–4 were verified on
-Android. Notebook device verification and the iOS pass are pending.
+Android. Workspace device verification and the iOS pass are pending.
 
 ## Problem
 
@@ -134,8 +134,7 @@ Citations and quotes:
 
 ### Workspace
 
-The bot's notebook appears in the UI as **Workspace**, on desktop and mobile. Open it from the
-grid button beside the bot chat's ⋯ menu. On iOS Duo, the toolbar groups both under More actions.
+Open Workspace from the grid button beside the bot chat's ⋯ menu. On iOS Duo, the toolbar groups both under More actions.
 Workspace opens alongside the chat when there is an inspector column. On phones it opens as a
 page, and Back returns to the chat.
 
@@ -201,11 +200,11 @@ send attachments only, retry a failed upload, and open an image and a file from 
 Platform-neutral code moves into a new fork package, `packages/fork-client`, so it is not copied
 and upstream's `client-runtime` stays untouched:
 
-- the bot types (`BotSummary`, the bot detail, questions, notebook);
+- the bot types (`BotSummary`, `BotDetail`, questions, `BotWorkspace`, and `BotWorkspaceTab`);
 - the row status rule (`botRowStatus`, `botAttention`) and the work-thread keys lists leave out;
 - the event-stream parser, which mobile needs and web does not.
 
-The clients share the Notebook's work grouping, schedule labels, and note query.
+The clients share the Workspace's work grouping, schedule labels, and note query.
 
 Each client keeps its own transport:
 
@@ -213,7 +212,10 @@ Each client keeps its own transport:
 - Mobile gets one built on `resolveDeviceHubAccess`, which mobile already uses for the device hub,
   so remote environments and relay connections work as they do on web.
 
-Screens live in `apps/mobile/src/fork/`.
+The Workspace routes and inspector live in
+[`BotWorkspaceRouteScreen.tsx`](../../apps/mobile/src/fork/bots/BotWorkspaceRouteScreen.tsx),
+with navigation in [`botWorkspaceNavigation.ts`](../../apps/mobile/src/fork/bots/botWorkspaceNavigation.ts)
+and view logic in [`botWorkspace.ts`](../../apps/mobile/src/fork/bots/botWorkspace.ts).
 
 Two more constraints apply to mobile code:
 
@@ -228,20 +230,20 @@ Two more constraints apply to mobile code:
 These are the upstream files touched. They go in one `fork(mobile-bots): wire seams` commit and are
 added to the seam check.
 
-| File                                                       | Change                                                                     |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `apps/mobile/src/features/home/HomeScreen.tsx`             | `<ForkBotsGroup />` in `v2ListHeader`                                      |
-| `apps/mobile/src/features/home/HomeRouteScreen.tsx`        | Bot work threads left out of `threads`                                     |
-| `apps/mobile/src/Stack.tsx`                                | `Bot` (`bots/:environmentId/:botId`), `BotNotebook`, and `BotNotebookNote` |
-| `apps/mobile/src/components/ui/AppSymbol.android.tsx`      | Android icon for the `book.closed` Notebook toolbar symbol                 |
-| `.../layout/workspace/workspace-detail-selection.ts`       | `Bot` in `WorkspaceDetail` and `IDENTITY`                                  |
-| `.../threads/thread-list-v2-items.tsx`                     | Export `ThreadListV2Section`, `STATUS_LABEL_BY_STATUS`                     |
-| `.../issues/IssueCommentComposer.tsx`                      | Optional copy, draft state, attachment slots, and native image paste       |
-| `.../threads/ThreadFeed.tsx`                               | Shared message image tiles and file cards that can open without a thread   |
-| `apps/mobile/src/state/use-composer-attachment-actions.ts` | Optional attachment intake without inline references                       |
-| `apps/mobile/vite.config.ts`                               | Run the bot attachment rendering test in the mobile React test project     |
-| `apps/mobile/src/lib/android-workspace-navigation.ts`      | `Bot` swaps the detail pane without a push                                 |
-| `vite.config.ts`                                           | Copy lint exception and theme allowance for fork files                     |
+| File                                                       | Change                                                                       |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `apps/mobile/src/features/home/HomeScreen.tsx`             | `<ForkBotsGroup />` in `v2ListHeader`                                        |
+| `apps/mobile/src/features/home/HomeRouteScreen.tsx`        | Bot work threads left out of `threads`                                       |
+| `apps/mobile/src/Stack.tsx`                                | `Bot` (`bots/:environmentId/:botId`), `BotWorkspace`, and `BotWorkspaceFile` |
+| `apps/mobile/src/components/ui/AppSymbol.android.tsx`      | Android icon for the `square.grid.2x2` Workspace toolbar symbol              |
+| `.../layout/workspace/workspace-detail-selection.ts`       | `Bot` in `WorkspaceDetail` and `IDENTITY`                                    |
+| `.../threads/thread-list-v2-items.tsx`                     | Export `ThreadListV2Section`, `STATUS_LABEL_BY_STATUS`                       |
+| `.../issues/IssueCommentComposer.tsx`                      | Optional copy, draft state, attachment slots, and native image paste         |
+| `.../threads/ThreadFeed.tsx`                               | Shared message image tiles and file cards that can open without a thread     |
+| `apps/mobile/src/state/use-composer-attachment-actions.ts` | Optional attachment intake without inline references                         |
+| `apps/mobile/vite.config.ts`                               | Run the bot attachment rendering test in the mobile React test project       |
+| `apps/mobile/src/lib/android-workspace-navigation.ts`      | `Bot` swaps the detail pane without a push                                   |
+| `vite.config.ts`                                           | Copy lint exception and theme allowance for fork files                       |
 
 ## Build order
 
@@ -250,7 +252,7 @@ added to the seam check.
 2. The mobile transport and event reader, with tests against the example server.
 3. The Bots group and the work-thread filter.
 4. The bot screen: chat, questions, working row, pause, and composer.
-5. The Notebook page and inspector, with a read-only note and skill viewer.
+5. The Workspace page and inspector, with a read-only note and skill viewer.
 6. An Android pass in a real app against dev state, then the iOS tab bar and header check.
 7. Attachments: composer and message display implemented. Sharing to a bot remains optional.
 

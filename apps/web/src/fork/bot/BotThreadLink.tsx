@@ -7,7 +7,7 @@ import { cn } from "../../lib/utils";
 import { SIDEBAR_STATUS, useInboxThreadStatus } from "../inbox/DelegationPane";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 
-import type { BotThreadTarget } from "./botPanel";
+import type { BotThreadTarget } from "./botWorkspacePanelActions";
 
 export type OpenBotThread = (ref: BotThreadTarget, intent: SideThreadOpenIntent) => void;
 

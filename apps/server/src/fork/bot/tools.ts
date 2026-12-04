@@ -56,7 +56,7 @@ import {
   appendRule,
   type BotCore,
 } from "./operations.ts";
-import { buildWorkerMessage, contextFill, FRESH_AT, renderNotebook } from "./packet.ts";
+import { buildWorkerMessage, contextFill, FRESH_AT, renderWorkspace } from "./packet.ts";
 import { describeSchedule, nextDueAt, parseSchedule } from "./routines.ts";
 import {
   connectorSettings,
@@ -119,7 +119,7 @@ const FLAGS: Readonly<Record<string, FlagSpec>> = {
 export const HELP = `t3bot <command> - everything you do goes through these.
 
   say <text> | say -             post to your chat with the user (- reads stdin)
-  notebook                       print your items, threads, routines, memory
+  workspace                      print your items, threads, routines, memory
   role                           print your role: who you are, what you own, your rules
   role add <rule>                add one rule the user gave you to the end of your role
   role edit -                    replace your whole role with stdin
@@ -674,14 +674,14 @@ const AnswerInput = Schema.Struct({
 
 export const makeToolOperations = ({
   notify,
-  readNotebook,
+  readWorkspace,
   replyOf,
   runtimeModeFor,
   threadModelFor,
   withShown,
 }: Pick<
   BotCore,
-  "notify" | "readNotebook" | "replyOf" | "runtimeModeFor" | "threadModelFor" | "withShown"
+  "notify" | "readWorkspace" | "replyOf" | "runtimeModeFor" | "threadModelFor" | "withShown"
 >) => {
   const runTool = Effect.fn("ForkBot.runTool")(function* (input: ToolCall) {
     if (input.argv[0] !== undefined && !RESERVED_COMMANDS.has(input.argv[0])) {
@@ -742,8 +742,8 @@ export const makeToolOperations = ({
         runtime.publish(botId, "chat");
         return "Posted.";
       }
-      case "notebook":
-        return renderNotebook(yield* readNotebook(botId));
+      case "workspace":
+        return renderWorkspace(yield* readWorkspace(botId));
       case "role": {
         const current = yield* runtime.files.readRole(runtime.botsDir, botId);
         if (sub === undefined) return current || "(no role yet)";
@@ -995,10 +995,10 @@ export const makeToolOperations = ({
     const bot = (yield* store.getBot(botId))!;
 
     if (sub === "list") {
-      const notebook = yield* readNotebook(botId);
-      return notebook.threads.length === 0
+      const workspace = yield* readWorkspace(botId);
+      return workspace.threads.length === 0
         ? "(no threads)"
-        : notebook.threads
+        : workspace.threads
             .map(
               (thread) =>
                 `${thread.threadId} "${thread.title ?? "untitled"}"${thread.itemId === null ? "" : ` for #${thread.itemId}`}${thread.routineId === null ? "" : ` for routine #${thread.routineId}`} (follow ${thread.follow})`,
