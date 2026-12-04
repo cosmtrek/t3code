@@ -329,16 +329,18 @@ export function buildPacket(
       "  thread they drive themselves, and do not start or relay it.",
       "- Handing off: the user's words and files from this turn, your role, your memory, and an",
       "  index of your notes and skills reach the thread on their own. Write the goal, what done",
-      "  looks like, and suggestions it may overrule; anything the user did not say is a",
-      "  suggestion. Give it a short `--title` in the user's language.",
+      "  looks like. In the brief, only requirements in the user's own words are binding.",
+      "  Label anything you add as a suggestion the worker may overrule. Give it a short",
+      "  `--title` in the user's language.",
       `- Threads run on \`${input.threadModel}\` unless you pass others. They wake you when they`,
       "  stop, so start one and end your turn; never wait on it. When something waits for a",
       "  thread to finish, follow that thread `now`.",
       "- While a thread you follow `now` runs, the chat shows the user you are working and its",
       "  latest progress. So when you hand it what they asked, end with NO_REPLY rather than",
       "  saying you started; reply when it reports back.",
-      "- When a thread reports back, check its result against what done looks like before you",
-      "  tell the user, and say what you could not check.",
+      "- When a thread reports back, check its Report against what done looks like. Read the",
+      "  thread if the report is missing or you need more evidence. Tell the user what the",
+      "  worker left unverified, what you could not check, and which questions they need to answer.",
       "- Same goal and a full context: `thread send --fresh` (see `thread read` for how full it",
       "  is). A new goal: a new thread.",
       "- Give a prompt or message on stdin with `-` and a quoted heredoc (`<<'EOF'`), or with",
@@ -435,29 +437,37 @@ export function buildWorkerMessage(
     expandAssistantCitationsForProvider(message).length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS;
   if (context === undefined && userWords.length === 0) return fits(prompt) ? prompt : null;
 
-  const render = (userChars: number, historyChars: number) =>
+  const words = userWords.flatMap(({ messages, source }) =>
+    messages.map(({ text }) => ({ text, source })),
+  );
+  const isFreshHistory = words[0]?.source !== undefined;
+  const render = (userChars: (index: number) => number, historyChars: number) =>
     [
       '<bot_context readonly="true">',
-      ...(userWords.length === 0
+      ...(words.length === 0
         ? []
         : [
             "",
             "## User's words",
-            ...userWords.flatMap(({ messages }, index) => [
-              ...(userWords.length > 1
-                ? ["", index === 0 ? "When this work was first handed off:" : "Since then:"]
-                : []),
-              ...messages.flatMap(({ text }) =>
+            ...words.flatMap(({ text, source }, index) => {
+              const label =
+                source !== undefined && source !== words[index - 1]?.source
+                  ? ["", source === "bot chat" ? "In bot chat:" : "In the thread:"]
+                  : [];
+              const chars = userChars(index);
+              const location = source === "in the thread" ? "in the thread" : "in bot chat";
+              const suffix = `… (full message ${location})`;
+              const clipAt = isFreshHistory ? chars + suffix.length : chars;
+              return [
+                ...label,
+                "",
                 text === ""
-                  ? ["", "[The user sent an attachment.]"]
-                  : [
-                      "",
-                      text.length <= userChars
-                        ? text
-                        : `${text.slice(0, userChars)}… (full message in bot chat)`,
-                    ],
-              ),
-            ]),
+                  ? "[The user sent an attachment.]"
+                  : text.length <= clipAt
+                    ? text
+                    : text.slice(0, chars) + suffix,
+              ];
+            }),
           ]),
       ...(context?.item == null
         ? []
@@ -490,12 +500,52 @@ export function buildWorkerMessage(
         ? []
         : [
             "",
+            "End your final reply with a section headed exactly `## Report` (keep that heading as",
+            "is), written in the user's language. Give the status (done, partly done, blocked, or",
+            "needs the user), what changed with links to PRs, commits, or files, what you verified",
+            "and where the evidence is, what remains unverified, decisions you made beyond the",
+            "brief, and any questions the user needs to answer.",
+            "",
             `These files are read-only to you: do not create, edit, or delete anything under ${context.workspacePath}.`,
           ]),
       "",
       "</bot_context>",
       ...(prompt === "" ? [] : ["", prompt]),
     ].join("\n");
+
+  if (isFreshHistory) {
+    const full = render(() => Infinity, MESSAGE_CHARS);
+    if (fits(full)) return full;
+
+    const compressed = render(() => 0, MESSAGE_CHARS);
+    if (fits(compressed)) {
+      // Find the shortest prefix to compress, keeping the newest messages whole.
+      let low = 1;
+      let high = words.length;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (fits(render((index) => (index < middle ? 0 : Infinity), MESSAGE_CHARS))) {
+          high = middle;
+        } else {
+          low = middle + 1;
+        }
+      }
+      const boundary = low - 1;
+      for (const chars of [MESSAGE_CHARS, 500, 120, 0]) {
+        const message = render(
+          (index) => (index < boundary ? 0 : index === boundary ? chars : Infinity),
+          MESSAGE_CHARS,
+        );
+        if (fits(message)) return message;
+      }
+    }
+
+    for (const historyChars of [250, 0]) {
+      const message = render(() => 0, historyChars);
+      if (fits(message)) return message;
+    }
+    return null;
+  }
 
   for (const [userChars, historyChars] of [
     [Infinity, MESSAGE_CHARS],
@@ -506,7 +556,7 @@ export function buildWorkerMessage(
     [0, 250],
     [0, 0],
   ] as const) {
-    const message = render(userChars, historyChars);
+    const message = render(() => userChars, historyChars);
     if (fits(message)) return message;
   }
   return null;

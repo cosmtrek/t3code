@@ -160,11 +160,16 @@ describe("BotStore", () => {
         const words = yield* store.turnUserWords("old", "run");
         expect(words).toEqual({
           messages: [
-            { id: "old-message", text: "Keep this" },
-            { id: "steered", text: "Stable, please." },
+            { id: "old-message", text: "Keep this", createdAt: AT },
+            { id: "steered", text: "Stable, please.", createdAt: AT },
           ],
         });
-        yield* store.addThread({ ...thread, firstUserWords: words });
+        yield* store.addThread({
+          ...thread,
+          firstUserWords: { messages: words!.messages.map(({ id, text }) => ({ id, text })) },
+        });
+        yield* store.addThread({ ...thread, threadId: "tracked" }, words);
+        yield* store.recordForwardedUserWords("tracked", words!);
         yield* store.endTurn("old", "run", [], AT);
       });
       yield* Effect.scoped(write);
@@ -219,6 +224,11 @@ describe("BotStore", () => {
         "## Routines",
         "## Memory",
         "## Reference files",
+      ]);
+      expect(yield* reopened.forwardedUserWords("worker")).toEqual([]);
+      expect(yield* reopened.forwardedUserWords("tracked")).toEqual([
+        { id: "old-message", text: "Keep this", createdAt: AT },
+        { id: "steered", text: "Stable, please.", createdAt: AT },
       ]);
       expect(yield* reopened.firstUserWords("without-words")).toBeNull();
       expect(yield* reopened.firstUserWords("worker")).toEqual({
@@ -434,7 +444,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(16);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(17);
           expect(
             raw.prepare("SELECT attachments FROM chat WHERE id = 'reply'").get()?.attachments,
           ).toBeNull();

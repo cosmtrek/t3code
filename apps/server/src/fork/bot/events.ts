@@ -28,8 +28,8 @@ export type ThreadChange =
   | { readonly type: "run"; readonly runId: string; readonly status: string }
   | { readonly type: "request"; readonly requestId: string; readonly kind: string };
 
-/** A stopped thread's last message, in the event; `thread read` has the rest. */
 const REPLY_CHARS = 800;
+const REPORT_CHARS = 2_000;
 
 const stoppedEvent = (
   thread: OwnedThread,
@@ -39,11 +39,22 @@ const stoppedEvent = (
 ) => {
   const head = `${describe(thread, title)} ${status.replace("_", " ")}.`;
   const read = `\`thread read ${thread.threadId}\``;
-  if (reply === null) return `${head} It left no message; read it with ${read}.`;
+  const missing = `The worker left no report; read it with ${read}.`;
+  if (reply === null)
+    return `${head} It left no message; read it with ${read}. The worker left no report.`;
+
+  const report = Array.from(reply.matchAll(/^## Report[ \t]*\r?$/gm)).at(-1);
+  if (report !== undefined) {
+    const section = reply.slice(report.index);
+    const body = section.slice(0, REPORT_CHARS).replace(/[\uD800-\uDBFF]$/u, "");
+    const tail = section.length > REPORT_CHARS ? `… (cut)\n  ${read} has the rest.` : "";
+    return `${head} Its report:\n${body.replace(/^/gm, "  > ")}${tail}`;
+  }
+
   const quoted = reply.slice(0, REPLY_CHARS).replace(/^/gm, "  > ");
-  if (quoted.length <= REPLY_CHARS) return `${head} Its last message:\n${quoted}`;
+  if (quoted.length <= REPLY_CHARS) return `${head} Its last message:\n${quoted}\n  ${missing}`;
   const body = quoted.slice(0, REPLY_CHARS).replace(/[\uD800-\uDBFF]$/u, "");
-  return `${head} Its last message:\n${body}… (cut)\n  ${read} has the rest.`;
+  return `${head} Its last message:\n${body}… (cut)\n  ${read} has the rest. The worker left no report.`;
 };
 
 /** `lastRunKey` suffix of a run that completed while work it awaits runs on: shown as running. */
@@ -178,7 +189,7 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
   yield* touch;
   const failed = change.status !== "completed";
   const wakes = owned.follow === "now" || (owned.follow === "attention" && failed);
-  // Its last word saves the bot a `thread read` and a model step on most wakes.
+  // The report gives the bot the result and evidence without a separate thread read.
   const reply = yield* bots
     .replyOf(owned.projectId, owned.threadId, change.runId)
     .pipe(Effect.orElseSucceed(() => null));

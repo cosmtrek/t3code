@@ -19,6 +19,7 @@ import {
   ThreadId,
   type ChatAttachment,
   type ModelSelection,
+  type OrchestrationV2ConversationMessage,
   type RuntimeMode,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -308,12 +309,14 @@ const workerAttachmentFiles = Effect.fn("ForkBot.workerAttachmentFiles")(functio
 ) {
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
-  const files = [...explicit];
-  const seenPaths = new Set(files.map((file) => file.path));
+  const picked: AttachmentFile[] = [];
+  const seenPaths = new Set(explicit.map((file) => file.path));
   const seenIds = new Set<ChatAttachment["id"]>();
   const omitted: string[] = [];
-  for (const { messages } of userWords) {
-    for (const message of messages) {
+  // Messages are picked newest first, so a fresh send over the attachment limit drops the oldest files.
+  for (const { messages } of userWords.toReversed()) {
+    for (const message of messages.toReversed()) {
+      const own: AttachmentFile[] = [];
       for (const attachment of message.attachments ?? []) {
         if (seenIds.has(attachment.id)) continue;
         seenIds.add(attachment.id);
@@ -329,17 +332,20 @@ const workerAttachmentFiles = Effect.fn("ForkBot.workerAttachmentFiles")(functio
         if (path !== null && seenPaths.has(path)) continue;
         if (
           path === null ||
-          getProviderAttachmentLimitError([...files, attachment]) !== undefined
+          getProviderAttachmentLimitError([...explicit, ...own, ...picked, attachment]) !==
+            undefined
         ) {
           omitted.push(attachment.name);
           continue;
         }
         const { id: _id, ...file } = attachment;
-        files.push({ ...file, path });
+        own.push({ ...file, path });
         seenPaths.add(path);
       }
+      picked.unshift(...own);
     }
   }
+  const files = [...explicit, ...picked];
   return {
     files,
     notice:
@@ -499,6 +505,25 @@ const routineCommand = Effect.fn("ForkBot.routineCommand")(function* (
   return `Routine ${id} updated.`;
 });
 
+const threadUserMessages = Effect.fn("ForkBot.threadUserMessages")(function* (
+  projectId: string,
+  threadId: string,
+) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const { messages } = yield* threads.getProjectThreadRecords(
+    { projectId: ProjectId.make(projectId), threadId: ThreadId.make(threadId) },
+    ["messages"],
+    { messageRoles: ["user"] },
+  );
+  return messages;
+});
+
+const isDirectUserMessage = (message: OrchestrationV2ConversationMessage) =>
+  message.createdBy === "user" &&
+  message.notification === undefined &&
+  message.delegatedCompletion === undefined &&
+  message.idleCompaction === undefined;
+
 /**
  * A thread is the user's once they type in it after the bot last had it; messages T3 writes with
  * the user role do not count.
@@ -508,15 +533,10 @@ const takenOverByUser = Effect.fn("ForkBot.takenOverByUser")(function* (
   threadId: string,
   handedBackAt: string | null,
 ) {
-  const threads = yield* ThreadManagement.ThreadManagementService;
-  const records = yield* threads
-    .getProjectThreadRecords(
-      { projectId: ProjectId.make(projectId), threadId: ThreadId.make(threadId) },
-      ["messages"],
-      { messageRoles: ["user"] },
-    )
-    .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
-  const latest = records.messages
+  const messages = yield* threadUserMessages(projectId, threadId).pipe(
+    Effect.orElseSucceed(() => []),
+  );
+  const latest = messages
     .toSorted(
       (left, right) =>
         DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
@@ -526,10 +546,7 @@ const takenOverByUser = Effect.fn("ForkBot.takenOverByUser")(function* (
     latest !== undefined &&
     (handedBackAt === null ||
       DateTime.toEpochMillis(latest.createdAt) > Date.parse(handedBackAt)) &&
-    latest.createdBy === "user" &&
-    latest.notification === undefined &&
-    latest.delegatedCompletion === undefined &&
-    latest.idleCompaction === undefined
+    isDirectUserMessage(latest)
   );
 });
 
@@ -868,6 +885,47 @@ export const makeToolOperations = ({
     );
   });
 
+  const freshUserWords = Effect.fn("ForkBot.freshUserWords")(function* (
+    owned: OwnedThread,
+    current: Effect.Success<ReturnType<typeof currentUserWords>>,
+  ) {
+    const store = yield* (yield* BotRuntime).store;
+    const legacy = yield* store.firstUserWords(owned.threadId);
+    const forwarded = yield* store.forwardedUserWords(owned.threadId);
+    const inThread = yield* threadUserMessages(owned.projectId, owned.threadId).pipe(
+      Effect.mapError(
+        (cause) => new BotOperationError({ stage: "read-worker-user-messages", cause }),
+      ),
+    );
+
+    const entries = [
+      ...[...forwarded, ...(current?.messages ?? [])].map((message) => ({
+        message,
+        at: Date.parse(message.createdAt),
+        source: "bot chat" as const,
+      })),
+      ...inThread.filter(isDirectUserMessage).map(({ id, text, attachments, createdAt }) => ({
+        message: { id, text, attachments },
+        at: DateTime.toEpochMillis(createdAt),
+        source: "in the thread" as const,
+      })),
+    ].sort((left, right) => left.at - right.at);
+
+    const seen = new Set<string>();
+    const history: WorkerUserWords[] = [];
+    // Legacy first handoffs have no per-message timestamps and precede the worker transcript.
+    const first = (legacy?.messages ?? []).map((message) => ({
+      message,
+      source: "bot chat" as const,
+    }));
+    for (const { message, source } of [...first, ...entries]) {
+      if (seen.has(message.id)) continue;
+      seen.add(message.id);
+      history.push({ source, messages: [message] });
+    }
+    return history;
+  });
+
   /** Launches a thread the bot starts, under the id it already owns. */
   const launchOwned = Effect.fn("ForkBot.launchOwned")(function* (
     commandId: CommandId,
@@ -985,15 +1043,17 @@ export const makeToolOperations = ({
           const commandId = CommandId.make(newId("fork-bot"));
           const threadId = ThreadId.make(commandId);
           // Owned before it launches: a run that ends at once is still reported.
-          yield* store.addThread({
-            threadId,
-            botId,
-            projectId: project.id,
-            itemId,
+          yield* store.addThread(
+            {
+              threadId,
+              botId,
+              projectId: project.id,
+              itemId,
+              follow,
+              createdAt: yield* nowIso,
+            },
             firstUserWords,
-            follow,
-            createdAt: yield* nowIso,
-          });
+          );
           runtime.ownedThreads.set(threadId, botId);
           yield* launchOwned(
             commandId,
@@ -1043,13 +1103,11 @@ export const makeToolOperations = ({
       const files = yield* attachmentFiles(attachPaths);
       if (text === "" && files.length === 0) return yield* fail("Write the message.");
       const fresh = flags.has("fresh");
-      const first = fresh ? yield* store.firstUserWords(threadId) : null;
-      const userWords: WorkerUserWords[] = first === null ? [] : [first];
-      if (current !== null) {
-        const firstIds = new Set(first?.messages.map((message) => message.id));
-        const messages = current.messages.filter((message) => !firstIds.has(message.id));
-        if (messages.length > 0) userWords.push({ ...current, messages });
-      }
+      const userWords = fresh
+        ? yield* freshUserWords(owned, current)
+        : current === null
+          ? []
+          : [current];
       const item =
         !fresh || owned.itemId === null
           ? null
@@ -1085,6 +1143,7 @@ export const makeToolOperations = ({
             (cause) => new BotOperationError({ stage: "send-to-owned-thread", cause }),
           ),
         );
+      if (current !== null) yield* store.recordForwardedUserWords(threadId, current);
       if (fresh) return `Sent (${sent.delivery}), on a clean context.${forwarded.notice}`;
       const fill = yield* threadContext(owned.projectId, threadId);
       const status = `Sent (${sent.delivery}).${forwarded.notice}`;

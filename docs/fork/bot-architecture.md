@@ -121,11 +121,16 @@ user edit queues a `notebook.edited` event so the next turn sees it.
 ### Events into a bot
 
 `events.ts` reduces everything to one internal type, `BotEvent`, and writes it to the owning
-bot's `queue`. Nothing here starts a turn; `wake.ts` decides.
+bot's `queue` and leaves wake decisions to `wake.ts`.
+
+A stopped event quotes the final reply's `## Report` section, up to 2,000 characters. If the
+reply has no report, the event keeps the 800-character reply excerpt and tells the bot to read
+the thread. The bot checks the report against the task's completion criteria and passes on
+unverified work and questions for the user.
 
 | Source                                                                             | Becomes                                                  |
 | ---------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `run.updated` to a terminal status on a bot's worker thread                        | `thread.stopped`, carrying the thread's last message     |
+| `run.updated` to a terminal status on a bot's worker thread                        | `thread.stopped`, carrying the worker's report           |
 | a pending approval or user-input request on a bot's thread                         | `thread.needs` (always wakes)                            |
 | `thread.pull-request-synced`, `thread.pull-request-link-updated` on a bot's thread | `thread.pr` (by follow-up mode)                          |
 | a message from the user on a bot's thread (see Ownership)                          | ownership moves to the user; no wake                     |
@@ -291,18 +296,24 @@ bot's text:
 
 | Part            | Holds                                                                                      |
 | --------------- | ------------------------------------------------------------------------------------------ |
-| User's words    | The user messages that woke this turn, verbatim, with their attachments                    |
+| User's words    | User messages and their attachments, including the worker's history on fresh sends         |
 | Item            | The item and its latest three earlier threads, with titles and last replies clipped        |
 | Role            | The whole role. Rules about how the bot hands off work do not apply to the worker          |
 | Memory          | The bot's memory, in full                                                                  |
 | Reference files | An index of the bot's notes and skills with absolute paths. The worker reads what it needs |
 
-The user's words of the first handoff are kept on the thread, so a `--fresh` send carries them
-again beside any new ones. A plain `thread send` carries only the user's words of the turn that
-sent it, if a user message woke that turn; the worker's session already holds the rest. The bot's
-own text is the goal, what done looks like, and suggestions the worker may overrule; anything the
-user did not say belongs in the suggestions. The bot's token and CLI are never passed, and the
-worker is told not to write under the bot's workspace.
+A fresh send combines the original user messages forwarded to this thread with the user's direct
+messages in the thread, ordered by time and deduplicated by message ID. It shortens older messages
+first if the prompt exceeds the input limit. Threads created before forwarding was tracked still
+include their stored first handoff and direct user messages. Earlier sends on those threads have
+no original message IDs to recover. A plain send carries the user messages from the current bot turn.
+
+The bot's brief describes the goal and what done looks like. Requirements come from the user's
+words. Anything the bot adds is a suggestion the worker can overrule. The worker ends its final
+reply with a `## Report` in the user's language, covering status, changes and links, verification
+and evidence, unverified work, decisions beyond the brief, and questions for the user. The worker
+gets a read-only reference index and keeps its work outside the bot's workspace. The bot's
+token and CLI are never passed to the worker.
 
 Prompts go on stdin (`-` with a quoted heredoc) or through `--prompt-file`, which the CLI reads
 and sends as stdin. As shell arguments, backticked names and `$(...)` are run by the shell and

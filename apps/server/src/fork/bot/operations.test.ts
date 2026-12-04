@@ -166,6 +166,9 @@ interface Harness {
 }
 
 interface UserMessage {
+  readonly id?: string;
+  readonly text?: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly createdBy: string;
   readonly createdAt: DateTime.Utc;
   readonly notification?: unknown;
@@ -1537,11 +1540,59 @@ describe("bot turns", () => {
         yield* followThreads(Stream.make(ended("t-now", "completed")));
         expect(h.runs).toHaveLength(1);
         expect(h.packets[0]).toContain("Thread t-attention completed. It left no message");
-        // Its last message comes along, so the bot need not read the thread to pass it on.
+        // Legacy replies still come along and prompt the bot to read the thread.
         expect(h.packets[0]).toContain(
           "Thread t-now completed. Its last message:\n  > Found it:\n  > the cache was stale.",
         );
+        expect(h.packets[0]).toContain(
+          "The worker left no report; read it with `thread read t-now`.",
+        );
         expect(yield* store.queued(botId)).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect.each([false, true])("includes the final report (long: %s)", (long) =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const threadId = "t-report";
+        yield* store.addThread({
+          threadId,
+          botId,
+          projectId: "p",
+          itemId: null,
+          follow: "attention",
+          createdAt: "t0",
+        });
+        h.runtime.ownedThreads.set(threadId, botId);
+        const report = "## Report\nStatus: done.\nTests passed.";
+        const tail = long ? "\n" + "x".repeat(2_000) + "Full evidence." : "";
+        h.replies.set(
+          "r1",
+          `Progress only. ${"x".repeat(900)}\n## Report\nSuperseded.\n${report}${tail}`,
+        );
+        yield* followThreads(
+          Stream.make({
+            type: "run.updated",
+            threadId,
+            payload: { id: "r1", status: "completed" },
+          } as never),
+        );
+        const event = (yield* store.queued(botId))[0]!.text;
+        expect(event).not.toContain("Progress only.");
+        expect(event).not.toContain("Superseded.");
+        expect(event).toContain("  > ## Report\n  > Status: done.\n  > Tests passed.");
+        if (long) {
+          expect(event).not.toContain("Full evidence.");
+          expect(event).toContain("… (cut)\n  `thread read t-report` has the rest.");
+          expect(
+            event.replace(/^  > /gm, "").split("\n").slice(1).join("\n").split("… (cut)")[0],
+          ).toHaveLength(2_000);
+        } else {
+          expect(event).not.toContain("thread read");
+        }
       }),
     ),
   );
@@ -1620,7 +1671,10 @@ describe("bot turns", () => {
           expect(event).toContain("  > Summary.");
           expect(event).not.toContain(tail);
           expect(event).toContain("… (cut)\n  `thread read t-server` has the rest.");
-          expect(event?.length).toBeLessThanOrEqual(920);
+          expect(event).toContain("The worker left no report.");
+          expect(event?.replace(/ The worker left no report\.$/, "").length).toBeLessThanOrEqual(
+            920,
+          );
         }),
       ),
   );
@@ -2826,13 +2880,11 @@ describe("bot turns", () => {
         yield* tool("thread", "start", "--project=Repo", "--attach", explicitPath, "Ship it");
         const launched = h.packets.at(-1)!;
         const [thread] = yield* store.listThreads(botId);
-        const first = yield* store.firstUserWords(thread!.threadId);
-        expect(first).toEqual({
-          messages: [
-            { id: messageId, text: original, attachments: userFiles },
-            { id: expect.any(String), text: "And keep staging." },
-          ],
-        });
+        const first = yield* store.forwardedUserWords(thread!.threadId);
+        expect(first).toEqual([
+          { id: messageId, text: original, attachments: userFiles, createdAt: at },
+          { id: expect.any(String), text: "And keep staging.", createdAt: at },
+        ]);
         expect(launched).toContain(`${original}\n\nAnd keep staging.`);
         expect(launched).not.toContain("Which release?");
         expect(launched).toContain("Keep releases healthy.");
@@ -2862,11 +2914,81 @@ describe("bot turns", () => {
         expect(h.packetAttachments.at(-1)).toMatchObject([
           { name: "announcement.txt", source: { _tag: "pasted-text" } },
         ]);
+        const workThreadId = h.runs[0]!.threadId;
+        const endBotTurn = (reply: string) =>
+          endRun(
+            h,
+            botId,
+            h.runs.findLastIndex((run) => run.threadId === workThreadId),
+            reply,
+          );
+        yield* endBotTurn("Queued the announcement.");
+        yield* TestClock.adjust(1);
+        yield* h.sendAndDrain({ botId, text: "This was never forwarded." });
+        yield* endBotTurn("Noted.");
+        yield* TestClock.adjust(1);
+        h.userMessages.set(thread!.threadId, [
+          {
+            id: "direct",
+            text: "Do the announcement in this thread.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(2),
+            attachments: [],
+          },
+          {
+            id: "notice",
+            text: "Do not include this notice.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(2),
+            notification: {},
+          },
+          {
+            id: "completion",
+            text: "Do not include this completion.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(2),
+            delegatedCompletion: {},
+          },
+          {
+            id: "compaction",
+            text: "Do not include this compaction.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(2),
+            idleCompaction: {},
+          },
+          {
+            id: "system",
+            text: "Do not include this system message.",
+            createdBy: "system",
+            createdAt: DateTime.makeUnsafe(2),
+          },
+        ]);
+        yield* TestClock.adjust(1);
+        yield* h.bot.handBack({ botId, threadId: thread!.threadId });
+        yield* endBotTurn("Ready.");
+        yield* h.sendAndDrain({ botId, text: "Then publish the changelog." });
+        yield* tool("thread", "send", "--fresh", thread!.threadId, "Again");
+        const firstFresh = h.packets.at(-1)!;
+        yield* tool("thread", "send", "--fresh", thread!.threadId, "Again");
+        expect(h.packets.at(-1)).toBe(firstFresh);
+        yield* endBotTurn("Changelog assigned.");
         yield* tool("thread", "send", "--fresh", thread!.threadId, "Again");
         const fresh = h.packets.at(-1)!;
-        expect(fresh).toContain(
-          `When this work was first handed off:\n\n${original}\n\nAnd keep staging.\n\nSince then:\n\nAnnounce it tomorrow.`,
-        );
+        expect(fresh).toBe(firstFresh);
+        const expected = [
+          original,
+          "And keep staging.",
+          "Announce it tomorrow.",
+          "Do the announcement in this thread.",
+          "Then publish the changelog.",
+        ];
+        const positions = expected.map((words) => {
+          expect(fresh.split(words)).toHaveLength(2);
+          return fresh.indexOf(words);
+        });
+        expect(positions).toEqual(positions.toSorted((a, b) => a - b));
+        expect(fresh).not.toContain("This was never forwarded.");
+        expect(fresh).not.toContain("Do not include this");
         expect(fresh).not.toContain("Which release?");
         expect(fresh).not.toContain("Released. Should I announce it?");
         expect(fresh).toContain(note);
@@ -2880,6 +3002,55 @@ describe("bot turns", () => {
           (yield* httpFailure(tool("thread", "start", "--project=Repo", "--context=plan", "Go")))
             .detail,
         ).toContain("Notes and skills are now always included as an index");
+      }),
+    ),
+  );
+
+  it.effect("preserves a legacy thread's first words with no forwarding records", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Ops", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const threadId = "legacy";
+        yield* store.addThread({
+          threadId,
+          botId,
+          projectId: "p",
+          itemId: null,
+          follow: "attention",
+          createdAt: "1970-01-01T00:00:00.000Z",
+          firstUserWords: { messages: [{ id: "old", text: "Keep the original release." }] },
+        });
+        h.userMessages.set(threadId, [
+          {
+            id: "direct-old",
+            text: "Use the old branch.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(1),
+            attachments: [],
+          },
+          {
+            id: "direct-same-text",
+            text: "Keep the original release.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(1),
+            attachments: [],
+          },
+        ]);
+        yield* TestClock.adjust(2);
+        yield* store.updateThread(
+          threadId,
+          { handedBackAt: "1970-01-01T00:00:00.002Z" },
+          "1970-01-01T00:00:00.002Z",
+        );
+        yield* h.bot.runTool({
+          bot: botId,
+          argv: ["thread", "send", "--fresh", threadId, "Continue"],
+          stdin: "",
+        });
+        const fresh = h.packets.at(-1)!;
+        expect(fresh).toMatch(/Keep the original release\.[\s\S]*Use the old branch\./);
+        expect(fresh.split("Keep the original release.")).toHaveLength(3);
       }),
     ),
   );
