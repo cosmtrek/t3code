@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import {
   ThreadId,
   type ChatAttachment,
@@ -7,6 +8,8 @@ import {
   type RuntimeMode,
 } from "@t3tools/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
+import { Atom } from "effect/reactivity";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   BotMessageSquareIcon,
@@ -53,6 +56,8 @@ import { MarkdownQuoteContext } from "../../components/chat/AssistantCitationChi
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../components/ui/collapsible";
 import { MarkdownThreadChipContext } from "../../components/chat/MarkdownThreadLink";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { resolveSidebarRowStatus } from "../../components/Sidebar.logic";
 import { BotCard } from "./BotCard";
 import { BotThreadLink, type OpenBotThread } from "./BotThreadLink";
 import { MessageCopyButton } from "../../components/chat/MessageCopyButton";
@@ -129,6 +134,7 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import { forkRequest } from "../forkApiAccess";
 import { DelegateModelPicker } from "../inbox/DelegateDialog";
+import { SIDEBAR_STATUS } from "../inbox/DelegationPane";
 import { IconAction } from "../inbox/IconAction";
 import { Collapsed, useShownRows } from "../ui/disclosure";
 import { CARD, CARD_ROW, LIST_ROW, PILL, SURFACE } from "../ui/styles";
@@ -144,6 +150,8 @@ import type {
   BotProfile,
   BotNotebook,
   BotNotebookCard,
+  BotNotebookThreadLiveState,
+  BotNotebookThreadStatus,
   BotNoteKind,
   BotPermission,
   BotQuestion,
@@ -156,6 +164,9 @@ import {
   botFailureLabel,
   botFailureTime,
   botNotebookThreadState,
+  BOT_NOTEBOOK_ITEM_LABELS,
+  formatBotNotebookRunDuration,
+  isBotNotebookThreadWorking,
   botNotePath,
   botScheduleLabel,
   enabledBotConnectors,
@@ -168,6 +179,7 @@ import {
 } from "@t3tools/fork-client/bots";
 import { TimelineSystemDivider } from "../../components/chat/TimelineSystemDivider";
 import { useProject, useQuietThreadShell } from "../../state/entities";
+import { environmentThreadShells } from "../../state/threads";
 import { botStep } from "./botStep";
 import { subscribeToForkEvents, useForkResource, type ForkResource } from "../useForkResource";
 import { invalidatesBot } from "@t3tools/fork-client/sse";
@@ -1557,6 +1569,29 @@ function BotProfileStatus({ profile }: { readonly profile: ForkResource<BotProfi
   );
 }
 
+const emptyNotebookThreadStates = Atom.make(new Map<string, BotNotebookThreadLiveState>());
+const notebookThreadStates = Atom.family((key: string) => {
+  const [environmentId, threadIds] = JSON.parse(key) as [EnvironmentId, string[]];
+  return Atom.make((get) => {
+    const states = new Map<string, BotNotebookThreadLiveState>();
+    for (const id of threadIds) {
+      const shell = get(
+        environmentThreadShells.quietThreadShellAtom(
+          scopeThreadRef(environmentId, ThreadId.make(id)),
+        ),
+      );
+      if (shell) {
+        states.set(id, {
+          status: resolveSidebarRowStatus(shell),
+          startedAt: resolveThreadWorkingStartedAt(shell),
+          updatedAt: shell.updatedAt,
+        });
+      }
+    }
+    return states;
+  });
+});
+
 function NotebookPanel({
   view,
   environmentId,
@@ -1609,10 +1644,18 @@ function NotebookPanel({
       (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
     if (confirmed) await post(`memory:${memoryId}`, "/bots/memory/forget", { memoryId });
   };
-  const { active, done } = partitionBotNotebook(notebook);
+  const liveStates = useAtomValue(
+    view === "items" && notebook.threads.length > 0
+      ? notebookThreadStates(
+          JSON.stringify([environmentId, notebook.threads.map((thread) => thread.threadId)]),
+        )
+      : emptyNotebookThreadStates,
+  );
+  const { active, done } = partitionBotNotebook(notebook, liveStates);
   const reopen = (itemId: number) => void post(`item:${itemId}`, "/bots/item/reopen", { itemId });
   const cardProps = {
     environmentId,
+    liveStates,
     onOpen: onOpenThread,
     onHandBack: handBack,
     onReopen: reopen,
@@ -2502,6 +2545,7 @@ const cardKey = (card: BotNotebookCard) =>
 
 type CardActions = {
   readonly environmentId: EnvironmentId;
+  readonly liveStates: ReadonlyMap<string, BotNotebookThreadLiveState>;
   readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
   readonly onReopen: (itemId: number) => void;
@@ -2517,11 +2561,18 @@ function NotebookCard({
   if (card.kind === "thread") {
     return (
       <div className={CARD}>
-        <ThreadLink thread={card.thread} {...rest} />
+        {card.routineTitle === undefined ? null : (
+          <p className="truncate px-2.5 pt-1 text-xs text-muted-foreground">{card.routineTitle}</p>
+        )}
+        <ThreadLink
+          thread={card.thread}
+          liveState={rest.liveStates.get(card.thread.threadId)}
+          {...rest}
+        />
       </div>
     );
   }
-  const { item, threads } = card;
+  const { item, status, threads } = card;
   const settled = item.status === "done" || item.setAside;
   const reopenable = settled && canReopenBotItem(item);
   return (
@@ -2535,11 +2586,20 @@ function NotebookCard({
         >
           {item.title}
         </span>
-        {!settled && item.status === "waiting" ? (
+        {status === "needs-you" ? (
           <Badge size="sm" variant="warning">
             <span aria-hidden className="size-1.5 rounded-full bg-current" />
-            Waiting
+            {BOT_NOTEBOOK_ITEM_LABELS[status]}
           </Badge>
+        ) : status ? (
+          <span
+            className={cn(
+              "shrink-0 text-xs",
+              status === "in-progress" ? "text-info-foreground" : "text-muted-foreground",
+            )}
+          >
+            {BOT_NOTEBOOK_ITEM_LABELS[status]}
+          </span>
         ) : null}
         {/* Both share one cell, so the row keeps its width when Reopen replaces the time. */}
         <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end text-xs">
@@ -2572,45 +2632,57 @@ function NotebookCard({
       </div>
       {!settled && item.note ? (
         <ClampedLines
-          text={item.note}
+          text={`Next: ${item.note}`}
           collapseNewlines
           className="-mt-1 mb-1.5 px-2.5 text-xs leading-relaxed text-muted-foreground"
         />
       ) : null}
       {threads.map((thread) => (
-        <ThreadLink key={thread.threadId} thread={thread} {...rest} />
+        <ThreadLink
+          key={thread.threadId}
+          thread={thread}
+          liveState={rest.liveStates.get(thread.threadId)}
+          {...rest}
+        />
       ))}
     </div>
   );
 }
 
-/** How a thread stands, as one icon on the row's left edge; the time sits on the right. */
-function ThreadStatusIcon({ thread }: { readonly thread: BotNotebook["threads"][number] }) {
-  const state = botNotebookThreadState(thread.status);
-  const [Icon, color, label] = thread.takenOver
-    ? ([CircleUserRoundIcon, "text-warning-foreground", "Yours until handed back"] as const)
-    : state === "active"
-      ? ([CircleDotIcon, "text-info-foreground", "Working"] as const)
-      : state === "stopped"
-        ? ([CircleAlertIcon, "text-destructive-foreground/80", "Stopped"] as const)
-        : ([CircleCheckIcon, "text-muted-foreground/70", "Finished"] as const);
-  return (
-    <>
-      <Icon aria-hidden className={cn("size-3.5 shrink-0", color)} />
-      <span className="sr-only">{label}</span>
-    </>
-  );
+const THREAD_STATUS = {
+  ...SIDEBAR_STATUS,
+  takenOver: {
+    icon: CircleUserRoundIcon,
+    className: "text-warning-foreground",
+    label: "Yours until handed back",
+  },
+  active: { icon: CircleDotIcon, className: "text-info-foreground", label: "Working" },
+  stopped: { icon: CircleAlertIcon, className: "text-destructive-foreground/80", label: "Stopped" },
+  finished: { icon: CircleCheckIcon, className: "text-muted-foreground/70", label: "Finished" },
+  ready: { icon: CircleCheckIcon, className: "text-success-foreground", label: "Done" },
+} satisfies Record<BotNotebookThreadStatus | "takenOver", (typeof SIDEBAR_STATUS)["working"]>;
+
+function ThreadRunDuration({
+  startedAt,
+  environmentId,
+}: {
+  readonly startedAt: string;
+  readonly environmentId: EnvironmentId;
+}) {
+  const now = Date.parse(`${useNowMinute()}:00Z`);
+  return formatBotNotebookRunDuration(startedAt, toServerClock(environmentId, now));
 }
 
-/** A thread: its state on the left, its title, and when it started. */
 function ThreadLink({
   thread,
+  liveState,
   environmentId,
   onOpen,
   onHandBack,
   busy,
 }: {
   readonly thread: BotNotebook["threads"][number];
+  readonly liveState: BotNotebookThreadLiveState | undefined;
   readonly environmentId: EnvironmentId;
   readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
@@ -2618,15 +2690,19 @@ function ThreadLink({
 }) {
   const trigger = useSideThreadTrigger();
   const ref = scopeThreadRef(environmentId, ThreadId.make(thread.threadId));
-  const active = botNotebookThreadState(thread.status) === "active";
+  const state = liveState?.status ?? botNotebookThreadState(thread.status);
+  const active = isBotNotebookThreadWorking(state);
+  const { icon: Icon, className, label } = THREAD_STATUS[thread.takenOver ? "takenOver" : state];
+  const startedAt = active ? liveState?.startedAt : null;
   return (
     <div className={cn(CARD_ROW, "text-xs")}>
-      <ThreadStatusIcon thread={thread} />
+      <Icon aria-hidden className={cn("size-3.5 shrink-0", className)} />
       <Tooltip>
         <TooltipTrigger
           render={
             <button
               type="button"
+              aria-description={label}
               {...trigger((intent) => onOpen(ref, intent))}
               className={cn(
                 "flex min-w-0 flex-1 cursor-pointer items-center text-left hover:text-foreground",
@@ -2651,7 +2727,11 @@ function ThreadLink({
         </Button>
       ) : (
         <span className="shrink-0 text-muted-foreground/70 tabular-nums">
-          {shortSince(thread.createdAt)}
+          {startedAt ? (
+            <ThreadRunDuration startedAt={startedAt} environmentId={environmentId} />
+          ) : (
+            shortSince(thread.createdAt)
+          )}
         </span>
       )}
     </div>

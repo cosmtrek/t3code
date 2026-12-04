@@ -7,6 +7,7 @@ import {
   botNotebookThreadState,
   botNotePath,
   botScheduleLabel,
+  formatBotNotebookRunDuration,
   partitionBotNotebook,
   canReopenBotItem,
   botRoutineNote,
@@ -21,6 +22,7 @@ import {
   type BotChatMessage,
   type BotChatPage,
   type BotNotebook,
+  type BotNotebookThreadLiveState,
   type BotSummary,
 } from "./bots.ts";
 
@@ -504,7 +506,7 @@ describe("Notebook", () => {
       }),
     ).toEqual({
       active: [
-        { kind: "item", item: waiting, threads: [stopped, owned, linked] },
+        { kind: "item", item: waiting, status: "in-progress", threads: [stopped, owned, linked] },
         { kind: "thread", thread: unlinked },
       ],
       done: [
@@ -527,6 +529,97 @@ describe("Notebook", () => {
       "finished",
       "stopped",
     ]);
+  });
+
+  it("orders active work by live needs and activity before recency", () => {
+    const at = (day: number) => `2026-11-${day}T10:00:00Z`;
+    const items = Array.from({ length: 7 }, (_, index) => ({
+      id: index + 1,
+      title: `Item ${index + 1}`,
+      note: "",
+      status: index === 0 || index === 2 || index === 4 ? ("waiting" as const) : ("open" as const),
+      updatedAt: at(index + 10),
+      setAside: index === 6,
+    }));
+    const thread = (threadId: string, itemId: number | null, status: string) => ({
+      threadId,
+      itemId,
+      status,
+      takenOver: false,
+      title: threadId,
+      createdAt: at(10),
+      follow: "now" as const,
+    });
+    const live = (status: BotNotebookThreadLiveState["status"], updatedAt = at(10)) => ({
+      status,
+      startedAt: null,
+      updatedAt,
+    });
+    const { active, done } = partitionBotNotebook(
+      {
+        items,
+        threads: [
+          thread("also-running", 1, "running"),
+          thread("approval", 1, "completed"),
+          thread("input", 2, "running"),
+          thread("working", 3, "completed"),
+          thread("fallback", 4, "running"),
+          thread("ready", 5, "running"),
+          thread("failed", 6, "running"),
+          thread("aside", 7, "running"),
+          { ...thread("routine", null, "completed"), routineId: 5 },
+          { ...thread("handback", null, "completed"), takenOver: true, routineId: 99 },
+          thread("stale", null, "running"),
+        ],
+        routines: [
+          {
+            id: 5,
+            title: "Daily review",
+            prompt: "",
+            schedule: { type: "every", minutes: 60 },
+            nextDueAt: null,
+          },
+        ],
+        memory: [],
+      },
+      new Map([
+        ["approval", live("approval")],
+        ["input", live("input")],
+        ["working", live("working")],
+        ["ready", live("ready")],
+        ["failed", live("failed")],
+        ["aside", live("approval")],
+        ["routine", live("working", at(14))],
+        ["stale", live("ready")],
+      ]),
+    );
+    expect(
+      active.map((card) =>
+        card.kind === "item"
+          ? [card.item.id, card.status]
+          : [card.thread.threadId, card.routineTitle],
+      ),
+    ).toEqual([
+      [2, "needs-you"],
+      [1, "needs-you"],
+      ["routine", "Daily review"],
+      [4, "in-progress"],
+      [3, "in-progress"],
+      [5, "waiting"],
+      [6, undefined],
+      ["handback", undefined],
+    ]);
+    expect(done).toMatchObject([
+      { kind: "item", item: { id: 7 } },
+      { kind: "thread", thread: { threadId: "stale" } },
+    ]);
+  });
+
+  it("formats elapsed run time at minute precision", () => {
+    const start = "2026-11-29T10:00:30Z";
+    expect(formatBotNotebookRunDuration(start, Date.parse("2026-11-29T10:00:00Z"))).toBe("0m");
+    expect(formatBotNotebookRunDuration(start, Date.parse("2026-11-29T10:26:00Z"))).toBe("25m");
+    expect(formatBotNotebookRunDuration(start, Date.parse("2026-11-29T11:26:00Z"))).toBe("1h 25m");
   });
 
   it("formats interval and daily schedules, including selected weekdays and legacy daily data", () => {

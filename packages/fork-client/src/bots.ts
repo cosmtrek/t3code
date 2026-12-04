@@ -279,25 +279,84 @@ export function botNotebookThreadState(status: string) {
   return ACTIVE_RUN.has(status) ? "active" : STOPPED_RUN.has(status) ? "stopped" : "finished";
 }
 
+export interface BotNotebookThreadLiveState {
+  readonly status:
+    | "approval"
+    | "input"
+    | "request"
+    | "preparing"
+    | "working"
+    | "waiting"
+    | "failed"
+    | "limited"
+    | "ready";
+  readonly startedAt: string | null;
+  readonly updatedAt: string;
+}
+
+export type BotNotebookThreadStatus =
+  | BotNotebookThreadLiveState["status"]
+  | ReturnType<typeof botNotebookThreadState>;
+
+export function isBotNotebookThreadWorking(status: BotNotebookThreadStatus) {
+  return status === "active" || status === "preparing" || status === "working";
+}
+
+export function formatBotNotebookRunDuration(startedAt: string, now: number): string {
+  const minutes = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 60_000));
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+export const BOT_NOTEBOOK_ITEM_LABELS = {
+  "needs-you": "Needs you",
+  "in-progress": "In progress",
+  waiting: "Waiting on others",
+} as const;
+
+type BotNotebookItemStatus = keyof typeof BOT_NOTEBOOK_ITEM_LABELS;
+
+const STATUS_PRIORITY = { "needs-you": 0, "in-progress": 1, waiting: 2, none: 3 } as const;
+
+function threadItemStatus(status: BotNotebookThreadStatus): BotNotebookItemStatus | null {
+  if (status === "approval" || status === "input") return "needs-you";
+  return isBotNotebookThreadWorking(status) ? "in-progress" : null;
+}
+
 /** One card in Active or Done: an item with every thread it ran, or a thread of no item. */
 export type BotNotebookCard =
   | {
       readonly kind: "item";
       readonly item: BotNotebook["items"][number];
+      readonly status?: BotNotebookItemStatus;
       /** Newest first. */
       readonly threads: ReadonlyArray<NotebookThread>;
     }
-  | { readonly kind: "thread"; readonly thread: NotebookThread };
+  | {
+      readonly kind: "thread";
+      readonly thread: NotebookThread;
+      readonly routineTitle?: string;
+    };
 
-const cardTime = (card: BotNotebookCard) =>
-  card.kind === "item" ? card.item.updatedAt : card.thread.createdAt;
+const cardTime = (
+  card: BotNotebookCard,
+  liveStates?: ReadonlyMap<string, BotNotebookThreadLiveState>,
+) =>
+  card.kind === "item"
+    ? card.item.updatedAt
+    : (liveStates?.get(card.thread.threadId)?.updatedAt ?? card.thread.createdAt);
 
 /**
  * Splits the notebook into Active (open items, and threads of no item that still run or that the
- * user took over) and Done (settled items, and the other threads of no item), newest first.
+ * user took over) and Done (settled items, and the other threads of no item).
+ * Active puts the most pressing work first, then orders by recency within each priority.
  * Threads of an item the bot no longer lists are left out.
  */
-export function partitionBotNotebook(notebook: BotNotebook) {
+export function partitionBotNotebook(
+  notebook: BotNotebook,
+  liveStates?: ReadonlyMap<string, BotNotebookThreadLiveState>,
+) {
+  const statusOf = (thread: NotebookThread) =>
+    liveStates?.get(thread.threadId)?.status ?? botNotebookThreadState(thread.status);
   const threadsByItem = new Map(notebook.items.map((item) => [item.id, [] as NotebookThread[]]));
   const loose: NotebookThread[] = [];
   for (const thread of notebook.threads.toReversed()) {
@@ -307,16 +366,45 @@ export function partitionBotNotebook(notebook: BotNotebook) {
   const active: BotNotebookCard[] = [];
   const done: BotNotebookCard[] = [];
   for (const item of notebook.items) {
-    const card = { kind: "item" as const, item, threads: threadsByItem.get(item.id) ?? [] };
-    (item.status === "done" || item.setAside ? done : active).push(card);
+    const threads = threadsByItem.get(item.id) ?? [];
+    const card = { kind: "item" as const, item, threads };
+    if (item.status === "done" || item.setAside) {
+      done.push(card);
+      continue;
+    }
+    let status: BotNotebookItemStatus | null = item.status === "waiting" ? "waiting" : null;
+    for (const thread of threads) {
+      const candidate = threadItemStatus(statusOf(thread));
+      if (candidate !== null && STATUS_PRIORITY[candidate] < STATUS_PRIORITY[status ?? "none"]) {
+        status = candidate;
+      }
+    }
+    active.push(status === null ? card : { ...card, status });
   }
+  const routineTitles = new Map(notebook.routines.map(({ id, title }) => [id, title]));
   for (const thread of loose) {
-    const live = thread.takenOver || botNotebookThreadState(thread.status) === "active";
-    (live ? active : done).push({ kind: "thread", thread });
+    const live = thread.takenOver || threadItemStatus(statusOf(thread)) !== null;
+    const routineTitle = thread.routineId == null ? undefined : routineTitles.get(thread.routineId);
+    (live ? active : done).push({
+      kind: "thread",
+      thread,
+      ...(routineTitle === undefined ? {} : { routineTitle }),
+    });
   }
+  const priority = (card: BotNotebookCard) =>
+    STATUS_PRIORITY[
+      (card.kind === "item" ? card.status : threadItemStatus(statusOf(card.thread))) ?? "none"
+    ];
   const newestFirst = (a: BotNotebookCard, b: BotNotebookCard) =>
     cardTime(b).localeCompare(cardTime(a));
-  return { active: active.sort(newestFirst), done: done.sort(newestFirst) };
+  return {
+    active: active.sort(
+      (a, b) =>
+        priority(a) - priority(b) ||
+        Date.parse(cardTime(b, liveStates)) - Date.parse(cardTime(a, liveStates)),
+    ),
+    done: done.sort(newestFirst),
+  };
 }
 
 /** A settled inbox follow-up cannot reopen; anything else in Done can. */
