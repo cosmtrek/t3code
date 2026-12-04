@@ -7,7 +7,7 @@ import * as NodeUtil from "node:util";
 
 import { buildPacket, followUpAssigned } from "../../apps/server/src/fork/bot/packet.ts";
 import { HELP } from "../../apps/server/src/fork/bot/tools.ts";
-import { botNotebookCases } from "./cases.ts";
+import { botWorkspaceCases } from "./cases.ts";
 import { passes, placesWritten, splitOutput } from "./grade.ts";
 
 const { chatConnector } =
@@ -23,7 +23,7 @@ const { values } = NodeUtil.parseArgs({
 });
 if (!values.out) throw new Error("Use --out <directory> [--model haiku] [--samples 3].");
 const samples = Number(values.samples);
-const cases = botNotebookCases.filter(
+const cases = botWorkspaceCases.filter(
   (fixture) => !values.case?.length || values.case.includes(fixture.id),
 );
 
@@ -41,7 +41,7 @@ const INSTRUCTION = [
   "with only ---, then your final message to the user.)",
 ].join("\n");
 
-function prompt(fixture: (typeof botNotebookCases)[number]): string {
+function prompt(fixture: (typeof botWorkspaceCases)[number]): string {
   const followUp = fixture.expect === "draft";
   const channel = {
     id: "lark",
@@ -68,7 +68,7 @@ function prompt(fixture: (typeof botNotebookCases)[number]): string {
     role: ROLE,
     tool: "t3bot",
     attachmentsDir: "/home/user/.t3/attachments",
-    notebook: {
+    workspace: {
       items: followUp
         ? [
             {

@@ -63,7 +63,7 @@ import { BotThreadLink, type OpenBotThread } from "./BotThreadLink";
 import { MessageCopyButton } from "../../components/chat/MessageCopyButton";
 import { MESSAGE_HEADING_LEVEL } from "../../components/chat/TimelineRowParts";
 import { HtmlRenderFrame } from "../../components/chat/HtmlRenderFrame";
-import { BotFilePanel, useBotFiles, type BotPanelPage } from "./BotFilePanel";
+import { BotWorkspacePanel, useBotWorkspace } from "./BotWorkspacePanel";
 import { Alert, AlertAction, AlertDescription } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -147,11 +147,11 @@ import type {
   BotConnectorInstance,
   BotConnectorSettings,
   BotChatView,
-  BotProfile,
-  BotNotebook,
-  BotNotebookCard,
-  BotNotebookThreadLiveState,
-  BotNotebookThreadStatus,
+  BotWorkspace,
+  BotWorkspaceTab,
+  BotWorkspaceCard,
+  BotWorkspaceThreadLiveState,
+  BotWorkspaceThreadStatus,
   BotNoteKind,
   BotPermission,
   BotQuestion,
@@ -160,17 +160,17 @@ import type {
   ShownBotMessage,
 } from "@t3tools/fork-client/bots";
 import {
-  embeddedBotProfile,
+  embeddedBotWorkspace,
   botFailureLabel,
   botFailureTime,
-  botNotebookThreadState,
-  BOT_NOTEBOOK_ITEM_LABELS,
-  formatBotNotebookRunDuration,
-  isBotNotebookThreadWorking,
+  botWorkspaceThreadState,
+  BOT_WORKSPACE_ITEM_LABELS,
+  formatBotWorkspaceRunDuration,
+  isBotWorkspaceThreadWorking,
   botNotePath,
   botScheduleLabel,
   enabledBotConnectors,
-  partitionBotNotebook,
+  partitionBotWorkspace,
   canReopenBotItem,
   botRoutineNote,
   groupBotChat,
@@ -189,13 +189,13 @@ import { BotComposer, type BotComposerHandle } from "./BotComposer";
 import { BotAvatar } from "./BotAvatar";
 import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFormat";
 import { formatBotRoutineTime } from "./botSchedule";
-import { openFullBotThread, shouldOpenBotProfile } from "./botPanel";
+import { openFullBotThread, shouldOpenBotWorkspace } from "./botWorkspacePanelActions";
 import { BotMessageAttachments } from "./BotMessageAttachments";
 import { revealCitedText } from "./revealCitedText";
 
 const ENVIRONMENT_STORAGE_KEY = "t3code:bots-environment";
 const BOT_STORAGE_KEY = "t3code:bots-selected";
-const NOTEBOOK_STORAGE_KEY = "t3code:bots-notebook";
+const WORKSPACE_STORAGE_KEY = "t3code:bots-workspace";
 
 const readStored = (key: string) => {
   try {
@@ -620,15 +620,15 @@ export function BotChat({
   const [editingSettings, setEditingSettings] = useState(false);
   // Wide screens remember the choice; narrow ones float it over the chat, closed until asked.
   const wide = useMediaQuery("xl");
-  const [notebookHidden, setNotebookHidden] = useState(
-    () => readStored(NOTEBOOK_STORAGE_KEY) === "hidden",
+  const [workspaceHidden, setWorkspaceHidden] = useState(
+    () => readStored(WORKSPACE_STORAGE_KEY) === "hidden",
   );
-  const [notebookFloating, setNotebookFloating] = useState(false);
-  const notebookOpen = wide ? !notebookHidden : notebookFloating;
-  const setNotebookOpen = (next: boolean) => {
-    if (!wide) return setNotebookFloating(next);
-    setNotebookHidden(!next);
-    store(NOTEBOOK_STORAGE_KEY, next ? "shown" : "hidden");
+  const [workspaceFloating, setWorkspaceFloating] = useState(false);
+  const workspaceOpen = wide ? !workspaceHidden : workspaceFloating;
+  const setWorkspaceOpen = (next: boolean) => {
+    if (!wide) return setWorkspaceFloating(next);
+    setWorkspaceHidden(!next);
+    store(WORKSPACE_STORAGE_KEY, next ? "shown" : "hidden");
   };
   const data = detail.data;
   const paging = useBotChatPaging(environmentId, botId, data, forkRequest);
@@ -662,11 +662,11 @@ export function BotChat({
   }, [environmentId, botId, lastPostId]);
   const workThreadId = data?.bot.workThreadId ?? null;
   const cwd = data?.workspacePath;
-  const files = useBotFiles(environmentId, botId, workThreadId, cwd);
-  const embeddedProfile = embeddedBotProfile(data);
-  const profile = useForkResource<BotProfile>(
+  const files = useBotWorkspace(environmentId, botId, workThreadId, cwd);
+  const embeddedProfile = embeddedBotWorkspace(data);
+  const profile = useForkResource<BotWorkspace>(
     environmentId,
-    data && !embeddedProfile && (editingSettings || (notebookOpen && files.pageSelected))
+    data && !embeddedProfile && (editingSettings || (workspaceOpen && files.pageSelected))
       ? `/bots/profile?botId=${encodeURIComponent(botId)}`
       : null,
     (event) => invalidatesBot(event, botId, "profile"),
@@ -674,9 +674,9 @@ export function BotChat({
   const profileData = embeddedProfile ?? profile.data;
   const [fileOpenedOverlay, setFileOpenedOverlay] = useState(false);
   const openFileInPanel = (path: string, line?: number) => {
-    if (!wide && !notebookOpen) setFileOpenedOverlay(true);
+    if (!wide && !workspaceOpen) setFileOpenedOverlay(true);
     files.open(path, line);
-    setNotebookOpen(true);
+    setWorkspaceOpen(true);
   };
   const chat = withPendingMessages(paging.chat, pending);
   // The server starts the bot's turn before it answers, so the message shows before that.
@@ -742,7 +742,7 @@ export function BotChat({
     }
     setFileOpenedOverlay(false);
     files.openThread(ref);
-    setNotebookOpen(true);
+    setWorkspaceOpen(true);
   };
   const openChatFile = useStableCallback(openFileInPanel);
   const retryChatMessage = useStableCallback(retry);
@@ -770,12 +770,12 @@ export function BotChat({
                 <h2 className="min-w-0 max-w-full">
                   <button
                     type="button"
-                    aria-expanded={notebookOpen && files.pageSelected}
+                    aria-expanded={workspaceOpen && files.pageSelected}
                     onClick={() => {
-                      const open = shouldOpenBotProfile(notebookOpen, files.pageSelected);
+                      const open = shouldOpenBotWorkspace(workspaceOpen, files.pageSelected);
                       files.showPage();
                       setFileOpenedOverlay(false);
-                      setNotebookOpen(open);
+                      setWorkspaceOpen(open);
                     }}
                     className="flex max-w-full cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-sm font-medium transition-colors duration-120 hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   >
@@ -954,26 +954,26 @@ export function BotChat({
           />
         </div>
       </section>
-      {data && notebookOpen ? (
-        <BotFilePanel
+      {data && workspaceOpen ? (
+        <BotWorkspacePanel
           files={files}
           cwd={cwd}
           name={data.bot.name}
           hasThread={workThreadId !== null}
           overlay={!wide}
           onHide={() => {
-            setNotebookOpen(false);
+            setWorkspaceOpen(false);
             setFileOpenedOverlay(false);
           }}
           onCloseFile={(id) => {
             if (files.close(id) === 0 && !wide && fileOpenedOverlay && files.threadTab === null) {
-              setNotebookOpen(false);
+              setWorkspaceOpen(false);
               setFileOpenedOverlay(false);
             }
           }}
         >
           {profileData ? (
-            <NotebookPanel
+            <WorkspaceContent
               view={files.page}
               environmentId={environmentId}
               botId={botId}
@@ -986,7 +986,7 @@ export function BotChat({
           ) : (
             <BotProfileStatus profile={profile} />
           )}
-        </BotFilePanel>
+        </BotWorkspacePanel>
       ) : null}
       {editingSettings && data ? (
         profileData ? (
@@ -1330,7 +1330,7 @@ const shortSince = (iso: string) => formatSpan(Date.now() - Date.parse(iso));
 const PROFILE_ROW =
   "-mx-1.5 min-w-0 cursor-pointer rounded-md px-1.5 py-1 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
-function NotebookSection({
+function WorkspaceSection({
   title,
   action,
   collapsed,
@@ -1403,7 +1403,7 @@ function MemoryList({
   onForget,
   onMoveToRole,
 }: {
-  readonly memory: BotNotebook["memory"];
+  readonly memory: BotWorkspace["memory"];
   readonly busy: boolean;
   readonly onForget: (id: number) => void;
   readonly onMoveToRole: (id: number) => void;
@@ -1434,7 +1434,7 @@ function LibraryList({
   notes,
   onOpen,
 }: {
-  readonly notes: BotProfile["notes"];
+  readonly notes: BotWorkspace["notes"];
   readonly onOpen: (name: string) => void;
 }) {
   const { shown, toggle } = useShownRows(
@@ -1552,7 +1552,7 @@ function MemoryRow({
   );
 }
 
-function BotProfileStatus({ profile }: { readonly profile: ForkResource<BotProfile> }) {
+function BotProfileStatus({ profile }: { readonly profile: ForkResource<BotWorkspace> }) {
   return profile.error ? (
     <Alert variant="error">
       <AlertDescription>{profile.error.message}</AlertDescription>
@@ -1569,11 +1569,11 @@ function BotProfileStatus({ profile }: { readonly profile: ForkResource<BotProfi
   );
 }
 
-const emptyNotebookThreadStates = Atom.make(new Map<string, BotNotebookThreadLiveState>());
-const notebookThreadStates = Atom.family((key: string) => {
+const emptyWorkspaceThreadStates = Atom.make(new Map<string, BotWorkspaceThreadLiveState>());
+const workspaceThreadStates = Atom.family((key: string) => {
   const [environmentId, threadIds] = JSON.parse(key) as [EnvironmentId, string[]];
   return Atom.make((get) => {
-    const states = new Map<string, BotNotebookThreadLiveState>();
+    const states = new Map<string, BotWorkspaceThreadLiveState>();
     for (const id of threadIds) {
       const shell = get(
         environmentThreadShells.quietThreadShellAtom(
@@ -1592,7 +1592,7 @@ const notebookThreadStates = Atom.family((key: string) => {
   });
 });
 
-function NotebookPanel({
+function WorkspaceContent({
   view,
   environmentId,
   botId,
@@ -1602,17 +1602,17 @@ function NotebookPanel({
   doneShown,
   onDoneShownChange,
 }: {
-  readonly view: BotPanelPage;
+  readonly view: BotWorkspaceTab;
   readonly environmentId: EnvironmentId;
   readonly botId: string;
-  readonly detail: BotProfile;
+  readonly detail: BotWorkspace;
   readonly onOpenThread: OpenBotThread;
   /** Opens a workspace file, relative to the workspace, as a panel tab. */
   readonly onOpenFile: (path: string) => void;
   readonly doneShown: boolean;
   readonly onDoneShownChange: (shown: boolean) => void;
 }) {
-  const { notebook, role } = detail;
+  const { threads, routines, memory, role } = detail;
   const [error, setError] = useState<string | null>(null);
   const [openFile, setOpenFile] = useState<OpenFile | null>(null);
   // One action at a time: a second click while one runs would fire it twice.
@@ -1645,13 +1645,13 @@ function NotebookPanel({
     if (confirmed) await post(`memory:${memoryId}`, "/bots/memory/forget", { memoryId });
   };
   const liveStates = useAtomValue(
-    view === "items" && notebook.threads.length > 0
-      ? notebookThreadStates(
-          JSON.stringify([environmentId, notebook.threads.map((thread) => thread.threadId)]),
+    view === "items" && threads.length > 0
+      ? workspaceThreadStates(
+          JSON.stringify([environmentId, threads.map((thread) => thread.threadId)]),
         )
-      : emptyNotebookThreadStates,
+      : emptyWorkspaceThreadStates,
   );
-  const { active, done } = partitionBotNotebook(notebook, liveStates);
+  const { active, done } = partitionBotWorkspace(detail, liveStates);
   const reopen = (itemId: number) => void post(`item:${itemId}`, "/bots/item/reopen", { itemId });
   const cardProps = {
     environmentId,
@@ -1669,20 +1669,20 @@ function NotebookPanel({
         {view === "items" ? (
           <>
             {active.length > 0 ? (
-              <NotebookSection title="Active">
+              <WorkspaceSection title="Active">
                 <div className="flex flex-col gap-2.5">
                   {active.map((card) => (
-                    <NotebookCard key={cardKey(card)} card={card} {...cardProps} />
+                    <WorkspaceCard key={cardKey(card)} card={card} {...cardProps} />
                   ))}
                 </div>
-              </NotebookSection>
+              </WorkspaceSection>
             ) : (
-              <NotebookSection title="Active" card>
+              <WorkspaceSection title="Active" card>
                 <p className="text-xs text-muted-foreground">Nothing active.</p>
-              </NotebookSection>
+              </WorkspaceSection>
             )}
             {done.length > 0 ? (
-              <NotebookSection
+              <WorkspaceSection
                 title="Done"
                 count={done.length}
                 collapsed={!doneShown}
@@ -1690,10 +1690,10 @@ function NotebookPanel({
               >
                 <div className="flex flex-col gap-2.5">
                   {done.map((card) => (
-                    <NotebookCard key={cardKey(card)} card={card} {...cardProps} />
+                    <WorkspaceCard key={cardKey(card)} card={card} {...cardProps} />
                   ))}
                 </div>
-              </NotebookSection>
+              </WorkspaceSection>
             ) : null}
           </>
         ) : view === "library" ? (
@@ -1701,11 +1701,11 @@ function NotebookPanel({
         ) : (
           <>
             <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
-            <NotebookSection title="Routines" card>
-              {notebook.routines.length === 0 ? (
+            <WorkspaceSection title="Routines" card>
+              {routines.length === 0 ? (
                 <p className="text-xs text-muted-foreground">Ask in chat to set a routine.</p>
               ) : null}
-              {notebook.routines.map((routine) => {
+              {routines.map((routine) => {
                 const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
                 return (
                   <div key={routine.id} className="flex min-w-0 items-center gap-2">
@@ -1735,9 +1735,9 @@ function NotebookPanel({
                   </div>
                 );
               })}
-            </NotebookSection>
+            </WorkspaceSection>
             {detail.skills.length > 0 ? (
-              <NotebookSection title="Skills" card>
+              <WorkspaceSection title="Skills" card>
                 {detail.skills.map((skill) => (
                   <button
                     key={skill.path}
@@ -1764,19 +1764,19 @@ function NotebookPanel({
                     ) : null}
                   </button>
                 ))}
-              </NotebookSection>
+              </WorkspaceSection>
             ) : null}
-            {notebook.memory.length > 0 ? (
-              <NotebookSection title="Memory" card>
+            {memory.length > 0 ? (
+              <WorkspaceSection title="Memory" card>
                 <MemoryList
-                  memory={notebook.memory}
+                  memory={memory}
                   busy={pending !== null}
                   onForget={forget}
                   onMoveToRole={(memoryId) =>
                     void post(`memory:${memoryId}`, "/bots/memory/to-role", { memoryId })
                   }
                 />
-              </NotebookSection>
+              </WorkspaceSection>
             ) : null}
             <ConnectorsSection environmentId={environmentId} botId={botId} detail={detail} />
           </>
@@ -1821,7 +1821,7 @@ function ConnectorsSection({
 }: {
   readonly environmentId: EnvironmentId;
   readonly botId: string;
-  readonly detail: BotProfile;
+  readonly detail: BotWorkspace;
 }) {
   const settings = detail.bot.settings;
   const enabled = enabledBotConnectors(detail);
@@ -1842,7 +1842,7 @@ function ConnectorsSection({
     }
   };
   return (
-    <NotebookSection
+    <WorkspaceSection
       title="Connectors"
       card
       action={
@@ -1895,7 +1895,7 @@ function ConnectorsSection({
           onClose={() => setEditing(null)}
         />
       ) : null}
-    </NotebookSection>
+    </WorkspaceSection>
   );
 }
 
@@ -2287,7 +2287,7 @@ function SettingsDialog({
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly bot: BotChatView["bot"] & BotProfile["bot"];
+  readonly bot: BotChatView["bot"] & BotWorkspace["bot"];
   readonly onDelete: () => void;
   readonly onClose: () => void;
 }) {
@@ -2540,12 +2540,12 @@ const FOLLOW_LABELS = {
   routine: "only at its routines",
 } as const;
 
-const cardKey = (card: BotNotebookCard) =>
+const cardKey = (card: BotWorkspaceCard) =>
   card.kind === "item" ? `item:${card.item.id}` : `thread:${card.thread.threadId}`;
 
 type CardActions = {
   readonly environmentId: EnvironmentId;
-  readonly liveStates: ReadonlyMap<string, BotNotebookThreadLiveState>;
+  readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
   readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
   readonly onReopen: (itemId: number) => void;
@@ -2553,11 +2553,11 @@ type CardActions = {
 };
 
 /** One piece of work: an item with the threads it ran, or a thread of no item on its own. */
-function NotebookCard({
+function WorkspaceCard({
   card,
   onReopen,
   ...rest
-}: CardActions & { readonly card: BotNotebookCard }) {
+}: CardActions & { readonly card: BotWorkspaceCard }) {
   if (card.kind === "thread") {
     return (
       <div className={CARD}>
@@ -2589,7 +2589,7 @@ function NotebookCard({
         {status === "needs-you" ? (
           <Badge size="sm" variant="warning">
             <span aria-hidden className="size-1.5 rounded-full bg-current" />
-            {BOT_NOTEBOOK_ITEM_LABELS[status]}
+            {BOT_WORKSPACE_ITEM_LABELS[status]}
           </Badge>
         ) : status ? (
           <span
@@ -2598,7 +2598,7 @@ function NotebookCard({
               status === "in-progress" ? "text-info-foreground" : "text-muted-foreground",
             )}
           >
-            {BOT_NOTEBOOK_ITEM_LABELS[status]}
+            {BOT_WORKSPACE_ITEM_LABELS[status]}
           </span>
         ) : null}
         {/* Both share one cell, so the row keeps its width when Reopen replaces the time. */}
@@ -2660,7 +2660,7 @@ const THREAD_STATUS = {
   stopped: { icon: CircleAlertIcon, className: "text-destructive-foreground/80", label: "Stopped" },
   finished: { icon: CircleCheckIcon, className: "text-muted-foreground/70", label: "Finished" },
   ready: { icon: CircleCheckIcon, className: "text-success-foreground", label: "Done" },
-} satisfies Record<BotNotebookThreadStatus | "takenOver", (typeof SIDEBAR_STATUS)["working"]>;
+} satisfies Record<BotWorkspaceThreadStatus | "takenOver", (typeof SIDEBAR_STATUS)["working"]>;
 
 function ThreadRunDuration({
   startedAt,
@@ -2670,7 +2670,7 @@ function ThreadRunDuration({
   readonly environmentId: EnvironmentId;
 }) {
   const now = Date.parse(`${useNowMinute()}:00Z`);
-  return formatBotNotebookRunDuration(startedAt, toServerClock(environmentId, now));
+  return formatBotWorkspaceRunDuration(startedAt, toServerClock(environmentId, now));
 }
 
 function ThreadLink({
@@ -2681,8 +2681,8 @@ function ThreadLink({
   onHandBack,
   busy,
 }: {
-  readonly thread: BotNotebook["threads"][number];
-  readonly liveState: BotNotebookThreadLiveState | undefined;
+  readonly thread: BotWorkspace["threads"][number];
+  readonly liveState: BotWorkspaceThreadLiveState | undefined;
   readonly environmentId: EnvironmentId;
   readonly onOpen: OpenBotThread;
   readonly onHandBack: (threadId: string) => void;
@@ -2690,8 +2690,8 @@ function ThreadLink({
 }) {
   const trigger = useSideThreadTrigger();
   const ref = scopeThreadRef(environmentId, ThreadId.make(thread.threadId));
-  const state = liveState?.status ?? botNotebookThreadState(thread.status);
-  const active = isBotNotebookThreadWorking(state);
+  const state = liveState?.status ?? botWorkspaceThreadState(thread.status);
+  const active = isBotWorkspaceThreadWorking(state);
   const { icon: Icon, className, label } = THREAD_STATUS[thread.takenOver ? "takenOver" : state];
   const startedAt = active ? liveState?.startedAt : null;
   return (
@@ -2773,7 +2773,7 @@ function RoleEditor({
 
   if (draft === null) {
     return (
-      <NotebookSection
+      <WorkspaceSection
         title="Role"
         card
         action={
@@ -2794,12 +2794,12 @@ function RoleEditor({
             />
           </Collapsed>
         )}
-      </NotebookSection>
+      </WorkspaceSection>
     );
   }
 
   return (
-    <NotebookSection title="Role" card>
+    <WorkspaceSection title="Role" card>
       <Textarea
         autoFocus
         value={value}
@@ -2823,7 +2823,7 @@ function RoleEditor({
           Save
         </Button>
       </div>
-    </NotebookSection>
+    </WorkspaceSection>
   );
 }
 

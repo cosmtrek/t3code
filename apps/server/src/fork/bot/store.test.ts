@@ -199,7 +199,7 @@ describe("BotStore", () => {
           name: "Old bot",
           role: "",
           tool: "t3bot",
-          notebook: { items: [], routines: [], threads: [], memory: [] },
+          workspace: { items: [], routines: [], threads: [], memory: [] },
           notesPath: "/notes",
           notes: [],
           skillsPath: "/skills",

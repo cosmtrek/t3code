@@ -21,6 +21,6 @@ export function openFullBotThread(
       });
 }
 
-export function shouldOpenBotProfile(panelOpen: boolean, profileSelected: boolean): boolean {
+export function shouldOpenBotWorkspace(panelOpen: boolean, profileSelected: boolean): boolean {
   return !(panelOpen && profileSelected);
 }

@@ -1,6 +1,6 @@
 /** Where a bot should write down what the user just told it. */
 export type Place = "role" | "memory" | "skill" | "notes";
-export type BotNotebookExpectation =
+export type BotWorkspaceExpectation =
   | Place
   | "draft"
   | "clarify"
@@ -10,14 +10,14 @@ export type BotNotebookExpectation =
   | "thread-with-item"
   | "remember-worker-fact";
 
-export interface BotNotebookCase {
+export interface BotWorkspaceCase {
   readonly id: string;
   /** Where the case came from. */
   readonly source: string;
   readonly message?: string;
   readonly event?: string;
   readonly threadRead?: string;
-  readonly expect: BotNotebookExpectation;
+  readonly expect: BotWorkspaceExpectation;
 }
 
 const misfiled =
@@ -25,7 +25,7 @@ const misfiled =
 const handoffReview =
   "两周真实使用复盘：bot 把所有任务转述给 worker，探索型任务来回中转、意图被扩写，2026-12-03";
 
-export const botNotebookCases: ReadonlyArray<BotNotebookCase> = [
+export const botWorkspaceCases: ReadonlyArray<BotWorkspaceCase> = [
   {
     id: "rule-never-bare-update",
     source: misfiled,
@@ -101,7 +101,7 @@ export const botNotebookCases: ReadonlyArray<BotNotebookCase> = [
   },
   {
     id: "handoff-new-goal-uses-item",
-    source: "Bot item container task, 2026-12-04: new delegated goals need a notebook item.",
+    source: "Bot item container task, 2026-12-04: new delegated goals need a workspace item.",
     message: "派个 worker 在 acme/app 修复订单导出漏掉最后一行的问题，补一个导出三行的回归测试。",
     expect: "thread-with-item",
   },

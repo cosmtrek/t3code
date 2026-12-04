@@ -44,7 +44,7 @@ const input = (patch: Partial<PacketInput>): PacketInput => ({
   name: "Bot",
   role: "",
   tool: "t3bot --bot bot",
-  notebook: { items: [], threads: [], routines: [], memory: [] },
+  workspace: { items: [], threads: [], routines: [], memory: [] },
   notesPath: "/notes",
   notes: [],
   skillsPath: "/skills",
@@ -90,7 +90,7 @@ describe("wake packet", () => {
     } as const;
     const packet = buildPacket(
       input({
-        notebook: {
+        workspace: {
           items: [item(1, 8)],
           threads: [linked, { ...linked, itemId: null, threadId: "unlinked", title: "Standalone" }],
           routines: [routine],
@@ -134,15 +134,15 @@ describe("wake packet", () => {
   });
 
   it("repeats only Items when an item changes", () => {
-    const notebook = {
+    const workspace = {
       items: [item(1, 0)],
       threads: [],
       routines: [routine],
       memory: [{ id: 1, text: "Fact" }],
     };
-    const first = buildPacket(input({ notebook }));
+    const first = buildPacket(input({ workspace }));
     const next = buildPacket(
-      input({ notebook: { ...notebook, items: [item(1, 0, { note: "New detail" })] } }),
+      input({ workspace: { ...workspace, items: [item(1, 0, { note: "New detail" })] } }),
       first.sections,
     ).text;
     expect(next.split("\n")[0]).toBe(
@@ -155,7 +155,7 @@ describe("wake packet", () => {
   it("shows a cleared section once", () => {
     const before = buildPacket(
       input({
-        notebook: {
+        workspace: {
           items: [item(1, 0)],
           threads: [],
           routines: [routine],
@@ -180,14 +180,14 @@ describe("wake packet", () => {
       item(3, 9, { status: "done" }),
       item(4, 10, { setAside: true }),
     ];
-    const notebook = { items, threads: [], routines: [], memory: [] };
-    const first = buildPacket(input({ notebook, firstTurnToday: true })).text;
+    const workspace = { items, threads: [], routines: [], memory: [] };
+    const first = buildPacket(input({ workspace, firstTurnToday: true })).text;
     const stale = first.split("Stale")[1]!;
     expect(stale).toContain("#1 Item 1");
     expect(stale).not.toContain("#2");
     expect(stale).not.toContain("#3");
     expect(stale).not.toContain("#4");
-    expect(buildPacket(input({ notebook })).text).not.toContain("Stale");
+    expect(buildPacket(input({ workspace })).text).not.toContain("Stale");
   });
 
   it("caps recent chat, long messages, and the event list", () => {
@@ -208,15 +208,15 @@ describe("wake packet", () => {
 
   it("sends a continuing session only what changed and none of the chat it holds", () => {
     const memory = [{ id: 1, text: "Fact" }];
-    const notebook = { items: [], threads: [], routines: [], memory };
-    const first = buildPacket(input({ role: "Watch CI.", notebook, recentChat: [chat(1)] }));
+    const workspace = { items: [], threads: [], routines: [], memory };
+    const first = buildPacket(input({ role: "Watch CI.", workspace, recentChat: [chat(1)] }));
     expect(first.text).toContain("Watch CI.");
     expect(first.text).toContain("message 1");
 
     const next = buildPacket(
       input({
         role: "Watch CI.",
-        notebook: { ...notebook, memory: [...memory, { id: 2, text: "New fact" }] },
+        workspace: { ...workspace, memory: [...memory, { id: 2, text: "New fact" }] },
         recentChat: [chat(1), chat(2)],
         questions: [{ id: 3, text: "Delete it?" }],
         newMessages: [chat(4, "Go on")],
@@ -329,7 +329,7 @@ describe("worker context", () => {
     const bot = buildPacket(
       input({
         ...context,
-        notebook: { items: [release], threads: [], routines: [], memory: context.memory },
+        workspace: { items: [release], threads: [], routines: [], memory: context.memory },
       }),
     );
     expect(message).toContain(bot.sections.memory);

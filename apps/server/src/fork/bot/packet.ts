@@ -74,19 +74,17 @@ export const followUpAssigned = (
   );
 };
 
-export interface Notebook {
-  readonly items: ReadonlyArray<Item>;
-  readonly threads: ReadonlyArray<OwnedThread & { readonly title: string | null }>;
-  readonly routines: ReadonlyArray<Routine>;
-  readonly memory: ReadonlyArray<MemoryNote>;
-}
-
 export interface PacketInput {
   readonly name: string;
   readonly role: string;
   /** The tool command, ready to run: the CLI's path and this bot's id. */
   readonly tool: string;
-  readonly notebook: Notebook;
+  readonly workspace: {
+    readonly items: ReadonlyArray<Item>;
+    readonly threads: ReadonlyArray<OwnedThread & { readonly title: string | null }>;
+    readonly routines: ReadonlyArray<Routine>;
+    readonly memory: ReadonlyArray<MemoryNote>;
+  };
   /** The bot's notes folder and what is in it, newest first. */
   readonly notesPath: string;
   readonly notes: ReadonlyArray<NoteFile>;
@@ -166,18 +164,18 @@ type ItemSummary = Pick<Item, "id" | "status" | "title" | "titlePending" | "note
 const renderItem = (item: ItemSummary) =>
   `#${item.id} [${item.status}${item.titlePending ? ", title pending" : ""}] ${item.title}${item.note ? ` - ${item.note}` : ""}`;
 
-const renderThread = (thread: Notebook["threads"][number]) =>
+const renderThread = (thread: PacketInput["workspace"]["threads"][number]) =>
   `thread ${thread.threadId} "${thread.title ?? "untitled"}"${thread.routineId === null ? "" : ` for routine #${thread.routineId}`} (follow ${thread.follow})`;
 
-function itemLists(notebook: Notebook) {
-  const open = notebook.items.filter((item) => item.status !== "done" && !item.setAside);
+function itemLists(workspace: PacketInput["workspace"]) {
+  const open = workspace.items.filter((item) => item.status !== "done" && !item.setAside);
   const items = open.flatMap((item) => [
     `  ${renderItem(item)}`,
-    ...notebook.threads
+    ...workspace.threads
       .filter((thread) => thread.itemId === item.id)
       .map((thread) => `    ${renderThread(thread)}`),
   ]);
-  const unlinked = notebook.threads
+  const unlinked = workspace.threads
     .filter((thread) => thread.itemId === null)
     .map((thread) => `  ${renderThread(thread)}`);
   return { items, unlinked };
@@ -218,13 +216,13 @@ function renderReferences({
   ]);
 }
 
-/** The open notebook printed by `t3bot notebook`. */
-export function renderNotebook(notebook: Notebook): string {
-  const { items, unlinked } = itemLists(notebook);
-  const routines = notebook.routines.map(
+/** The open workspace printed by `t3bot workspace`. */
+export function renderWorkspace(workspace: PacketInput["workspace"]): string {
+  const { items, unlinked } = itemLists(workspace);
+  const routines = workspace.routines.map(
     (routine) => `${routineLine(routine)} - ${clip(routine.prompt, 300)}`,
   );
-  const memory = memoryLines(notebook.memory);
+  const memory = memoryLines(workspace.memory);
   return [
     "Items:",
     ...(items.length === 0 ? ["  (none)"] : items),
@@ -280,23 +278,23 @@ export function buildPacket(
     .filter((message) => message.role !== "error");
   const staleBefore = input.now.getTime() - STALE_AFTER_DAYS * 86_400_000;
   const stale = input.firstTurnToday
-    ? input.notebook.items.filter(
+    ? input.workspace.items.filter(
         (item) =>
           item.status !== "done" && !item.setAside && Date.parse(item.updatedAt) < staleBefore,
       )
     : [];
   const events = input.events.slice(0, EVENT_LIMIT);
   const moreEvents = input.events.length - events.length;
-  const { items, unlinked } = itemLists(input.notebook);
+  const { items, unlinked } = itemLists(input.workspace);
   const questionsTitle = "Waiting for the user's answer";
   const sections: PacketSections = {
     role: renderRole(
       role ||
-        "The user has not written your role yet. Work from the chat and your notebook, and ask when your job is unclear.",
+        "The user has not written your role yet. Work from the chat and your workspace, and ask when your job is unclear.",
     ),
     howToAct: section("How to act", [
       `How to act: only through \`${input.tool}\` from your shell (\`${input.tool} help\` lists commands).`,
-      "- This thread is your workspace; the user does not read it. Your last message in a turn is",
+      "- This thread is where you think. The user does not read it. Your last message in a turn is",
       "  posted to the user. When nothing is worth telling them, end with exactly NO_REPLY.",
       "  Use `say` only to post something before the turn ends.",
       "- Your conversation here is reset often. Before you stop, write down what you must remember,",
@@ -326,8 +324,8 @@ export function buildPacket(
       "  `## Reference files` lists your skills every turn, so they need no memory or role line. Read a skill's SKILL.md",
       "  before a task it applies to.",
       "What you do yourself, and what goes to a thread:",
-      "- Yourself: answer from your notebook and the chat, look things up with a few read-only",
-      "  commands, and keep your notebook. Do not edit files or run long work here: this thread",
+      "- Yourself: answer from your workspace and the chat, look things up with a few read-only",
+      "  commands, and keep your workspace. Do not edit files or run long work here: this thread",
       "  is reset often, and while a turn runs everything else waits.",
       "- A thread: work that changes things or takes long, and only when you can say what done",
       "  looks like. When you cannot, ask the user one question first. When the user has to look",
@@ -366,8 +364,8 @@ export function buildPacket(
       ...(items.length === 0 && unlinked.length > 0 ? ["  (none)"] : items),
       ...(unlinked.length > 0 ? ["Threads not tied to an item:", ...unlinked] : []),
     ]),
-    routines: section("Routines", input.notebook.routines.map(routineLine)),
-    memory: renderMemory(input.notebook.memory),
+    routines: section("Routines", input.workspace.routines.map(routineLine)),
+    memory: renderMemory(input.workspace.memory),
     referenceFiles: renderReferences({ ...input, notes: input.notes.slice(0, NOTES_LISTED) }),
     questions:
       input.questions.length === 0

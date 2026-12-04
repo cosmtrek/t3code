@@ -125,7 +125,10 @@ function botDetail(botId: string, chat: ReadonlyArray<BotChatMessage>): BotDetai
     workingSince: null,
     activity: null,
     chat,
-    notebook: { items: [], threads: [], routines: [], memory: [] },
+    items: [],
+    threads: [],
+    routines: [],
+    memory: [],
     questions: [],
     notesPath: "/workspace/notes",
     notes: [],
@@ -155,35 +158,41 @@ function setup(botId: string, overrides: Partial<BotDetail> = {}) {
   return { messages, send };
 }
 
-it.each(["split", "legacy"] as const)("loads %s bot profiles only when needed", async (kind) => {
+it.each(["split", "embedded"] as const)("loads %s bot profiles only when needed", async (kind) => {
   const botId = `profile-${kind}`;
   const role = "Watch CI.";
-  const legacy = botDetail(botId, []);
+  const detail = botDetail(botId, []);
   const {
     bot: { settings, lastTurnDay, turnsToday, ...header },
     role: _emptyRole,
-    notebook,
+    items,
+    threads,
+    routines,
+    memory,
     notesPath,
     notes,
     skills,
     connectors,
     ...chat
-  } = legacy;
+  } = detail;
   setup(botId);
   vi.mocked(forkRequest).mockImplementation(async (_environment, path) => {
     if (path.startsWith("/bots/profile?")) {
-      if (kind === "legacy") throw new Error("Legacy servers have no profile route.");
+      if (kind === "embedded") throw new Error("An embedded workspace needs no profile request.");
       return {
         bot: { settings, lastTurnDay, turnsToday },
         role,
-        notebook,
+        items,
+        threads,
+        routines,
+        memory,
         notesPath,
         notes,
         skills,
         connectors,
       };
     }
-    return kind === "legacy" ? { ...legacy, role } : { ...chat, bot: header };
+    return kind === "embedded" ? { ...detail, role } : { ...chat, bot: header };
   });
 
   await page.viewport(1024, 768);
@@ -622,19 +631,16 @@ it("keeps each bot's Workspace tabs, selection and Done across bot switches", as
       const id = path.includes(botA) ? botA : botB;
       return {
         ...botDetail(id, id === botA ? [reply] : []),
-        notebook: {
-          ...base.notebook,
-          items: [
-            {
-              id: 1,
-              status: "done",
-              setAside: false,
-              title: "Shipped",
-              note: "",
-              updatedAt: createdAt,
-            },
-          ],
-        },
+        items: [
+          {
+            id: 1,
+            status: "done",
+            setAside: false,
+            title: "Shipped",
+            note: "",
+            updatedAt: createdAt,
+          },
+        ],
       };
     });
   const useShell = vi.mocked(useThreadShell);
@@ -744,31 +750,29 @@ it("updates an item's status when its thread shell clears an approval", async ()
       ref.environmentId === environmentId && ref.threadId === threadId ? shell : readShell(ref),
     );
   setup(botId, {
-    notebook: {
-      items: [
-        {
-          id: 1,
-          title: "Review release",
-          status: "waiting",
-          note: "Check the result",
-          updatedAt: createdAt,
-          setAside: false,
-        },
-      ],
-      threads: [
-        {
-          threadId,
-          itemId: 1,
-          status: "completed",
-          takenOver: false,
-          title: "Release worker",
-          createdAt,
-          follow: "now",
-        },
-      ],
-      routines: [],
-      memory: [],
-    },
+    items: [
+      {
+        id: 1,
+        title: "Review release",
+        status: "waiting",
+        note: "Check the result",
+        updatedAt: createdAt,
+        setAside: false,
+      },
+    ],
+    threads: [
+      {
+        threadId,
+        itemId: 1,
+        status: "completed",
+        takenOver: false,
+        title: "Release worker",
+        createdAt,
+        follow: "now",
+      },
+    ],
+    routines: [],
+    memory: [],
   });
   await page.viewport(1440, 900);
   await using screen = await render(
@@ -796,41 +800,37 @@ it("updates an item's status when its thread shell clears an approval", async ()
 
 it("counts Done, keeps it open with item and loose thread cards, and one panel width", async () => {
   const botId = "done-bot";
-  const base = botDetail(botId, []);
   setup(botId, {
-    notebook: {
-      ...base.notebook,
-      items: [
-        {
-          id: 1,
-          status: "done",
-          setAside: false,
-          title: "Ship it",
-          note: "",
-          updatedAt: createdAt,
-        },
-      ],
-      threads: [
-        {
-          threadId: "done-thread",
-          itemId: 1,
-          status: "completed",
-          takenOver: false,
-          title: "Shipping work",
-          createdAt,
-          follow: "now",
-        },
-        {
-          threadId: "loose-thread",
-          itemId: null,
-          status: "completed",
-          takenOver: false,
-          title: "Loose work",
-          createdAt,
-          follow: "now",
-        },
-      ],
-    },
+    items: [
+      {
+        id: 1,
+        status: "done",
+        setAside: false,
+        title: "Ship it",
+        note: "",
+        updatedAt: createdAt,
+      },
+    ],
+    threads: [
+      {
+        threadId: "done-thread",
+        itemId: 1,
+        status: "completed",
+        takenOver: false,
+        title: "Shipping work",
+        createdAt,
+        follow: "now",
+      },
+      {
+        threadId: "loose-thread",
+        itemId: null,
+        status: "completed",
+        takenOver: false,
+        title: "Loose work",
+        createdAt,
+        follow: "now",
+      },
+    ],
   });
   await page.viewport(1440, 900);
   await using screen = await render(

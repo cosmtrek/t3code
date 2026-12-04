@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { DraftId } from "../../composerDraftStore";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import type { BotWorkspaceTab } from "@t3tools/fork-client/bots";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   ExternalLinkIcon,
@@ -25,7 +26,7 @@ import { IconAction } from "../inbox/IconAction";
 import { PaneHeader } from "../inbox/PaneHeader";
 import { LinkedThread } from "../../components/chat/LinkedThreadPane";
 import { linkedThreadSurface, linkedThreadTitle } from "../../linkedThreadSurface";
-import { openFullBotThread, type BotThreadTarget } from "./botPanel";
+import { openFullBotThread, type BotThreadTarget } from "./botWorkspacePanelActions";
 import { useThreadShell } from "../../state/entities";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import {
@@ -33,7 +34,6 @@ import {
   botWorkspaceKey,
   useBotWorkspaceStore,
   withoutMissingThread,
-  type BotPanelPage,
   type BotWorkspaceView,
 } from "./botWorkspaceStore";
 import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
@@ -49,8 +49,6 @@ const tabStateClass = (active: boolean) =>
   active
     ? "bg-foreground/8 text-foreground"
     : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground";
-
-export type { BotPanelPage };
 
 // A vertical mouse wheel scrolls the tab strip sideways; trackpad swipes stay native.
 function attachTabStrip(root: HTMLDivElement | null) {
@@ -78,7 +76,7 @@ const PAGES = [
   { id: "profile", label: "Profile", Icon: CircleUserRoundIcon },
 ] as const;
 
-export function useBotFiles(
+export function useBotWorkspace(
   environmentId: EnvironmentId,
   botId: string,
   workThreadId: string | null,
@@ -139,7 +137,7 @@ export function useBotFiles(
     page,
     pageSelected: selected === null && activeThread === null,
     /** Shows the Items, Library or Profile page; without one, the page last shown. */
-    showPage: (next?: BotPanelPage) =>
+    showPage: (next?: BotWorkspaceTab) =>
       update(next ? { surface: "page", page: next } : { surface: "page" }),
     threadTab,
     threadShell,
@@ -177,8 +175,8 @@ export function useBotFiles(
   };
 }
 
-export function BotFilePanel(props: {
-  readonly files: ReturnType<typeof useBotFiles>;
+export function BotWorkspacePanel(props: {
+  readonly files: ReturnType<typeof useBotWorkspace>;
   readonly cwd: string | undefined;
   readonly name: string;
   readonly hasThread: boolean;

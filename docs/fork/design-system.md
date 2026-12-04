@@ -34,8 +34,8 @@ upstream base       theme tokens, components/ui, mobile ui,         read-only
 
 The web patterns live in [`fork/ui/styles.ts`](../../apps/web/src/fork/ui/styles.ts) and
 [`fork/ui/disclosure.tsx`](../../apps/web/src/fork/ui/disclosure.tsx). The Workspace section layout
-uses `NotebookSection` in [`BotsPage.tsx`](../../apps/web/src/fork/bot/BotsPage.tsx). The mobile
-reference is [`BotNotebookRouteScreen.tsx`](../../apps/mobile/src/fork/bots/BotNotebookRouteScreen.tsx).
+uses `WorkspaceSection` in [`BotsPage.tsx`](../../apps/web/src/fork/bot/BotsPage.tsx). The mobile
+reference is [`BotWorkspaceRouteScreen.tsx`](../../apps/mobile/src/fork/bots/BotWorkspaceRouteScreen.tsx).
 
 ## Principles
 

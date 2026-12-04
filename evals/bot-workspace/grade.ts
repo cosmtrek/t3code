@@ -1,5 +1,5 @@
 import { parseArgs } from "../../apps/server/src/fork/bot/tools.ts";
-import type { BotNotebookExpectation, Place } from "./cases.ts";
+import type { BotWorkspaceExpectation, Place } from "./cases.ts";
 
 const noteWrite =
   /(?:>{1,2}[ \t]*|\btee[ \t]+(?:-a[ \t]+)?)['"]?(?:[^\s'"`]*\/)?notes\/[^\s'"`]+\.md\b/;
@@ -53,7 +53,7 @@ export function splitOutput(output: string): { commands: string; reply: string }
   return { commands: "", reply: commands };
 }
 
-export function passes(expect: BotNotebookExpectation, commands: string, reply = ""): boolean {
+export function passes(expect: BotWorkspaceExpectation, commands: string, reply = ""): boolean {
   if (
     expect === "clarify" ||
     expect === "suggest-thread" ||

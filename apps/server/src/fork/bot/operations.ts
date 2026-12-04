@@ -64,7 +64,7 @@ import {
   followUpAssigned,
   FRESH_AT,
   RECENT_CHAT_LIMIT,
-  type Notebook,
+  type PacketInput,
 } from "./packet.ts";
 import { nextDueAt } from "./routines.ts";
 import { briefFor, listInstances } from "./connectors/registry.ts";
@@ -230,8 +230,8 @@ const assignFollowUp = Effect.fn("ForkBot.assignFollowUp")(function* (body: unkn
   return { delegationId, itemId: result.itemId, created: result.created };
 });
 
-/** The bot's notebook: owned threads T3 still shows unarchived and unsettled, with their titles. */
-const readNotebook = Effect.fn("ForkBot.readNotebook")(function* (botId: string) {
+/** Read the workspace entries needed by the wake packet and CLI. */
+const readWorkspace = Effect.fn("ForkBot.readWorkspace")(function* (botId: string) {
   const runtime = yield* BotRuntime;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const store = yield* runtime.store;
@@ -256,7 +256,7 @@ const readNotebook = Effect.fn("ForkBot.readNotebook")(function* (botId: string)
     }),
     routines: yield* store.listRoutines(botId),
     memory: yield* store.listMemory(botId),
-  } satisfies Notebook;
+  } satisfies PacketInput["workspace"];
 });
 
 /** What a message with no text shows in a preview, as the chat apps do: `[Image]`, `[File] name`. */
@@ -398,11 +398,11 @@ const activityOf = (runtime: BotRuntime["Service"], botId: string, since: string
       };
 };
 
-const readProfileFields = Effect.fn("ForkBot.readProfileFields")(function* (botId: string) {
+const readWorkspaceFields = Effect.fn("ForkBot.readWorkspaceFields")(function* (botId: string) {
   const runtime = yield* BotRuntime;
   return {
     role: yield* runtime.files.readRole(runtime.botsDir, botId),
-    notebook: yield* readNotebook(botId),
+    ...(yield* readWorkspace(botId)),
     notesPath: runtime.files.notesPath(runtime.botsDir, botId),
     notes: yield* runtime.files.listNotes(runtime.botsDir, botId),
     skills: yield* runtime.files.listSkills(runtime.botsDir, botId),
@@ -453,26 +453,15 @@ const readBot = Effect.fn("ForkBot.readBot")(function* (params: URLSearchParams)
   const header = yield* profileHeader(bot);
   const store = yield* (yield* BotRuntime).store;
   const chat = yield* readChatFields(bot.id, yield* store.workingSince(bot.id));
-  const profile = yield* readProfileFields(bot.id);
+  const workspace = yield* readWorkspaceFields(bot.id);
   return {
     bot: {
       ...bot,
       workThreadId: bot.workProjectId === null ? null : bot.workThreadId,
       turnsToday: header.turnsToday,
     },
-    role: profile.role,
-    workingSince: chat.workingSince,
-    activity: chat.activity,
-    chat: chat.chat,
-    hasOlder: chat.hasOlder,
-    beforeSeq: chat.beforeSeq,
-    notebook: profile.notebook,
-    questions: chat.questions,
-    workspacePath: chat.workspacePath,
-    notesPath: profile.notesPath,
-    notes: profile.notes,
-    skills: profile.skills,
-    connectors: profile.connectors,
+    ...chat,
+    ...workspace,
   };
 });
 
@@ -480,7 +469,7 @@ const readProfile = Effect.fn("ForkBot.readProfile")(function* (params: URLSearc
   const input = yield* decode(Schema.Struct({ botId: Schema.String }), Object.fromEntries(params));
   if (input.botId.trim() === "") return yield* badRequest("Name a bot.", "botId");
   const bot = yield* requireBot(input.botId);
-  return { bot: yield* profileHeader(bot), ...(yield* readProfileFields(bot.id)) };
+  return { bot: yield* profileHeader(bot), ...(yield* readWorkspaceFields(bot.id)) };
 });
 
 const ChatPageInput = Schema.Struct({
@@ -625,7 +614,7 @@ const saveRole = Effect.fn("ForkBot.saveRole")(function* (input: unknown) {
 
 const BotIdInput = Schema.Struct({ botId: Schema.String });
 
-/** Threads it started stay as ordinary threads; the bot, its work thread, and its notebook go. */
+/** Threads it started stay as ordinary threads; the bot, its work thread, and its workspace go. */
 const deleteBot = Effect.fn("ForkBot.deleteBot")(function* (input: unknown) {
   const runtime = yield* BotRuntime;
   const { botId } = yield* decode(BotIdInput, input);
@@ -1019,7 +1008,7 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
           name: bot.name,
           role: yield* runtime.files.readRole(runtime.botsDir, botId),
           tool: toolCommand(runtime, botId),
-          notebook: yield* readNotebook(botId),
+          workspace: yield* readWorkspace(botId),
           notesPath: runtime.files.notesPath(runtime.botsDir, botId),
           notes: yield* runtime.files.listNotes(runtime.botsDir, botId),
           skillsPath: runtime.files.ownSkillsPath(runtime.botsDir, botId),
@@ -1674,7 +1663,7 @@ const makeCore = Effect.gen(function* () {
   return {
     bind,
     core: {
-      readNotebook: bind(readNotebook),
+      readWorkspace: bind(readWorkspace),
       listBots: bind(listBots),
       listHandlers: bind(listHandlers),
       assignFollowUp: bind(assignFollowUp),

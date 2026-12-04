@@ -49,34 +49,39 @@ it.effect("keeps exclusive owner-only tokens and confines note and skill links",
   ),
 );
 
-it.effect("indexes every worker reference, including a shared skill shadowed in the notebook", () =>
-  Effect.gen(function* () {
-    const files = yield* BotFiles.BotFiles;
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "bot-references-" });
-    const botId = "b1";
-    yield* files.ensureWorkspace(root, botId);
+it.effect(
+  "indexes every worker reference, including a shared skill shadowed in the workspace",
+  () =>
+    Effect.gen(function* () {
+      const files = yield* BotFiles.BotFiles;
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "bot-references-" });
+      const botId = "b1";
+      yield* files.ensureWorkspace(root, botId);
 
-    for (let index = 0; index < 51; index += 1) {
-      yield* fs.writeFileString(NodePath.join(files.notesPath(root, botId), `note-${index}`), "x");
-    }
-    for (let index = 0; index < 40; index += 1) {
-      const dir = NodePath.join(files.ownSkillsPath(root, botId), `skill-${index}`);
-      yield* fs.makeDirectory(dir);
-      yield* fs.writeFileString(NodePath.join(dir, "SKILL.md"), "Own skill");
-    }
-    const shared = NodePath.join(files.sharedSkillsPath(root), "skill-0");
-    yield* fs.makeDirectory(shared);
-    yield* fs.writeFileString(NodePath.join(shared, "SKILL.md"), "Shared skill");
+      for (let index = 0; index < 51; index += 1) {
+        yield* fs.writeFileString(
+          NodePath.join(files.notesPath(root, botId), `note-${index}`),
+          "x",
+        );
+      }
+      for (let index = 0; index < 40; index += 1) {
+        const dir = NodePath.join(files.ownSkillsPath(root, botId), `skill-${index}`);
+        yield* fs.makeDirectory(dir);
+        yield* fs.writeFileString(NodePath.join(dir, "SKILL.md"), "Own skill");
+      }
+      const shared = NodePath.join(files.sharedSkillsPath(root), "skill-0");
+      yield* fs.makeDirectory(shared);
+      yield* fs.writeFileString(NodePath.join(shared, "SKILL.md"), "Shared skill");
 
-    expect(yield* files.listNotes(root, botId)).toHaveLength(50);
-    expect(yield* files.listNotes(root, botId, true)).toHaveLength(51);
-    expect(yield* files.listSkills(root, botId)).toHaveLength(40);
-    const skills = yield* files.listSkills(root, botId, true);
-    expect(skills).toHaveLength(41);
-    expect(skills.filter((skill) => skill.name === "skill-0").map((skill) => skill.shared)).toEqual(
-      [false, true],
-    );
-    expect(skills.at(-1)).toMatchObject({ path: NodePath.join(shared, "SKILL.md"), bytes: 12 });
-  }).pipe(Effect.provide(BotFiles.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
+      expect(yield* files.listNotes(root, botId)).toHaveLength(50);
+      expect(yield* files.listNotes(root, botId, true)).toHaveLength(51);
+      expect(yield* files.listSkills(root, botId)).toHaveLength(40);
+      const skills = yield* files.listSkills(root, botId, true);
+      expect(skills).toHaveLength(41);
+      expect(
+        skills.filter((skill) => skill.name === "skill-0").map((skill) => skill.shared),
+      ).toEqual([false, true]);
+      expect(skills.at(-1)).toMatchObject({ path: NodePath.join(shared, "SKILL.md"), bytes: 12 });
+    }).pipe(Effect.provide(BotFiles.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
 );

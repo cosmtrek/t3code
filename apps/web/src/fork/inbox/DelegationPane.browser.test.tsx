@@ -16,22 +16,20 @@ vi.mock(import("../../state/entities"), async (original) => ({
 }));
 
 const profile = vi.hoisted(() => ({
-  notebook: {
-    items: [
-      {
-        id: 1,
-        title: "Which one?",
-        status: "open",
-        note: "Checked both builds.\nThe second one is the fix.",
-        initialInstructions: "Check both builds.",
-        updatedAt: "2026-11-30T10:05:00.000Z",
-        setAside: false,
-        followUp: { delegationId: "follow-up" },
-      },
-    ],
-    threads: [],
-    routines: [],
-  },
+  items: [
+    {
+      id: 1,
+      title: "Which one?",
+      status: "open",
+      note: "Checked both builds.\nThe second one is the fix.",
+      initialInstructions: "Check both builds.",
+      updatedAt: "2026-11-30T10:05:00.000Z",
+      setAside: false,
+      followUp: { delegationId: "follow-up" },
+    },
+  ],
+  threads: [],
+  routines: [],
 }));
 
 vi.mock(import("../useForkResource"), async (original) => ({
@@ -112,7 +110,7 @@ describe("DelegationPane for a Bot follow-up", () => {
   });
 
   it("shows initial instructions while waiting for the first brief", async () => {
-    const item = profile.notebook.items[0]!;
+    const item = profile.items[0]!;
     const previous = item.note;
     item.note = item.initialInstructions;
     using _restore = {

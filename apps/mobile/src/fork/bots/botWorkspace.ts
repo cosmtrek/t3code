@@ -1,21 +1,20 @@
 import {
   enabledBotConnectors,
-  partitionBotNotebook,
-  type BotNotebookThreadLiveState,
-  type BotProfile,
+  partitionBotWorkspace,
+  type BotWorkspaceThreadLiveState,
+  type BotWorkspace,
+  type BotWorkspaceTab,
 } from "@t3tools/fork-client/bots";
 import { invalidatesBot, type ForkEvent } from "@t3tools/fork-client/sse";
 
-export type BotNotebookTab = "items" | "library" | "profile";
-
-export function botNotebookView(
-  profile: BotProfile,
-  liveStates?: ReadonlyMap<string, BotNotebookThreadLiveState>,
+export function botWorkspaceView(
+  profile: BotWorkspace,
+  liveStates?: ReadonlyMap<string, BotWorkspaceThreadLiveState>,
 ) {
-  const work = partitionBotNotebook(profile.notebook, liveStates);
+  const work = partitionBotWorkspace(profile, liveStates);
   return {
     ...work,
-    routineCount: profile.notebook.routines.length,
+    routineCount: profile.routines.length,
     connectors: enabledBotConnectors(profile),
   };
 }
@@ -24,10 +23,10 @@ export function botNotebookView(
  * Where a failed action's error shows: in the section holding its button when the open tab
  * shows that section, otherwise above the tab so it never disappears.
  */
-export function botNotebookErrorInSection(
-  view: ReturnType<typeof botNotebookView>,
-  tab: BotNotebookTab,
-  type: BotNotebookAction["type"],
+export function botWorkspaceErrorInSection(
+  view: ReturnType<typeof botWorkspaceView>,
+  tab: BotWorkspaceTab,
+  type: BotWorkspaceAction["type"],
 ) {
   switch (type) {
     case "handback":
@@ -40,20 +39,20 @@ export function botNotebookErrorInSection(
   }
 }
 
-export function invalidatesBotNotebook(event: ForkEvent, botId: string) {
+export function invalidatesBotWorkspace(event: ForkEvent, botId: string) {
   return invalidatesBot(event, botId, "chat") || invalidatesBot(event, botId, "profile");
 }
 
-export type BotNotebookAction =
+export type BotWorkspaceAction =
   | { readonly type: "run"; readonly routineId: number }
   | { readonly type: "remove"; readonly routineId: number }
   | { readonly type: "reopen"; readonly itemId: number }
   | { readonly type: "handback"; readonly threadId: string };
 
-export async function runBotNotebookAction(input: {
+export async function runBotWorkspaceAction(input: {
   readonly lock: { pending: boolean };
   readonly botId: string;
-  readonly action: BotNotebookAction;
+  readonly action: BotWorkspaceAction;
   readonly canOperate: () => boolean;
   readonly post: (path: string, body: object) => Promise<unknown>;
   readonly onPending: (pending: boolean) => void;
@@ -87,8 +86,8 @@ export async function runBotNotebookAction(input: {
   }
 }
 
-// Match the Notebook's compact, local schedule display without using the system's language.
-export function botNotebookNextTime(iso: string, now = Date.now()): string {
+// Match the Workspace's compact, local schedule display without using the system's language.
+export function botWorkspaceNextTime(iso: string, now = Date.now()): string {
   const next = new Date(iso);
   if (!Number.isFinite(next.getTime())) return "";
   const today = new Date(now);

@@ -19,7 +19,7 @@ flowchart TB
     end
     subgraph fork[apps/server/src/fork]
       inbox[inbox operations · ChannelHub]
-      bot[bot/BotRuntime<br/>registry · wake queue · notebook · gate]
+      bot[bot/BotRuntime<br/>registry · wake queue · workspace · gate]
       routes["/api/fork/bots/* (UI + tools)"]
       state["&lt;stateDir&gt;/bots/"]
       routes --> bot <--> state
@@ -116,8 +116,8 @@ role `work` or `worker`, handed-back marker), `chat` (the bot's conversation wit
 given to a turn), `turns` (the running turn's run id and its packet), and `mentions`
 (per conversation, the latest mention time already handled, and a pending one's due time).
 
-Writes from the UI and from the bot use the same operations. The last write wins per field; any
-user edit queues a `notebook.edited` event so the next turn sees it.
+When the user edits the bot's role, the service queues a message for the next wake. The edit
+alone does not wake the bot.
 
 ### Events into a bot
 
@@ -138,7 +138,7 @@ unverified work and questions for the user.
 | the user presses Hand back                                                         | `thread.returned` (always wakes)                         |
 | a hub event for a channel whose mentions a bot handles                             | a due mention 30 s later, then `chat.mention` (see Chat) |
 | a user message in the bot's chat                                                   | `user.message` (always wakes)                            |
-| the user edits the bot's role                                                      | `notebook.edited` (waits for the next wake)              |
+| the user edits the bot's role                                                      | A queued message for the next wake                       |
 | a routine timer, or Run now on the Bots page                                       | `routine.due` with its due time (always wakes)           |
 | a question with an action passing its expiry                                       | `question.expired` (waits for the next wake)             |
 
@@ -208,13 +208,13 @@ was down are not delivered. The queue, the running turn, and pending questions a
 with the bot's own `workspace/` as its folder, and stays. On the first turn of a new day, on a move to another provider, or when its session's
 reported context is 70% full (before the provider compacts the role and rules away), the turn is sent
 with `freshContext: true`, which starts a new provider session in the same thread. Nothing is
-lost, because every packet starts from the notebook. The thread never needs settling, and the
+lost, because every packet starts from the workspace. The thread never needs settling, and the
 sidebar leaves it out (`workThreadId` in the bot listing): the bot's row in the Bots group stands
 for it.
 
 Between rotations the provider session carries over, so earlier turns are a cached prefix and a
-turn's new input is its packet. The notebook is repeated in every packet, which the size caps
-keep to a few thousand tokens. A wake after the provider's cache lifetime, and the first turn
+turn's new input is its packet. A continuing session receives workspace sections only when they
+change. A wake after the provider's cache lifetime, and the first turn
 after a rotation, miss the cache; per-wake fresh sessions would miss it every time, which is
 why rotation is by size or day.
 
@@ -225,11 +225,11 @@ The scratch project is unavailable when T3's base directory is inside a Git chec
 the default for a dev worktree. Develop bots with `--home-dir` outside the checkout.
 
 **Limits.** Each bot has a budget: turns per day and retries per step. How many workers run at
-once is left to the bot and its role. The packet has a hard size cap: the notebook is cut to its open items, the chat to the
-last 10 messages, and the event digest to one line per event with a count for the rest. A paused
+once is left to the bot and its role. The packet draws on open items, the last 10 chat messages,
+and a bounded digest of events. A paused
 bot keeps queuing events and runs nothing until resumed.
 
-**Keeping the notebook small.** An item's last-touched time moves whenever the bot or the user
+**Keeping the workspace small.** An item's last-touched time moves whenever the bot or the user
 edits it or one of its threads produces an event. On the first turn of a day, the packet lists
 open items untouched for 7 days under "Stale". Items untouched for 14 days are set aside by the
 service: dropped from the packet and the main list, readable with `t3bot item list --all`,
@@ -268,7 +268,8 @@ needs no configuration. It calls `/api/fork/bots/*` with `Authorization: Bearer 
 ```text
 t3bot say <text>                        reply in the chat with the user
 t3bot ask <question> [--action <json>]  ask the user; with an action, approving runs it
-t3bot item|routine add|edit|done        notebook
+t3bot workspace                        print items, threads, routines and memory
+t3bot item|routine add|edit|done        update work in the workspace
 t3bot item list [--all]                 --all includes set-aside items
 t3bot memory add <text> | edit <id> <text> | remove <id>
                                         one note at a time, 4 KB in total
@@ -459,8 +460,8 @@ Each step is one `feat(bot)` commit and is usable on its own.
 
 `apps/web/src/fork/bot/`, reached through the existing fork seams plus `_chat.bots.tsx`:
 
-- **Bots page**: bot list, chat, and notebook panel. The chat reuses the inbox's message list and
-  `ReplyBox`; the notebook renders items with their threads, routines, scope, and memory.
+- **Bots page**: bot list, chat, and workspace panel. The chat reuses the inbox's message list and
+  `ReplyBox`; the workspace shows items with their threads, notes, and the bot profile.
   Each bot's permissions, budget, and pause switch are a panel of the same page.
 - **Hand back**: shown on the item whose thread the user has taken over. The thread view stays
   unaware of bots, as it stays unaware of the inbox.
@@ -513,9 +514,9 @@ A dev bot must never reach the T3 the developer is using, its data, or a real ch
 
 ## Build order
 
-1. Store, notebook, routes for the UI, and the Bots page with chat. A bot can be created and
+1. Store, workspace, routes for the UI, and the Bots page with chat. A bot can be created and
    talked to; each message runs one turn in its work thread. No worker threads yet.
-2. Tools and the wake loop: `say`, notebook commands with stale items and the memory cap,
+2. Tools and the wake loop: `say`, workspace commands with stale items and the memory cap,
    routines with late-start times, steering, rotation with `freshContext`, pause, budget,
    restart recovery.
 3. Worker threads: `thread start/send/read`, ownership, follow-up modes, PR events, Hand back.
