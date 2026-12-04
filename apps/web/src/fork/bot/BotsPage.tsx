@@ -1360,7 +1360,7 @@ function WorkspaceSection({
             type="button"
             onClick={() => onCollapsedChange(!collapsed)}
             aria-expanded={!collapsed}
-            className="group/fold flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-3 text-left text-xs font-medium text-muted-foreground outline-none transition-colors duration-120 hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            className="group/fold flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-3.5 text-left text-xs font-medium text-muted-foreground outline-none transition-colors duration-120 hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <span className="flex min-w-0 flex-1">{heading}</span>
             {/* Both share one cell, so the title keeps its width when the arrow replaces the count. */}
@@ -1378,7 +1378,7 @@ function WorkspaceSection({
             </span>
           </button>
         ) : (
-          <h3 className="flex min-w-0 flex-1 px-3 text-xs font-medium text-muted-foreground">
+          <h3 className="flex min-w-0 flex-1 px-3.5 text-xs font-medium text-muted-foreground">
             {heading}
           </h3>
         )}
@@ -1443,11 +1443,7 @@ function LibraryList({
     LIBRARY_SHOWN,
   );
   if (notes.length === 0) {
-    return (
-      <p className={cn(SURFACE, "text-xs text-muted-foreground")}>
-        Ask in chat to save a file here.
-      </p>
-    );
+    return <p className="text-xs text-muted-foreground">Ask in chat to save a file here.</p>;
   }
   return (
     <div className="flex flex-col gap-2">
@@ -1713,14 +1709,18 @@ function WorkspaceContent({
                         </IconAction>
                       </span>
                     </div>
-                    {threads.map((thread) => (
-                      <ThreadLink
-                        key={thread.threadId}
-                        thread={thread}
-                        liveState={liveStates.get(thread.threadId)}
-                        {...cardProps}
-                      />
-                    ))}
+                    {threads.length > 0 ? (
+                      <div className="-mx-2.5 flex flex-col">
+                        {threads.map((thread) => (
+                          <ThreadLink
+                            key={thread.threadId}
+                            thread={thread}
+                            liveState={liveStates.get(thread.threadId)}
+                            {...cardProps}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}
@@ -1751,7 +1751,7 @@ function WorkspaceContent({
                 />
               </WorkspaceSection>
             ) : null}
-            <WorkspaceSection title="Library">
+            <WorkspaceSection title="Library" card>
               <LibraryList notes={detail.notes} onOpen={(name) => onOpenFile(`notes/${name}`)} />
             </WorkspaceSection>
             {detail.skills.length > 0 ? (
@@ -2585,7 +2585,7 @@ function DoneGroup({
   const { shown, toggle } = useShownRows(group.cards, 6);
   return (
     <div className="flex flex-col gap-1.5">
-      <h4 className="px-2.5 text-xs font-medium text-muted-foreground">{group.title}</h4>
+      <h4 className="px-3.5 text-xs font-medium text-muted-foreground">{group.title}</h4>
       <div className="flex flex-col gap-2.5">
         {shown.map((card) => (
           <WorkspaceCard key={cardKey(card)} card={card} {...actions} />
