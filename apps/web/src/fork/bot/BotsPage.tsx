@@ -1038,11 +1038,11 @@ export function BotChat({
                     aria-label="Open work thread"
                     className={cn(
                       INLINE_ACTION,
-                      "inline-flex shrink-0 items-center gap-1 rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                      "inline-flex shrink-0 items-center gap-1 rounded-sm text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     )}
                     {...trigger((intent) => openThread(workThreadRef, intent))}
                   >
-                    Work thread
+                    Open
                     <ExternalLinkIcon aria-hidden className="size-3" />
                   </button>
                 ) : null,
@@ -1409,7 +1409,7 @@ function WorkspaceSection({
             type="button"
             onClick={() => onCollapsedChange(!collapsed)}
             aria-expanded={!collapsed}
-            className="group/fold flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-3.5 text-left text-xs font-medium text-muted-foreground outline-none transition-colors duration-120 group-data-[profile]/workspace:pl-11.5 hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            className="group/fold flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-3.5 text-left text-xs font-medium text-muted-foreground outline-none transition-colors duration-120 hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <span className="flex min-w-0 flex-1">{heading}</span>
             {/* Both share one cell, so the title keeps its width when the arrow replaces the count. */}
@@ -1431,17 +1431,13 @@ function WorkspaceSection({
             </span>
           </button>
         ) : (
-          <h3 className="flex min-w-0 flex-1 px-3.5 text-xs font-medium text-muted-foreground group-data-[profile]/workspace:pl-11.5">
+          <h3 className="flex min-w-0 flex-1 px-3.5 text-xs font-medium text-muted-foreground">
             {heading}
           </h3>
         )}
-        {action ? <div className="flex group-data-[profile]/workspace:pr-3.5">{action}</div> : null}
+        {action ? <div className="flex">{action}</div> : null}
       </div>
-      {collapsed ? null : card ? (
-        <div className={cn(SURFACE, "group-data-[profile]/workspace:pl-11.5")}>{children}</div>
-      ) : (
-        children
-      )}
+      {collapsed ? null : card ? <div className={SURFACE}>{children}</div> : children}
     </section>
   );
 }
@@ -1718,15 +1714,8 @@ function WorkspaceContent({
 
   return (
     <>
-      <div
-        data-profile={view === "profile" ? "" : undefined}
-        className="group/workspace flex min-h-0 flex-1 scrollbar-gutter-both flex-col gap-5 overflow-y-auto py-4"
-      >
-        {error ? (
-          <p className="px-3 text-xs text-destructive-foreground group-data-[profile]/workspace:pl-14.5">
-            {error}
-          </p>
-        ) : null}
+      <div className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col gap-5 overflow-y-auto py-4">
+        {error ? <p className="px-3 text-xs text-destructive-foreground">{error}</p> : null}
         {view === "work" ? (
           <>
             {active.length > 0 ? (
@@ -2400,8 +2389,6 @@ function BotProfile({
     onDelete,
     onSaved,
   } = controls;
-  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const [editingName, setEditingName] = useState(false);
   const cancelRename = useRef(false);
   const [saving, setSaving] = useState<{
     name: string;
@@ -2410,7 +2397,7 @@ function BotProfile({
   } | null>(null);
   const current = saving ?? bot;
   const modes = useRuntimeModes(environmentId, current.modelSelection.instanceId);
-  const [error, setError] = useState<{ field: "name" | "settings"; text: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [pausePending, setPausePending] = useState(false);
   const [pauseError, setPauseError] = useState<string | null>(null);
   const settings = current.settings;
@@ -2442,14 +2429,15 @@ function BotProfile({
       });
       await onSaved();
     } catch (cause) {
-      setError({ field: name === undefined ? "settings" : "name", text: errorText(cause) });
+      setError(errorText(cause));
     }
     setSaving(null);
   };
   const finishRename = (input: HTMLInputElement) => {
     const name = input.value.trim();
-    setEditingName(false);
-    if (!cancelRename.current && name !== "" && name !== current.name) void save({ name });
+    if (cancelRename.current || name === "") input.value = current.name;
+    cancelRename.current = false;
+    if (input.value.trim() !== current.name) void save({ name });
   };
   const pause = async (paused: boolean) => {
     setPausePending(true);
@@ -2458,21 +2446,23 @@ function BotProfile({
     setPausePending(false);
   };
   const pauseLabel = bot.paused ? "Resume bot" : "Pause bot";
-  const { label: modelLabel } = botModelPresentation(
-    config?.providers ?? EMPTY_SERVER_PROVIDERS,
-    current.modelSelection,
-  );
 
   return (
     <>
-      <section aria-label="Bot identity" className="px-3">
-        <div className={SURFACE}>
-          <div className="flex items-start gap-2">
-            <BotAvatar name={current.name} />
-            <div className="min-w-0 flex-1">
-              {editingName ? (
+      {children}
+      <WorkspaceSection
+        title="Settings"
+        collapsed={!settingsShown}
+        onCollapsedChange={(collapsed) => onSettingsShownChange(!collapsed)}
+        card
+      >
+        <fieldset className="contents" disabled={saving !== null}>
+          <ProfileSettingRow
+            title="Name"
+            control={
+              <div className="w-40 max-w-full">
                 <Input
-                  autoFocus
+                  key={current.name}
                   size="sm"
                   aria-label="Bot name"
                   maxLength={60}
@@ -2487,54 +2477,30 @@ function BotProfile({
                     event.currentTarget.blur();
                   }}
                 />
-              ) : (
-                <button
-                  type="button"
-                  aria-label={`Rename ${current.name}`}
-                  disabled={saving !== null}
-                  className="block max-w-full cursor-pointer truncate rounded-sm text-left text-sm font-medium hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default"
-                  onClick={() => {
-                    cancelRename.current = false;
-                    setEditingName(true);
-                  }}
-                >
-                  {current.name}
-                </button>
-              )}
-              <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                <span className="min-w-0 truncate">{modelLabel}</span>
-                {workThreadAction}
               </div>
-              {error?.field === "name" ? (
-                <p role="alert" className="mt-1 text-xs text-destructive-foreground">
-                  {error.text}
-                </p>
-              ) : null}
-              {pauseError ? (
-                <p role="alert" className="mt-1 text-xs text-destructive-foreground">
-                  {pauseError}
-                </p>
-              ) : null}
-            </div>
-            <SharedTooltipTrigger label={pauseLabel} render={<span className="flex shrink-0" />}>
-              <Switch
-                aria-label={pauseLabel}
-                checked={!bot.paused}
-                disabled={pausePending}
-                onCheckedChange={(running) => void pause(!running)}
-              />
-            </SharedTooltipTrigger>
-          </div>
-        </div>
-      </section>
-      {children}
-      <WorkspaceSection
-        title="Settings"
-        collapsed={!settingsShown}
-        onCollapsedChange={(collapsed) => onSettingsShownChange(!collapsed)}
-        card
-      >
-        <fieldset className="contents" disabled={saving !== null}>
+            }
+          />
+          <ProfileSettingRow
+            title="Running"
+            {...(bot.paused ? { description: "Paused. It runs nothing until resumed." } : {})}
+            control={
+              <SharedTooltipTrigger label={pauseLabel} render={<span className="flex shrink-0" />}>
+                <Switch
+                  aria-label={pauseLabel}
+                  checked={!bot.paused}
+                  disabled={pausePending}
+                  onCheckedChange={(running) => void pause(!running)}
+                />
+              </SharedTooltipTrigger>
+            }
+          />
+          {workThreadAction ? (
+            <ProfileSettingRow
+              title="Work thread"
+              description="Where it does its own work."
+              control={workThreadAction}
+            />
+          ) : null}
           <ProfileSettingRow
             title="Model"
             description="Its own turns: reading, planning, and replying to you."
@@ -2604,9 +2570,9 @@ function BotProfile({
               />
             }
           />
-          {error?.field === "settings" ? (
+          {error || pauseError ? (
             <p role="alert" className="text-xs text-destructive-foreground">
-              {error.text}
+              {error ?? pauseError}
             </p>
           ) : null}
         </fieldset>
@@ -2614,12 +2580,10 @@ function BotProfile({
       {settingsShown ? (
         <>
           <ConnectorsSection environmentId={environmentId} botId={bot.id} detail={detail} />
-          <div className="pl-14.5">
-            <div className="-ml-2">
-              <Button size="xs" variant="ghost-destructive" onClick={onDelete}>
-                Delete bot
-              </Button>
-            </div>
+          <div className="pl-4.5">
+            <Button size="xs" variant="ghost-destructive" onClick={onDelete}>
+              Delete bot
+            </Button>
           </div>
         </>
       ) : null}

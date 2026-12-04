@@ -284,7 +284,7 @@ it.each([1024, 1440])("toggles Workspace from one spot at %ipx", async (width) =
     .toHaveAttribute("aria-selected", "true");
 });
 
-it("pauses from the identity card and applies changes in folding Settings", async () => {
+it("pauses and applies changes in folding Settings", async () => {
   const botId = "inline-settings";
   const widthKey = "t3code:bots-panel-width";
   const previousWidth = localStorage.getItem(widthKey);
@@ -323,6 +323,18 @@ it("pauses from the identity card and applies changes in folding Settings", asyn
     </div>,
   );
   await screen.getByRole("button", { name: botId, exact: true }).click();
+  const fold = screen.getByRole("button", { name: "Settings", exact: true });
+  const budget = screen.getByLabelText("turns a day", { exact: true });
+  await expect.element(fold).toHaveAttribute("aria-expanded", "false");
+  await expect.element(budget).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("heading", { name: "Connectors" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Delete bot" })).not.toBeInTheDocument();
+  await fold.click();
+  await expect.element(fold).toHaveAttribute("aria-expanded", "true");
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await screen.getByRole("tab", { name: "Profile" }).click();
+  await expect.element(fold).toHaveAttribute("aria-expanded", "true");
+
   const pause = screen.getByRole("switch", { name: "Pause bot" });
   const resume = screen.getByRole("switch", { name: "Resume bot" });
   await expect.element(pause).toBeChecked();
@@ -344,20 +356,7 @@ it("pauses from the identity card and applies changes in folding Settings", asyn
     body: { botId, paused: false },
   });
 
-  const fold = screen.getByRole("button", { name: "Settings", exact: true });
-  const budget = screen.getByLabelText("turns a day", { exact: true });
-  await expect.element(fold).toHaveAttribute("aria-expanded", "false");
-  await expect.element(budget).not.toBeInTheDocument();
-  await expect.element(screen.getByRole("heading", { name: "Connectors" })).not.toBeInTheDocument();
-  await expect.element(screen.getByRole("button", { name: "Delete bot" })).not.toBeInTheDocument();
-  await fold.click();
-  await expect.element(fold).toHaveAttribute("aria-expanded", "true");
-  await screen.getByRole("tab", { name: "Work" }).click();
-  await screen.getByRole("tab", { name: "Profile" }).click();
-  await expect.element(fold).toHaveAttribute("aria-expanded", "true");
-
-  const name = screen.getByRole("button", { name: `Rename ${botId}` });
-  const left = name.element().getBoundingClientRect().left;
+  const left = screen.getByText("Name", { exact: true }).element().getBoundingClientRect().left;
   const role = screen.getByText("Tell this bot its role in chat.");
   const title = screen.getByText("Settings", { exact: true });
   const permission = screen.getByText("Permission mode", { exact: true });
@@ -389,7 +388,7 @@ it("pauses from the identity card and applies changes in folding Settings", asyn
   await expect.element(screen.getByLabelText("turns a day", { exact: true })).toHaveValue("11");
 });
 
-it("renames from the identity card on Enter or blur and discards cancelled or blank names", async () => {
+it("renames in Settings on Enter or blur and discards cancelled or blank names", async () => {
   const botId = "profile-rename";
   setup(botId);
   let name = "Original name";
@@ -409,21 +408,17 @@ it("renames from the identity card on Enter or blur and discards cancelled or bl
     </div>,
   );
   await screen.getByRole("button", { name, exact: true }).click();
-  const rename = screen.getByRole("button", { name: "Rename Original name" });
+  await screen.getByRole("button", { name: "Settings", exact: true }).click();
   const input = screen.getByRole("textbox", { name: "Bot name" });
-  await rename.click();
-  await expect.element(input).toHaveFocus();
   await input.fill("Cancelled name");
   await userEvent.keyboard("{Escape}");
-  await expect.element(rename).toBeVisible();
+  await expect.element(input).toHaveValue("Original name");
 
-  await rename.click();
   await input.fill("   ");
   await userEvent.keyboard("{Enter}");
-  await expect.element(rename).toBeVisible();
+  await expect.element(input).toHaveValue("Original name");
   expect(forkRequest).not.toHaveBeenCalledWith(environmentId, "/bots/settings", expect.anything());
 
-  await rename.click();
   await input.fill("  New name  ");
   await userEvent.keyboard("{Enter}");
   await expect.element(screen.getByRole("button", { name: "New name", exact: true })).toBeVisible();
@@ -436,7 +431,6 @@ it("renames from the identity card on Enter or blur and discards cancelled or bl
     },
   });
 
-  await screen.getByRole("button", { name: "Rename New name" }).click();
   await input.fill("Saved on blur");
   await userEvent.keyboard("{Tab}");
   await expect
@@ -861,6 +855,7 @@ it("replaces the embedded thread tab and opens the work thread from Profile", as
   await expect.element(screen.getByText("Embedded work-two")).not.toBeInTheDocument();
   await title.click();
   await expect.element(title).toHaveAttribute("aria-expanded", "true");
+  await screen.getByRole("button", { name: "Settings", exact: true }).click();
   const workThread = screen.getByRole("button", { name: "Open work thread" });
   await workThread.click();
   await expect.element(screen.getByText("Embedded work-one")).toBeVisible();
@@ -886,6 +881,7 @@ it("opens the Profile work thread in the main view with a modifier", async () =>
     </div>,
   );
   await screen.getByRole("button", { name: botId, exact: true }).click();
+  await screen.getByRole("button", { name: "Settings", exact: true }).click();
   await screen.getByRole("button", { name: "Open work thread" }).click({
     modifiers: ["ControlOrMeta"],
   });
