@@ -16,7 +16,7 @@ export interface BotWorkspaceView {
 
 export const DEFAULT_BOT_WORKSPACE_VIEW: BotWorkspaceView = {
   surface: "page",
-  page: "items",
+  page: "work",
   threadTab: null,
   doneShown: false,
 };
@@ -47,11 +47,23 @@ export const useBotWorkspaceStore = create<BotWorkspaceStore>()(
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
       ),
       partialize: (state) => ({ byBot: state.byBot }),
+      merge: (persisted, current) => {
+        const saved = persisted as Partial<Pick<BotWorkspaceStore, "byBot">> | undefined;
+        return {
+          ...current,
+          byBot: Object.fromEntries(
+            Object.entries(saved?.byBot ?? current.byBot).map(([key, view]) => [
+              key,
+              { ...view, page: view.page === "profile" ? "profile" : "work" },
+            ]),
+          ),
+        };
+      },
     },
   ),
 );
 
-/** The restored thread tab when its thread is gone, so the panel falls back to Items. */
+/** The restored thread tab when its thread is gone, so the panel falls back to Work. */
 export function withoutMissingThread(
   view: BotWorkspaceView,
   threadGone: boolean,
@@ -60,6 +72,6 @@ export function withoutMissingThread(
   return {
     ...view,
     threadTab: null,
-    ...(view.surface === "thread" ? { surface: "page", page: "items" } : {}),
+    ...(view.surface === "thread" ? { surface: "page", page: "work" } : {}),
   };
 }

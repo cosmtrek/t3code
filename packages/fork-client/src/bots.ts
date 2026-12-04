@@ -202,7 +202,7 @@ export interface BotWorkspace {
   readonly connectors: ReadonlyArray<BotConnectorInstance>;
 }
 
-export type BotWorkspaceTab = "items" | "library" | "profile";
+export type BotWorkspaceTab = "work" | "profile";
 
 export type BotDetail = BotChatView & BotWorkspace;
 
@@ -345,8 +345,8 @@ const cardTime = (
     : (liveStates?.get(card.thread.threadId)?.updatedAt ?? card.thread.createdAt);
 
 /**
- * Splits the workspace into Active (open items, and threads of no item that still run or that the
- * user took over) and Done (settled items, and the other threads of no item).
+ * Files live threads under their routine when it still exists. Active holds open items and live
+ * loose threads. Done holds settled items and finished threads without an item.
  * Active puts the most pressing work first, then orders by recency within each priority.
  * Threads of an item the bot no longer lists are left out.
  */
@@ -380,14 +380,22 @@ export function partitionBotWorkspace(
     }
     active.push(status === null ? card : { ...card, status });
   }
-  const routineTitles = new Map(workspace.routines.map(({ id, title }) => [id, title]));
+  const routines = workspace.routines.map((routine) => ({
+    routine,
+    threads: [] as WorkspaceThread[],
+  }));
+  const routinesById = new Map(routines.map((entry) => [entry.routine.id, entry]));
   for (const thread of loose) {
     const live = thread.takenOver || threadItemStatus(statusOf(thread)) !== null;
-    const routineTitle = thread.routineId == null ? undefined : routineTitles.get(thread.routineId);
+    const routine = thread.routineId == null ? undefined : routinesById.get(thread.routineId);
+    if (live && routine) {
+      routine.threads.push(thread);
+      continue;
+    }
     (live ? active : done).push({
       kind: "thread",
       thread,
-      ...(routineTitle === undefined ? {} : { routineTitle }),
+      ...(routine === undefined ? {} : { routineTitle: routine.routine.title }),
     });
   }
   const priority = (card: BotWorkspaceCard) =>
@@ -402,8 +410,31 @@ export function partitionBotWorkspace(
         priority(a) - priority(b) ||
         Date.parse(cardTime(b, liveStates)) - Date.parse(cardTime(a, liveStates)),
     ),
+    routines,
     done: done.sort(newestFirst),
   };
+}
+
+export function groupBotWorkspaceDone(cards: ReadonlyArray<BotWorkspaceCard>, now: number) {
+  const localNow = DateTime.makeZonedUnsafe(now, { timeZone: DateTime.zoneMakeLocal() });
+  const localToday = DateTime.startOf(localNow, "day");
+  const today = DateTime.toEpochMillis(localToday);
+  const tomorrow = DateTime.toEpochMillis(
+    DateTime.startOf(DateTime.add(localToday, { days: 1 }), "day"),
+  );
+  const weekAgo = DateTime.toEpochMillis(DateTime.subtract(localNow, { days: 7 }));
+  const groups = [
+    { title: "Today", cards: [] as BotWorkspaceCard[] },
+    { title: "This week", cards: [] as BotWorkspaceCard[] },
+    { title: "Older", cards: [] as BotWorkspaceCard[] },
+  ] as const;
+  for (const card of cards) {
+    const time = Date.parse(cardTime(card));
+    if (time >= today && time < tomorrow) groups[0].cards.push(card);
+    else if (time >= weekAgo && time < today) groups[1].cards.push(card);
+    else groups[2].cards.push(card);
+  }
+  return groups.filter((group) => group.cards.length > 0);
 }
 
 /** A settled inbox follow-up cannot reopen; anything else in Done can. */

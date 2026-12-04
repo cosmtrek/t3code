@@ -11,6 +11,7 @@ import {
   canReopenBotItem,
   botScheduleLabel,
   formatBotWorkspaceRunDuration,
+  groupBotWorkspaceDone,
   isBotWorkspaceThreadWorking,
   type BotWorkspaceCard,
   type BotWorkspaceThreadLiveState,
@@ -326,8 +327,7 @@ const CONNECTOR_STATUS = {
 } as const;
 
 const WORKSPACE_TABS = [
-  { value: "items", label: "Items" },
-  { value: "library", label: "Library" },
+  { value: "work", label: "Work" },
   { value: "profile", label: "Profile" },
 ] as const satisfies ReadonlyArray<{ value: BotWorkspaceTab; label: string }>;
 
@@ -376,10 +376,10 @@ function WorkspaceSections({
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenFile: (file: WorkspaceFile) => void;
 }) {
-  const [tab, setTab] = useState<BotWorkspaceTab>("items");
+  const [tab, setTab] = useState<BotWorkspaceTab>("work");
   const [doneExpanded, setDoneExpanded] = useState(false);
   const liveStates = useAtomValue(
-    tab === "items" && profile.threads.length > 0
+    tab === "work" && profile.threads.length > 0
       ? workspaceThreadStates(
           JSON.stringify([environmentId, profile.threads.map((thread) => thread.threadId)]),
         )
@@ -394,18 +394,16 @@ function WorkspaceSections({
     <>
       <SegmentedControl options={WORKSPACE_TABS} selected={tab} onSelect={setTab} role="tab" />
       {error && !errorInSection ? <WorkspaceError message={error.message} /> : null}
-      {tab === "items" ? (
-        <ItemsTab
+      {tab === "work" ? (
+        <WorkTab
           {...props}
           environmentId={environmentId}
           liveStates={liveStates}
           doneExpanded={doneExpanded}
           onDoneExpandedChange={setDoneExpanded}
         />
-      ) : tab === "library" ? (
-        <LibraryTab notes={profile.notes} onOpenFile={onOpenFile} />
       ) : (
-        <ProfileTab {...props} profile={profile} onOpenFile={onOpenFile} />
+        <ProfileTab connectors={view.connectors} profile={profile} onOpenFile={onOpenFile} />
       )}
     </>
   );
@@ -419,7 +417,7 @@ type TabProps = {
   readonly sectionError: (type: BotWorkspaceAction["type"]) => string | null;
 };
 
-function ItemsTab({
+function WorkTab({
   environmentId,
   liveStates,
   view,
@@ -469,6 +467,16 @@ function ItemsTab({
           </SettingsSection>
         )}
       </View>
+      <RoutinesSection
+        routines={view.routines}
+        environmentId={environmentId}
+        liveStates={liveStates}
+        disabled={disabled}
+        runError={sectionError("run") ?? sectionError("remove")}
+        onAction={onAction}
+        onOpenThread={onOpenThread}
+        onHandBack={cardProps.onHandBack}
+      />
       {view.done.length > 0 ? (
         <View className="gap-2">
           <Pressable
@@ -484,13 +492,7 @@ function ItemsTab({
               <WorkspaceError message={reopenError} />
             </View>
           ) : null}
-          {doneExpanded ? (
-            <View className="gap-2.5">
-              {view.done.map((card) => (
-                <WorkCard key={cardKey(card)} card={card} {...cardProps} />
-              ))}
-            </View>
-          ) : null}
+          {doneExpanded ? <DoneGroups cards={view.done} actions={cardProps} /> : null}
         </View>
       ) : null}
     </>
@@ -515,8 +517,143 @@ function SectionTitle({ title, count }: { readonly title: string; readonly count
   );
 }
 
+function RoutinesSection({
+  routines,
+  environmentId,
+  liveStates,
+  disabled,
+  runError,
+  onAction,
+  onOpenThread,
+  onHandBack,
+}: Pick<TabProps, "disabled" | "onAction" | "onOpenThread"> & {
+  readonly routines: ReturnType<typeof botWorkspaceView>["routines"];
+  readonly environmentId: EnvironmentId;
+  readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
+  readonly runError: string | null;
+  readonly onHandBack: (threadId: string) => void;
+}) {
+  const confirmRemove = (routineId: number, title: string) =>
+    Alert.alert(`Delete "${title}"?`, "The routine will stop running.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: () => onAction({ type: "remove", routineId }),
+      },
+    ]);
+  return (
+    <SettingsSection title="Routines">
+      {routines.length === 0 ? (
+        <WorkspaceRow>
+          <Text className="text-sm text-foreground-muted">Ask in chat to set a routine.</Text>
+        </WorkspaceRow>
+      ) : null}
+      {runError ? (
+        <WorkspaceRow>
+          <WorkspaceError message={runError} />
+        </WorkspaceRow>
+      ) : null}
+      {routines.map(({ routine, threads }) => {
+        const next = routine.nextDueAt ? botWorkspaceNextTime(routine.nextDueAt) : "";
+        return (
+          <WorkspaceRow key={routine.id}>
+            <View className="flex-row items-center gap-1">
+              <View className="min-w-0 flex-1 gap-1">
+                <Text numberOfLines={1} className="text-base text-foreground">
+                  {routine.title}
+                </Text>
+                <Text numberOfLines={2} className="text-sm text-foreground-muted">
+                  {botScheduleLabel(routine.schedule)}
+                  {next ? ` · next ${next}` : ""}
+                </Text>
+              </View>
+              <Menu
+                actions={[
+                  { id: "run", title: "Run now", attributes: { disabled } },
+                  { id: "remove", title: "Delete", attributes: { disabled, destructive: true } },
+                ]}
+                onPressAction={({ nativeEvent }) => {
+                  if (nativeEvent.event === "run") onAction({ type: "run", routineId: routine.id });
+                  if (nativeEvent.event === "remove") confirmRemove(routine.id, routine.title);
+                }}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Actions for ${routine.title}`}
+                  className="h-11 w-11 items-center justify-center"
+                >
+                  <SymbolView name="ellipsis" size={18} tintColorClassName="accent-icon" />
+                </Pressable>
+              </Menu>
+            </View>
+            {threads.map((thread) => (
+              <ThreadRow
+                key={thread.threadId}
+                thread={thread}
+                environmentId={environmentId}
+                liveState={liveStates.get(thread.threadId)}
+                disabled={disabled}
+                onOpen={onOpenThread}
+                onHandBack={onHandBack}
+              />
+            ))}
+          </WorkspaceRow>
+        );
+      })}
+    </SettingsSection>
+  );
+}
+
+function DoneGroups({
+  cards,
+  actions,
+}: {
+  readonly cards: ReadonlyArray<BotWorkspaceCard>;
+  readonly actions: WorkCardActions;
+}) {
+  const now = useNowMinuteMs();
+  return (
+    <View className="gap-4">
+      {groupBotWorkspaceDone(cards, now).map((group) => (
+        <DoneGroup key={group.title} group={group} actions={actions} />
+      ))}
+    </View>
+  );
+}
+
+function DoneGroup({
+  group,
+  actions,
+}: {
+  readonly group: ReturnType<typeof groupBotWorkspaceDone>[number];
+  readonly actions: WorkCardActions;
+}) {
+  const { shown, expanded, canExpand, toggle } = useShownRows(group.cards, 10);
+  return (
+    <View className="gap-2">
+      <SectionTitle title={group.title} />
+      <View className="gap-2.5">
+        {shown.map((card) => (
+          <WorkCard key={cardKey(card)} card={card} {...actions} />
+        ))}
+      </View>
+      {canExpand ? <ShowMoreButton expanded={expanded} onPress={toggle} /> : null}
+    </View>
+  );
+}
+
 const cardKey = (card: BotWorkspaceCard) =>
   card.kind === "item" ? `item:${card.item.id}` : `thread:${card.thread.threadId}`;
+
+type WorkCardActions = {
+  readonly environmentId: EnvironmentId;
+  readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
+  readonly disabled: boolean;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onHandBack: (threadId: string) => void;
+  readonly onReopen: (itemId: number) => void;
+};
 
 /** As on desktop: an item with the threads it ran, or a thread of no item, on one card. */
 function WorkCard({
@@ -527,15 +664,7 @@ function WorkCard({
   onOpenThread,
   onHandBack,
   onReopen,
-}: {
-  readonly card: BotWorkspaceCard;
-  readonly environmentId: EnvironmentId;
-  readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
-  readonly disabled: boolean;
-  readonly onOpenThread: (threadId: string) => void;
-  readonly onHandBack: (threadId: string) => void;
-  readonly onReopen: (itemId: number) => void;
-}) {
+}: WorkCardActions & { readonly card: BotWorkspaceCard }) {
   const renderThread = (thread: WorkspaceThread) => (
     <ThreadRow
       key={thread.threadId}
@@ -605,7 +734,15 @@ function WorkCard({
             />
           ) : null}
         </View>
-        {!settled && item.note ? <ClampedNote key={item.note} text={`Next: ${item.note}`} /> : null}
+        {settled ? (
+          item.note.trim() ? (
+            <Text numberOfLines={1} className="text-xs text-foreground-muted opacity-70">
+              {item.note.trim().replace(/\s+/g, " ")}
+            </Text>
+          ) : null
+        ) : item.note ? (
+          <ClampedNote key={item.note} text={`Next: ${item.note}`} />
+        ) : null}
         {threads.length > 0 ? <View>{threads.map(renderThread)}</View> : null}
       </View>
     </SettingsSection>
@@ -615,7 +752,7 @@ function WorkCard({
 const LIBRARY_PREVIEW_COUNT = 10;
 
 /** Every file the bot keeps, newest first; older ones wait behind "Show more". */
-function LibraryTab({
+function LibraryList({
   notes,
   onOpenFile,
 }: {
@@ -626,7 +763,7 @@ function LibraryTab({
   const { shown, expanded, canExpand, toggle } = useShownRows(sorted, LIBRARY_PREVIEW_COUNT);
   return (
     <View className="gap-2">
-      <SettingsSection>
+      <SettingsSection title="Library">
         {notes.length === 0 ? (
           <WorkspaceRow>
             <Text className="text-sm text-foreground-muted">Ask in chat to save a file here.</Text>
@@ -662,27 +799,15 @@ function LibraryTab({
 }
 
 function ProfileTab({
-  view,
-  disabled,
-  onAction,
-  sectionError,
+  connectors,
   profile,
   onOpenFile,
-}: TabProps & {
+}: {
+  readonly connectors: ReturnType<typeof botWorkspaceView>["connectors"];
   readonly profile: BotWorkspace;
   readonly onOpenFile: (file: WorkspaceFile) => void;
 }) {
-  const { routines, memory, skills } = profile;
-  const runError = sectionError("run") ?? sectionError("remove");
-  const confirmRemove = (routineId: number, title: string) =>
-    Alert.alert(`Delete "${title}"?`, "The routine will stop running.", [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Delete",
-        style: "destructive",
-        onPress: () => onAction({ type: "remove", routineId }),
-      },
-    ]);
+  const { memory, skills } = profile;
   return (
     <>
       {profile.role.trim() ? (
@@ -694,55 +819,8 @@ function ProfileTab({
           </WorkspaceRow>
         </SettingsSection>
       )}
-      <SettingsSection title="Routines">
-        {routines.length === 0 ? (
-          <WorkspaceRow>
-            <Text className="text-sm text-foreground-muted">Ask in chat to set a routine.</Text>
-          </WorkspaceRow>
-        ) : null}
-        {runError ? (
-          <WorkspaceRow>
-            <WorkspaceError message={runError} />
-          </WorkspaceRow>
-        ) : null}
-        {routines.map((routine) => {
-          const next = routine.nextDueAt ? botWorkspaceNextTime(routine.nextDueAt) : "";
-          return (
-            <WorkspaceRow key={routine.id}>
-              <View className="flex-row items-center gap-1">
-                <View className="min-w-0 flex-1 gap-1">
-                  <Text numberOfLines={1} className="text-base text-foreground">
-                    {routine.title}
-                  </Text>
-                  <Text numberOfLines={2} className="text-sm text-foreground-muted">
-                    {botScheduleLabel(routine.schedule)}
-                    {next ? ` · next ${next}` : ""}
-                  </Text>
-                </View>
-                <Menu
-                  actions={[
-                    { id: "run", title: "Run now", attributes: { disabled } },
-                    { id: "remove", title: "Delete", attributes: { disabled, destructive: true } },
-                  ]}
-                  onPressAction={({ nativeEvent }) => {
-                    if (nativeEvent.event === "run")
-                      onAction({ type: "run", routineId: routine.id });
-                    if (nativeEvent.event === "remove") confirmRemove(routine.id, routine.title);
-                  }}
-                >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Actions for ${routine.title}`}
-                    className="h-11 w-11 items-center justify-center"
-                  >
-                    <SymbolView name="ellipsis" size={18} tintColorClassName="accent-icon" />
-                  </Pressable>
-                </Menu>
-              </View>
-            </WorkspaceRow>
-          );
-        })}
-      </SettingsSection>
+      {memory.length > 0 ? <MemorySection memory={memory} /> : null}
+      <LibraryList notes={profile.notes} onOpenFile={onOpenFile} />
       {skills.length > 0 ? (
         <SettingsSection title="Skills">
           {skills.map((skill) => (
@@ -767,14 +845,13 @@ function ProfileTab({
           ))}
         </SettingsSection>
       ) : null}
-      {memory.length > 0 ? <MemorySection memory={memory} /> : null}
       <SettingsSection title="Connectors">
-        {view.connectors.length === 0 ? (
+        {connectors.length === 0 ? (
           <WorkspaceRow>
             <Text className="text-sm text-foreground-muted">Ask in chat to connect a service.</Text>
           </WorkspaceRow>
         ) : (
-          view.connectors.map((connector) => {
+          connectors.map((connector) => {
             const status = CONNECTOR_STATUS[connector.status];
             return (
               <WorkspaceRow key={connector.id}>

@@ -669,7 +669,7 @@ it("keeps each bot's Workspace tabs, selection and Done across bot switches", as
   await screen.rerender(chat(botB));
   await expect.element(screen.getByRole("button", { name: botB, exact: true })).toBeVisible();
   await expect.element(screen.getByRole("tab", { name: "Switch work" })).not.toBeInTheDocument();
-  await screen.getByRole("tab", { name: "Items" }).click();
+  await screen.getByRole("tab", { name: "Work" }).click();
   await screen.getByRole("button", { name: /Done/ }).click();
   await expect.element(screen.getByText("Shipped")).toBeVisible();
 
@@ -678,17 +678,17 @@ it("keeps each bot's Workspace tabs, selection and Done across bot switches", as
     .element(screen.getByRole("tab", { name: "Switch work" }))
     .toHaveAttribute("aria-selected", "true");
   await expect.element(screen.getByText("Embedded switch-work")).toBeVisible();
-  await screen.getByRole("tab", { name: "Items" }).click();
+  await screen.getByRole("tab", { name: "Work" }).click();
   await expect.element(screen.getByText("Shipped")).not.toBeInTheDocument();
 
   await screen.rerender(chat(botB));
   await expect
-    .element(screen.getByRole("tab", { name: "Items" }))
+    .element(screen.getByRole("tab", { name: "Work" }))
     .toHaveAttribute("aria-selected", "true");
   await expect.element(screen.getByText("Shipped")).toBeVisible();
 });
 
-it("falls back to Items when a remembered thread tab's thread was deleted", async () => {
+it("falls back to Work when a remembered thread tab's thread was deleted", async () => {
   const botId = "deleted-thread-bot";
   setup(botId);
   useBotWorkspaceStore.getState().update(botWorkspaceKey(environmentId, botId), {
@@ -706,7 +706,7 @@ it("falls back to Items when a remembered thread tab's thread was deleted", asyn
     </div>,
   );
   await expect
-    .element(screen.getByRole("tab", { name: "Items" }))
+    .element(screen.getByRole("tab", { name: "Work" }))
     .toHaveAttribute("aria-selected", "true");
   await expect.element(screen.getByRole("tab", { name: "Thread" })).not.toBeInTheDocument();
   await expect.element(screen.getByText("This thread is unavailable.")).not.toBeInTheDocument();
@@ -785,7 +785,7 @@ it("updates an item's status when its thread shell clears an approval", async ()
   const title = screen.getByRole("button", { name: botId, exact: true });
   await expect.element(title).toBeVisible();
   if (!document.querySelector("aside")) await title.click();
-  await screen.getByRole("tab", { name: "Items" }).click();
+  await screen.getByRole("tab", { name: "Work" }).click();
   const worker = screen.getByRole("button", { name: "Release worker" });
   await expect.element(worker).toHaveAttribute("aria-description", "Approval");
   await expect.element(screen.getByText("Needs you", { exact: true })).toBeVisible();
@@ -798,7 +798,7 @@ it("updates an item's status when its thread shell clears an approval", async ()
   await expect.element(screen.getByText("Needs you", { exact: true })).not.toBeInTheDocument();
 });
 
-it("counts Done, keeps it open with item and loose thread cards, and one panel width", async () => {
+it("folds Done and keeps it open with item and loose thread cards at one panel width", async () => {
   const botId = "done-bot";
   setup(botId, {
     items: [
@@ -807,7 +807,7 @@ it("counts Done, keeps it open with item and loose thread cards, and one panel w
         status: "done",
         setAside: false,
         title: "Ship it",
-        note: "",
+        note: "Released to customers.",
         updatedAt: createdAt,
       },
     ],
@@ -843,12 +843,15 @@ it("counts Done, keeps it open with item and loose thread cards, and one panel w
     await screen.getByRole("button", { name: botId, exact: true }).click();
   }
   const panel = () => document.querySelector("aside")!.getBoundingClientRect().width;
-  await screen.getByRole("tab", { name: "Items" }).click();
+  await screen.getByRole("tab", { name: "Work" }).click();
   const width = panel();
   const doneTitle = screen.getByRole("button", { name: /Done/ });
   await expect.element(doneTitle).toHaveTextContent("Done2");
+  await expect.element(doneTitle).toHaveAttribute("aria-expanded", "false");
   await expect.element(screen.getByText("Loose work")).not.toBeInTheDocument();
   await doneTitle.click();
+  await expect.element(doneTitle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("Released to customers.")).toBeVisible();
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
   await expect.element(screen.getByText("Loose work")).toBeVisible();
   await expect.element(screen.getByRole("heading", { name: "Active", exact: true })).toBeVisible();
@@ -856,13 +859,13 @@ it("counts Done, keeps it open with item and loose thread cards, and one panel w
 
   await screen.getByRole("tab", { name: "Profile" }).click();
   expect(panel()).toBe(width);
-  await screen.getByRole("tab", { name: "Items" }).click();
+  await screen.getByRole("tab", { name: "Work" }).click();
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
 
   await screen.getByText("Shipping work").click();
   await expect.element(screen.getByText("This thread is unavailable.")).toBeVisible();
   expect(panel()).toBe(width);
-  await screen.getByRole("tab", { name: "Items" }).click();
+  await screen.getByRole("tab", { name: "Work" }).click();
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
 });
 
@@ -885,7 +888,7 @@ it("lists the ten newest files in Library until Show more, and opens one as a ta
   if (!document.querySelector("aside")) {
     await screen.getByRole("button", { name: botId, exact: true }).click();
   }
-  await screen.getByRole("tab", { name: "Library" }).click();
+  await screen.getByRole("tab", { name: "Profile" }).click();
   await expect.element(screen.getByText("note-1.md")).toBeVisible();
   const names = Array.from(document.querySelectorAll("aside li button")).map(
     (row) => row.textContent,
@@ -904,7 +907,7 @@ it("lists the ten newest files in Library until Show more, and opens one as a ta
     .toHaveAttribute("aria-selected", "true");
 });
 
-it("keeps Role, Routines and Connectors visible when empty", async () => {
+it("keeps the empty Role, Library, Connectors and Routines sections visible", async () => {
   const botId = "profile-bot";
   setup(botId);
   await page.viewport(1440, 900);
@@ -920,10 +923,14 @@ it("keeps Role, Routines and Connectors visible when empty", async () => {
   await screen.getByRole("tab", { name: "Profile" }).click();
   await expect.element(screen.getByRole("button", { name: "Edit role" })).toBeVisible();
   await expect.element(screen.getByText("Ask in chat to connect a service.")).toBeVisible();
-  await expect.element(screen.getByText("Ask in chat to set a routine.")).toBeVisible();
-  await expect.element(screen.getByText(/No routines|No memory/)).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Ask in chat to save a file here.")).toBeVisible();
+  await expect.element(screen.getByText(/No memory/)).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Add connector" }).click();
   await expect
     .element(page.getByRole("menuitem", { name: /Chat channels you add in Settings/ }))
     .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await expect.element(screen.getByText("Ask in chat to set a routine.")).toBeVisible();
+  await expect.element(screen.getByText(/No routines/)).not.toBeInTheDocument();
 });

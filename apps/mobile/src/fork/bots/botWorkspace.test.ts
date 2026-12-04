@@ -85,13 +85,15 @@ it("shows an action's error in its section only while the open tab renders that 
     ],
   });
   const bare = botWorkspaceView({ ...profile, threads: [] });
-  expect(botWorkspaceErrorInSection(settled, "items", "handback")).toBe(true);
+  expect(botWorkspaceErrorInSection(settled, "work", "handback")).toBe(true);
   expect(botWorkspaceErrorInSection(settled, "profile", "handback")).toBe(false);
-  expect(botWorkspaceErrorInSection(settled, "items", "reopen")).toBe(true);
-  expect(botWorkspaceErrorInSection(bare, "items", "reopen")).toBe(false);
-  expect(botWorkspaceErrorInSection(settled, "profile", "run")).toBe(true);
-  expect(botWorkspaceErrorInSection(settled, "items", "run")).toBe(false);
-  expect(botWorkspaceErrorInSection(bare, "profile", "run")).toBe(false);
+  expect(botWorkspaceErrorInSection(settled, "work", "reopen")).toBe(true);
+  expect(botWorkspaceErrorInSection(bare, "work", "reopen")).toBe(false);
+  for (const action of ["run", "remove"] as const) {
+    expect(botWorkspaceErrorInSection(settled, "work", action)).toBe(true);
+    expect(botWorkspaceErrorInSection(settled, "profile", action)).toBe(false);
+    expect(botWorkspaceErrorInSection(bare, "work", action)).toBe(false);
+  }
 });
 
 it("follows both chat and profile events for this bot on the shared stream", () => {

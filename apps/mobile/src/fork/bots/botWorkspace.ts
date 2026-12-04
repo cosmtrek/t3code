@@ -14,7 +14,6 @@ export function botWorkspaceView(
   const work = partitionBotWorkspace(profile, liveStates);
   return {
     ...work,
-    routineCount: profile.routines.length,
     connectors: enabledBotConnectors(profile),
   };
 }
@@ -30,12 +29,12 @@ export function botWorkspaceErrorInSection(
 ) {
   switch (type) {
     case "handback":
-      return tab === "items";
+      return tab === "work";
     case "reopen":
-      return tab === "items" && view.done.length > 0;
+      return tab === "work" && view.done.length > 0;
     case "run":
     case "remove":
-      return tab === "profile" && view.routineCount > 0;
+      return tab === "work" && view.routines.length > 0;
   }
 }
 

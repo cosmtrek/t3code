@@ -174,6 +174,7 @@ import {
   canReopenBotItem,
   botRoutineNote,
   groupBotChat,
+  groupBotWorkspaceDone,
   pendingBotMessage,
   withPendingMessages,
 } from "@t3tools/fork-client/bots";
@@ -1443,15 +1444,13 @@ function LibraryList({
   );
   if (notes.length === 0) {
     return (
-      <div className="px-3">
-        <p className={cn(SURFACE, "text-xs text-muted-foreground")}>
-          Ask in chat to save a file here.
-        </p>
-      </div>
+      <p className={cn(SURFACE, "text-xs text-muted-foreground")}>
+        Ask in chat to save a file here.
+      </p>
     );
   }
   return (
-    <div className="flex flex-col gap-2 px-3">
+    <div className="flex flex-col gap-2">
       <ul className="flex flex-col">
         {shown.map((note) => {
           const dot = note.name.lastIndexOf(".");
@@ -1612,7 +1611,7 @@ function WorkspaceContent({
   readonly doneShown: boolean;
   readonly onDoneShownChange: (shown: boolean) => void;
 }) {
-  const { threads, routines, memory, role } = detail;
+  const { threads, memory, role } = detail;
   const [error, setError] = useState<string | null>(null);
   const [openFile, setOpenFile] = useState<OpenFile | null>(null);
   // One action at a time: a second click while one runs would fire it twice.
@@ -1645,13 +1644,13 @@ function WorkspaceContent({
     if (confirmed) await post(`memory:${memoryId}`, "/bots/memory/forget", { memoryId });
   };
   const liveStates = useAtomValue(
-    view === "items" && threads.length > 0
+    view === "work" && threads.length > 0
       ? workspaceThreadStates(
           JSON.stringify([environmentId, threads.map((thread) => thread.threadId)]),
         )
       : emptyWorkspaceThreadStates,
   );
-  const { active, done } = partitionBotWorkspace(detail, liveStates);
+  const { active, routines, done } = partitionBotWorkspace(detail, liveStates);
   const reopen = (itemId: number) => void post(`item:${itemId}`, "/bots/item/reopen", { itemId });
   const cardProps = {
     environmentId,
@@ -1666,7 +1665,7 @@ function WorkspaceContent({
     <>
       <div className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col gap-5 overflow-y-auto py-4">
         {error ? <p className="px-3 text-xs text-destructive-foreground">{error}</p> : null}
-        {view === "items" ? (
+        {view === "work" ? (
           <>
             {active.length > 0 ? (
               <WorkspaceSection title="Active">
@@ -1681,6 +1680,51 @@ function WorkspaceContent({
                 <p className="text-xs text-muted-foreground">Nothing active.</p>
               </WorkspaceSection>
             )}
+            <WorkspaceSection title="Routines" card>
+              {routines.length === 0 ? (
+                <p className="text-xs text-muted-foreground">Ask in chat to set a routine.</p>
+              ) : null}
+              {routines.map(({ routine, threads }) => {
+                const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
+                return (
+                  <div key={routine.id} className="flex flex-col gap-0.5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm">{routine.title}</div>
+                        <div className="truncate text-xs text-muted-foreground">
+                          {botScheduleLabel(routine.schedule)}
+                          {next ? ` · next ${next}` : ""}
+                        </div>
+                      </div>
+                      <span className="flex">
+                        <IconAction
+                          label="Run now"
+                          disabled={pending !== null}
+                          onClick={() => runNow(routine.id)}
+                        >
+                          <PlayIcon />
+                        </IconAction>
+                        <IconAction
+                          label="Delete routine"
+                          disabled={pending !== null}
+                          onClick={() => void removeRoutine(routine.id, routine.title)}
+                        >
+                          <Trash2Icon />
+                        </IconAction>
+                      </span>
+                    </div>
+                    {threads.map((thread) => (
+                      <ThreadLink
+                        key={thread.threadId}
+                        thread={thread}
+                        liveState={liveStates.get(thread.threadId)}
+                        {...cardProps}
+                      />
+                    ))}
+                  </div>
+                );
+              })}
+            </WorkspaceSection>
             {done.length > 0 ? (
               <WorkspaceSection
                 title="Done"
@@ -1688,53 +1732,27 @@ function WorkspaceContent({
                 collapsed={!doneShown}
                 onCollapsedChange={(collapsed) => onDoneShownChange(!collapsed)}
               >
-                <div className="flex flex-col gap-2.5">
-                  {done.map((card) => (
-                    <WorkspaceCard key={cardKey(card)} card={card} {...cardProps} />
-                  ))}
-                </div>
+                <DoneGroups cards={done} actions={cardProps} />
               </WorkspaceSection>
             ) : null}
           </>
-        ) : view === "library" ? (
-          <LibraryList notes={detail.notes} onOpen={(name) => onOpenFile(`notes/${name}`)} />
         ) : (
           <>
             <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
-            <WorkspaceSection title="Routines" card>
-              {routines.length === 0 ? (
-                <p className="text-xs text-muted-foreground">Ask in chat to set a routine.</p>
-              ) : null}
-              {routines.map((routine) => {
-                const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
-                return (
-                  <div key={routine.id} className="flex min-w-0 items-center gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm">{routine.title}</div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {botScheduleLabel(routine.schedule)}
-                        {next ? ` · next ${next}` : ""}
-                      </div>
-                    </div>
-                    <span className="flex">
-                      <IconAction
-                        label="Run now"
-                        disabled={pending !== null}
-                        onClick={() => runNow(routine.id)}
-                      >
-                        <PlayIcon />
-                      </IconAction>
-                      <IconAction
-                        label="Delete routine"
-                        disabled={pending !== null}
-                        onClick={() => void removeRoutine(routine.id, routine.title)}
-                      >
-                        <Trash2Icon />
-                      </IconAction>
-                    </span>
-                  </div>
-                );
-              })}
+            {memory.length > 0 ? (
+              <WorkspaceSection title="Memory" card>
+                <MemoryList
+                  memory={memory}
+                  busy={pending !== null}
+                  onForget={forget}
+                  onMoveToRole={(memoryId) =>
+                    void post(`memory:${memoryId}`, "/bots/memory/to-role", { memoryId })
+                  }
+                />
+              </WorkspaceSection>
+            ) : null}
+            <WorkspaceSection title="Library">
+              <LibraryList notes={detail.notes} onOpen={(name) => onOpenFile(`notes/${name}`)} />
             </WorkspaceSection>
             {detail.skills.length > 0 ? (
               <WorkspaceSection title="Skills" card>
@@ -1764,18 +1782,6 @@ function WorkspaceContent({
                     ) : null}
                   </button>
                 ))}
-              </WorkspaceSection>
-            ) : null}
-            {memory.length > 0 ? (
-              <WorkspaceSection title="Memory" card>
-                <MemoryList
-                  memory={memory}
-                  busy={pending !== null}
-                  onForget={forget}
-                  onMoveToRole={(memoryId) =>
-                    void post(`memory:${memoryId}`, "/bots/memory/to-role", { memoryId })
-                  }
-                />
               </WorkspaceSection>
             ) : null}
             <ConnectorsSection environmentId={environmentId} botId={botId} detail={detail} />
@@ -2552,6 +2558,44 @@ type CardActions = {
   readonly busy: boolean;
 };
 
+function DoneGroups({
+  cards,
+  actions,
+}: {
+  readonly cards: ReadonlyArray<BotWorkspaceCard>;
+  readonly actions: CardActions;
+}) {
+  const now = Date.parse(`${useNowMinute()}:00Z`);
+  return (
+    <div className="flex flex-col gap-4">
+      {groupBotWorkspaceDone(cards, now).map((group) => (
+        <DoneGroup key={group.title} group={group} actions={actions} />
+      ))}
+    </div>
+  );
+}
+
+function DoneGroup({
+  group,
+  actions,
+}: {
+  readonly group: ReturnType<typeof groupBotWorkspaceDone>[number];
+  readonly actions: CardActions;
+}) {
+  const { shown, toggle } = useShownRows(group.cards, 6);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <h4 className="px-2.5 text-xs font-medium text-muted-foreground">{group.title}</h4>
+      <div className="flex flex-col gap-2.5">
+        {shown.map((card) => (
+          <WorkspaceCard key={cardKey(card)} card={card} {...actions} />
+        ))}
+      </div>
+      {toggle}
+    </div>
+  );
+}
+
 /** One piece of work: an item with the threads it ran, or a thread of no item on its own. */
 function WorkspaceCard({
   card,
@@ -2630,7 +2674,13 @@ function WorkspaceCard({
           ) : null}
         </span>
       </div>
-      {!settled && item.note ? (
+      {settled ? (
+        item.note.trim() ? (
+          <p className="-mt-1 mb-1.5 truncate px-2.5 text-xs text-muted-foreground/70">
+            {item.note}
+          </p>
+        ) : null
+      ) : item.note ? (
         <ClampedLines
           text={`Next: ${item.note}`}
           collapseNewlines

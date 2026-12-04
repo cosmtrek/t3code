@@ -72,7 +72,7 @@ function Harness({ threadId }: { threadId: string | null }) {
           onHide={() => setOpen(false)}
           onCloseFile={files.close}
         >
-          <p>{files.page === "items" ? "Items content" : "Profile content"}</p>
+          <p>{files.page === "work" ? "Work content" : "Profile content"}</p>
         </BotWorkspacePanel>
       )}
     </>
@@ -89,9 +89,9 @@ it.each([null, "work-thread"])(
     useRightPanelStore.setState({ byThreadKey: {} });
     useBotWorkspaceStore.setState({ byBot: {} });
     await using _screen = await render(<Harness threadId={threadId} />);
-    await expect.element(page.getByText("Items content")).toBeVisible();
+    await expect.element(page.getByText("Work content")).toBeVisible();
     await expect
-      .element(page.getByRole("tab", { name: "Items", exact: true }))
+      .element(page.getByRole("tab", { name: "Work", exact: true }))
       .toHaveAttribute("aria-selected", "true");
     await page.getByRole("link").filter({ hasText: "a.ts" }).click();
     await expect
@@ -203,7 +203,7 @@ function EmbeddedThreadHarness() {
         onHide={() => undefined}
         onCloseFile={files.close}
       >
-        <p>Items content</p>
+        <p>Work content</p>
       </BotWorkspacePanel>
     </>
   );

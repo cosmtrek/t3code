@@ -9,7 +9,6 @@ import {
   FileTextIcon,
   MessageSquareIcon,
   CircleUserRoundIcon,
-  LibraryBigIcon,
   ListTodoIcon,
   PanelRightIcon,
   XIcon,
@@ -71,8 +70,7 @@ function attachTabStrip(root: HTMLDivElement | null) {
 }
 
 const PAGES = [
-  { id: "items", label: "Items", Icon: ListTodoIcon },
-  { id: "library", label: "Library", Icon: LibraryBigIcon },
+  { id: "work", label: "Work", Icon: ListTodoIcon },
   { id: "profile", label: "Profile", Icon: CircleUserRoundIcon },
 ] as const;
 
@@ -136,7 +134,7 @@ export function useBotWorkspace(
     selected,
     page,
     pageSelected: selected === null && activeThread === null,
-    /** Shows the Items, Library or Profile page; without one, the page last shown. */
+    /** Shows the requested workspace page, or the page last shown. */
     showPage: (next?: BotWorkspaceTab) =>
       update(next ? { surface: "page", page: next } : { surface: "page" }),
     threadTab,

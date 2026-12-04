@@ -138,14 +138,14 @@ Open Workspace from the grid button beside the bot chat's ⋯ menu. On iOS Duo, 
 Workspace opens alongside the chat when there is an inspector column. On phones it opens as a
 page, and Back returns to the chat.
 
-Workspace has Items, Library and Profile tabs, as on desktop. Active shows work that needs you
-first, then work in progress, then items waiting on others. Newer work comes first within each
-group. An item includes its work threads and the bot's next step. Running threads show how long
-the current run has been active when its start time is available. Done is newest first and stays
-folded until tapped. Library lists the bot's files,
-newest first, six at a time behind Show more. Profile shows Role, then routines, skills and memory
-when the bot has some, then Connectors; Role and Connectors give a short hint when empty. Files
-and skills open in a read-only viewer.
+Workspace has Work and Profile tabs on mobile and desktop. In Work, Active shows work that
+needs you first, then work in progress, then items waiting on others. Newer work comes first within
+each group. An item includes its work threads and the bot's next step. Routines lists live threads
+under their schedule. Running threads show how long the current run has been active when its start
+time is available. Done starts folded and groups finished work into Today, This week and Older.
+
+Profile shows Role, Memory, Library, Skills and Connectors. Library lists the bot's files, newest
+first, with Show more for older files. Files and skills open in a read-only viewer.
 
 You can open a work thread, hand a thread back to the bot, reopen a set-aside item, and run a
 routine now. Editing the role, memory, connectors and settings is available on desktop, where

@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -8,6 +9,7 @@ import {
   botNotePath,
   botScheduleLabel,
   formatBotWorkspaceRunDuration,
+  groupBotWorkspaceDone,
   partitionBotWorkspace,
   canReopenBotItem,
   botRoutineNote,
@@ -22,6 +24,7 @@ import {
   type BotChatMessage,
   type BotChatPage,
   type BotWorkspace,
+  type BotWorkspaceCard,
   type BotWorkspaceThreadLiveState,
   type BotSummary,
 } from "./bots.ts";
@@ -508,6 +511,7 @@ describe("Workspace", () => {
         { kind: "item", item: waiting, status: "in-progress", threads: [stopped, owned, linked] },
         { kind: "thread", thread: unlinked },
       ],
+      routines: [],
       done: [
         {
           kind: "item",
@@ -554,7 +558,7 @@ describe("Workspace", () => {
       startedAt: null,
       updatedAt,
     });
-    const { active, done } = partitionBotWorkspace(
+    const { active, routines, done } = partitionBotWorkspace(
       {
         items,
         threads: [
@@ -567,6 +571,10 @@ describe("Workspace", () => {
           thread("failed", 6, "running"),
           thread("aside", 7, "running"),
           { ...thread("routine", null, "completed"), routineId: 5 },
+          { ...thread("routine-input", null, "completed"), routineId: 5 },
+          { ...thread("routine-takeover", null, "completed"), routineId: 5, takenOver: true },
+          { ...thread("routine-finished", null, "completed"), routineId: 5 },
+          { ...thread("removed-routine-finished", null, "completed"), routineId: 99 },
           { ...thread("handback", null, "completed"), takenOver: true, routineId: 99 },
           thread("stale", null, "running"),
         ],
@@ -588,6 +596,7 @@ describe("Workspace", () => {
         ["failed", live("failed")],
         ["aside", live("approval")],
         ["routine", live("working", at(14))],
+        ["routine-input", live("input")],
         ["stale", live("ready")],
       ]),
     );
@@ -600,17 +609,70 @@ describe("Workspace", () => {
     ).toEqual([
       [2, "needs-you"],
       [1, "needs-you"],
-      ["routine", "Daily review"],
       [4, "in-progress"],
       [3, "in-progress"],
       [5, "waiting"],
       [6, undefined],
       ["handback", undefined],
     ]);
+    expect(
+      routines.map(({ routine, threads }) => [routine.id, threads.map((t) => t.threadId)]),
+    ).toEqual([[5, ["routine-takeover", "routine-input", "routine"]]]);
     expect(done).toMatchObject([
       { kind: "item", item: { id: 7 } },
       { kind: "thread", thread: { threadId: "stale" } },
+      { kind: "thread", thread: { threadId: "removed-routine-finished" } },
+      {
+        kind: "thread",
+        thread: { threadId: "routine-finished" },
+        routineTitle: "Daily review",
+      },
     ]);
+    expect(done[2]).not.toHaveProperty("routineTitle");
+  });
+
+  it("groups Done by local midnight and a rolling seven-day boundary using the sort time", () => {
+    const timeZone = DateTime.zoneMakeLocal();
+    const localEpoch = (time: string) =>
+      DateTime.toEpochMillis(
+        DateTime.makeZonedUnsafe(`${time}Z`, { timeZone, adjustForTimeZone: true }),
+      );
+    const now = localEpoch("2026-11-04T12:30:00");
+    const midnight = localEpoch("2026-11-04T00:00:00");
+    const weekAgo = localEpoch("2026-10-28T12:30:00");
+    const threadCard = (threadId: string, time: number): BotWorkspaceCard => ({
+      kind: "thread",
+      thread: {
+        threadId,
+        itemId: null,
+        status: "completed",
+        takenOver: false,
+        title: null,
+        createdAt: DateTime.formatIso(DateTime.makeUnsafe(time)),
+        follow: "now",
+      },
+    });
+    const today: BotWorkspaceCard = {
+      kind: "item",
+      item: {
+        id: 1,
+        title: "Today",
+        status: "done",
+        note: "",
+        setAside: false,
+        updatedAt: DateTime.formatIso(DateTime.makeUnsafe(midnight)),
+      },
+      threads: [],
+    };
+    const beforeMidnight = threadCard("before midnight", midnight - 1);
+    const weekBoundary = threadCard("week boundary", weekAgo);
+    const older = threadCard("before week boundary", weekAgo - 1);
+    expect(groupBotWorkspaceDone([today, beforeMidnight, weekBoundary, older], now)).toEqual([
+      { title: "Today", cards: [today] },
+      { title: "This week", cards: [beforeMidnight, weekBoundary] },
+      { title: "Older", cards: [older] },
+    ]);
+    expect(groupBotWorkspaceDone([older], now)).toEqual([{ title: "Older", cards: [older] }]);
   });
 
   it("formats elapsed run time at minute precision", () => {

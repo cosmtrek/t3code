@@ -99,7 +99,8 @@ adds the rules you give it to its role and keeps track of details in its workspa
 ## The workspace
 
 Each bot keeps one workspace, the single source of what it knows and does. The user can open and
-edit every part of it on the Bots page.
+edit every part of it on the Bots page. The page has two tabs, Work (items, routines, done) and
+Profile (role, memory, library, skills, connectors).
 
 | Part       | Holds                                                                                                   |
 | ---------- | ------------------------------------------------------------------------------------------------------- |

@@ -121,8 +121,8 @@ not call sites.
 - Show the first few rows (5–6 in a panel, 8–10 on a page), then a centered "Show more" /
   "Show less" text button (`text-xs text-muted-foreground hover:text-foreground`). Always this
   wording, on both clients.
-- Lists that accumulate over time (Library, Done, history) group by time first: Today, This week,
-  Older, each with its own Show more. A type filter may sit above.
+- Lists such as Done and history group by time first: Today, This week, Older, each with its own
+  Show more. A type filter may sit above. Profile's Library shows the newest files first.
 - Long text clamps at `max-h-44` with `mask-b-from-50%`; "Show more" appears only when something
   was cut.
 
@@ -133,7 +133,7 @@ not call sites.
   action as the title's icon.
 - **Blocks the system fills** (done, memory, history, failures, threads): when empty, render
   nothing, title included. Never leave a "No items" line.
-- **A page's main block** (Items' Active): when it is empty and the archive below starts folded,
+- **A page's main block** (Work's Active): when it is empty and the archive below starts folded,
   keep its title and one soft-surface card with a short secondary line ("Nothing active.") so the
   page keeps an anchor instead of looking blank.
 - **Whole-page empty**: upstream `Empty` on web; on mobile a fork empty view on `bg-grouped-card`,
