@@ -93,17 +93,24 @@ function prompt(fixture: (typeof botNotebookCases)[number]): string {
     skills: [],
     questions: [],
     recentChat: [],
-    newMessages: [
-      {
-        id: "m1",
-        botId: "b",
-        role: "user",
-        text: fixture.message,
-        createdAt: now.toISOString(),
-        turnRunId: null,
-      },
-    ],
-    events: followUp ? [followUpAssigned(42, assignment, "", "t3bot")] : [],
+    newMessages:
+      fixture.message === undefined
+        ? []
+        : [
+            {
+              id: "m1",
+              botId: "b",
+              role: "user",
+              text: fixture.message,
+              createdAt: now.toISOString(),
+              turnRunId: null,
+            },
+          ],
+    events: followUp
+      ? [followUpAssigned(42, assignment, "", "t3bot")]
+      : fixture.event === undefined
+        ? []
+        : [fixture.event],
     now,
     firstTurnToday: false,
     connectors: followUp
@@ -119,7 +126,11 @@ function prompt(fixture: (typeof botNotebookCases)[number]): string {
     "{threadModel}",
     "its default model",
   );
-  return `${packet.text}\n\nOutput of \`t3bot help\`:\n${help}\n${INSTRUCTION}`;
+  const transcript =
+    fixture.threadRead === undefined
+      ? ""
+      : `\n\nSimulated output available if you run \`t3bot thread read worker-1\`:\n${fixture.threadRead}`;
+  return `${packet.text}\n\nOutput of \`t3bot help\`:\n${help}${transcript}\n${INSTRUCTION}`;
 }
 
 const rows = [];
@@ -152,7 +163,7 @@ for (const fixture of cases) {
       output,
     });
   }
-  console.log(`${passed >= samples / 2 ? "PASS" : "FAIL"} ${fixture.id}: ${passed}/${samples}`);
+  console.log(`${passed > samples / 2 ? "PASS" : "FAIL"} ${fixture.id}: ${passed}/${samples}`);
 }
 
 NodeFS.mkdirSync(values.out, { recursive: true });

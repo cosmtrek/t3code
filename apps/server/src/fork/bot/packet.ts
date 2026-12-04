@@ -67,8 +67,11 @@ export const followUpAssigned = (
   tool: string,
 ) => {
   const assignment = `followup.assigned item #${itemId} ${JSON.stringify(followUp)}`;
+  const title = `Its title is pending. This turn, run \`${tool} item edit ${itemId} --title <title>\` with one line naming the user's goal in their language.`;
   const direction = `For a reply, run \`${tool} ${followUp.channelId} draft ${itemId} <text>\` to ask for approval.`;
-  return [assignment, ...(note ? [`Note: ${JSON.stringify(note)}.`] : []), direction].join(" ");
+  return [assignment, title, ...(note ? [`Note: ${JSON.stringify(note)}.`] : []), direction].join(
+    " ",
+  );
 };
 
 export interface Notebook {
@@ -158,13 +161,13 @@ export function chatPreview(text: string): string {
 const section = (title: string, lines: ReadonlyArray<string>) =>
   `## ${title}\n\n${lines.length === 0 ? "(none)" : lines.join("\n")}`;
 
-type ItemSummary = Pick<Item, "id" | "status" | "title" | "note">;
+type ItemSummary = Pick<Item, "id" | "status" | "title" | "titlePending" | "note">;
 
 const renderItem = (item: ItemSummary) =>
-  `#${item.id} [${item.status}] ${item.title}${item.note ? ` - ${item.note}` : ""}`;
+  `#${item.id} [${item.status}${item.titlePending ? ", title pending" : ""}] ${item.title}${item.note ? ` - ${item.note}` : ""}`;
 
 const renderThread = (thread: Notebook["threads"][number]) =>
-  `thread ${thread.threadId} "${thread.title ?? "untitled"}" (follow ${thread.follow})`;
+  `thread ${thread.threadId} "${thread.title ?? "untitled"}"${thread.routineId === null ? "" : ` for routine #${thread.routineId}`} (follow ${thread.follow})`;
 
 function itemLists(notebook: Notebook) {
   const open = notebook.items.filter((item) => item.status !== "done" && !item.setAside);
@@ -311,6 +314,9 @@ export function buildPacket(
       "    Keep item notes short and human-readable (current progress or next step); never dump",
       "    raw internal thread IDs (like `mcp:launch:...`) into notes, since threads are already",
       "    linked to the item.",
+      "    Judge done by what the user meant, which may be before release. Ask the user if unsure.",
+      "    When marking done, write the result in the note, leaving out the process and original request.",
+      "    If an Inbox item's title is pending, use `item edit <id> --title <title>` this turn to name the user's goal in their language.",
       `  - notes: longer findings, checklists, drafts, as Markdown files in ${input.notesPath},`,
       "    read when needed; a memory line can point to one. Keep nothing in other memory tools.",
       "- Skills are how-tos you write for yourself: when you have worked out a procedure you will",
@@ -332,15 +338,21 @@ export function buildPacket(
       "  looks like. In the brief, only requirements in the user's own words are binding.",
       "  Label anything you add as a suggestion the worker may overrule. Give it a short",
       "  `--title` in the user's language.",
+      "  Before `thread start`, decide which item this continues and pass `--item <id>`.",
+      "  For a new goal use `--new-item <title>` and name the user's goal in their language.",
+      "  For work a routine triggers for itself, pass `--routine <id>`. Choose one container.",
       `- Threads run on \`${input.threadModel}\` unless you pass others. They wake you when they`,
       "  stop, so start one and end your turn; never wait on it. When something waits for a",
       "  thread to finish, follow that thread `now`.",
       "- While a thread you follow `now` runs, the chat shows the user you are working and its",
       "  latest progress. So when you hand it what they asked, end with NO_REPLY rather than",
       "  saying you started; reply when it reports back.",
-      "- When a thread reports back, check its Report against what done looks like. Read the",
-      "  thread if the report is missing or you need more evidence. Tell the user what the",
-      "  worker left unverified, what you could not check, and which questions they need to answer.",
+      "- When a thread reports back, first read its `## Worth remembering` section. If the excerpt is cut,",
+      "  use `thread read <id>` for the full reply. Before ending the turn, distill useful new facts into",
+      "  memory, longer findings into notes, and repeatable procedures into skills. Rewrite them in your own words.",
+      "  Check its Report against what done looks like. Read the thread if the report is missing",
+      "  or you need more evidence. Tell the user what the worker left unverified, what you",
+      "  could not check, and which questions they need to answer.",
       "- Same goal and a full context: `thread send --fresh` (see `thread read` for how full it",
       "  is). A new goal: a new thread.",
       "- Give a prompt or message on stdin with `-` and a quoted heredoc (`<<'EOF'`), or with",
@@ -507,6 +519,7 @@ export function buildWorkerMessage(
             "brief, and any questions the user needs to answer.",
             "",
             `These files are read-only to you: do not create, edit, or delete anything under ${context.workspacePath}.`,
+            "End your final report with `## Worth remembering` for durable facts future workers need, such as paths, how to test, ownership, or pitfalls. Omit the section if there are none.",
           ]),
       "",
       "</bot_context>",

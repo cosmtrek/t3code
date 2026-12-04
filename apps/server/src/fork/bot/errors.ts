@@ -34,6 +34,7 @@ export class BotOperationError extends Schema.TaggedError<
     "launch-owned-thread",
     "send-to-owned-thread",
     "read-owned-thread",
+    "read-worker-user-messages",
     "stage-attachment",
     "list-worker-notes",
   ]),

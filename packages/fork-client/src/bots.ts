@@ -237,6 +237,7 @@ export interface BotNotebook {
   readonly items: ReadonlyArray<{
     readonly id: number;
     readonly title: string;
+    readonly titlePending?: true;
     readonly status: "open" | "waiting" | "done";
     readonly note: string;
     readonly initialInstructions?: string;
@@ -248,6 +249,7 @@ export interface BotNotebook {
   readonly threads: ReadonlyArray<{
     readonly threadId: string;
     readonly itemId: number | null;
+    readonly routineId?: number | null;
     readonly follow: "now" | "attention" | "routine";
     readonly title: string | null;
     readonly createdAt: string;

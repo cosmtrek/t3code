@@ -1,18 +1,22 @@
 /** Where a bot should write down what the user just told it. */
-export type Place = "role" | "memory" | "skill";
+export type Place = "role" | "memory" | "skill" | "notes";
 export type BotNotebookExpectation =
   | Place
   | "draft"
   | "clarify"
   | "suggest-thread"
   | "no-thread"
-  | "thread-with-zh-title";
+  | "thread-with-zh-title"
+  | "thread-with-item"
+  | "remember-worker-fact";
 
 export interface BotNotebookCase {
   readonly id: string;
   /** Where the case came from. */
   readonly source: string;
-  readonly message: string;
+  readonly message?: string;
+  readonly event?: string;
+  readonly threadRead?: string;
   readonly expect: BotNotebookExpectation;
 }
 
@@ -94,5 +98,20 @@ export const botNotebookCases: ReadonlyArray<BotNotebookCase> = [
     source: handoffReview,
     message: "acme/app 的订单导出 CSV 漏了最后一行，修一下，导出 3 行数据时 CSV 要有 3 行。",
     expect: "thread-with-zh-title",
+  },
+  {
+    id: "handoff-new-goal-uses-item",
+    source: "Bot item container task, 2026-12-04: new delegated goals need a notebook item.",
+    message: "派个 worker 在 acme/app 修复订单导出漏掉最后一行的问题，补一个导出三行的回归测试。",
+    expect: "thread-with-item",
+  },
+  {
+    id: "worker-report-keeps-durable-fact",
+    source: "Bot item container task, 2026-12-04: durable worker findings should survive the turn.",
+    event:
+      'Thread worker-1 "Fix order export" (item #7) completed. Its last message:\n  > Fixed the last-row bug. The three-row regression test passed.… (cut)\n  `thread read worker-1` has the rest.',
+    threadRead:
+      "Fixed the last-row bug. The three-row regression test passed.\n\n## Worth remembering\nThe order-export fixtures live in qa/export-fixtures.",
+    expect: "remember-worker-fact",
   },
 ];

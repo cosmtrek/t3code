@@ -108,8 +108,9 @@ bots/
 scope, paused, and per [connector](./bot-connectors.md) instance whether it is on, its
 write permissions, and the kind's own settings, for a chat channel the signature and whether it
 wakes on mentions), `items`
-(status, next step, waiting on, last touched, set aside), `routines` (schedule, prompt, next due), `memory` (one row per note; their total is
-capped at 4 KB), `threads` (thread id, bot, item, follow-up mode,
+(status, next step, waiting on, last touched, set aside, and whether an Inbox assignment's title
+is still provisional), `routines` (schedule, prompt, next due), `memory` (one row per note; their
+total is capped at 4 KB), `threads` (thread id, bot, its item or routine, follow-up mode,
 role `work` or `worker`, handed-back marker), `chat` (the bot's conversation with the user),
 `questions` (pending asks, the exact action each one would run, and when it expires), `queue` (events not yet
 given to a turn), `turns` (the running turn's run id and its packet), and `mentions`
@@ -243,9 +244,10 @@ any outstanding questions, stale items, recent chat, events, and new user messag
 A continuing session gets only the sections that changed, explicit empty values when a section
 clears, and the current turn's inputs.
 
-The routine list in the packet shows schedules and titles. A due event carries the prompt as it
-was when the routine fired, and `routine list` shows the current prompt. Thread completion events
-give a short excerpt of the last reply. Use `thread read <id>` for the full reply.
+The routine list in the packet shows schedules and titles. A due event carries the routine ID and
+the prompt as it was when the routine fired, and `routine list` shows the current prompt. Thread
+completion events give a short excerpt of the last reply. The bot can use `thread read <id>` to
+read a worker's `Worth remembering` section in full and distill durable findings into its notebook.
 
 Bots write their own skills with their shell, as they write notes; the user does not pick them.
 The packet lists each skill's name, description, and path, the bot's own before shared ones, and
@@ -272,7 +274,8 @@ t3bot memory add <text> | edit <id> <text> | remove <id>
                                         one note at a time, 4 KB in total
 t3bot role add <rule>                   one rule appended to the role
 t3bot role edit -                       whole role via stdin
-t3bot thread start --item N --project P --follow now|attention|routine
+t3bot thread start --project P (--item N | --new-item T | --routine N)
+                   [--follow now|attention|routine]
                    [--worktree] [--provider I] [--model M] [--title T]
                    [--attach <file>]... <text> | - | --prompt-file <file>
 t3bot thread send [--fresh] [--attach <file>]... <thread>
@@ -282,6 +285,11 @@ t3bot thread read <thread> [--page]     any thread in scope, paged
 t3bot <instance> <operation> …         a connector, such as a chat channel by its id:
                                         lark unread | list | read | send; see bot-connectors.md
 ```
+
+Each worker starts under one item or routine. The bot names the routine explicitly because a wake
+can combine routine events and user requests. Existing unlinked workers remain usable. Starting
+work on a done or set-aside item reopens it, except for a completed Inbox follow-up, whose state
+belongs to the Inbox handoff.
 
 `thread send --fresh` starts the worker on a clean provider session in the same thread
 (`freshContext`), so a long-running worker never compacts: its folder, branch, PR links, and
@@ -456,8 +464,9 @@ Each step is one `feat(bot)` commit and is usable on its own.
   Each bot's permissions, budget, and pause switch are a panel of the same page.
 - **Hand back**: shown on the item whose thread the user has taken over. The thread view stays
   unaware of bots, as it stays unaware of the inbox.
-- **Inbox bridge** (planned, not built): a bot as a follow-up's handler; see
-  [Planned: bots](./inbox-design.md#planned-bots).
+- **Inbox bridge**: assigning a follow-up to a bot creates an open item under a provisional
+  title. The assignment event asks the bot to name the user's goal in the user's language during
+  that turn. Repeated assignment reuses the open item for the same handoff.
 - **Settings**: the bot (name, its model and effort, and the model its threads start on, its own
   until set), permission mode and the turns-a-day budget, one group per
   connector instance, such as each chat channel (use it, off for a new bot; send messages ask or

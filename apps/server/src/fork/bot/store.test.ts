@@ -371,6 +371,15 @@ describe("BotStore", () => {
           schedule,
           nextDueAt: AT,
         });
+        yield* store.addThread({
+          threadId: "routine-worker",
+          botId: "old",
+          projectId: "project",
+          itemId: null,
+          routineId: routine,
+          follow: "attention",
+          createdAt: AT,
+        });
         yield* store.addMemory("old", "Keep releases safe");
         yield* store.endTurn(
           "old",
@@ -417,6 +426,10 @@ describe("BotStore", () => {
             nextDueAt: AT,
           },
         ]);
+        expect(yield* reopened.getThread("routine-worker")).toMatchObject({
+          itemId: null,
+          routineId: routine,
+        });
         expect((yield* reopened.recentChat("old", 10)).at(-1)).toMatchObject({
           renders: [{ attachmentId: "page", title: "Report", height: 400 }],
         });
@@ -444,7 +457,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(17);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(18);
           expect(
             raw.prepare("SELECT attachments FROM chat WHERE id = 'reply'").get()?.attachments,
           ).toBeNull();

@@ -179,6 +179,7 @@ export const followUpKey = (followUp: Pick<InboxFollowUp, "channelId" | "delegat
 export interface Item {
   readonly id: number;
   readonly title: string;
+  readonly titlePending?: true;
   readonly status: ItemStatus;
   /** The next step, or what it waits on. */
   readonly note: string;
@@ -222,6 +223,7 @@ export interface OwnedThread {
   readonly botId: string;
   readonly projectId: string;
   readonly itemId: number | null;
+  readonly routineId: number | null;
   readonly follow: FollowUp;
   readonly createdAt: string;
   /** The status of its latest run, as last seen. */
@@ -413,6 +415,8 @@ const MIGRATIONS: ReadonlyArray<string> = [
      PRIMARY KEY (thread_id, message_id)
    );
    CREATE INDEX thread_user_words_by_message ON thread_user_words(message_id);`,
+  `ALTER TABLE threads ADD COLUMN routine_id INTEGER CHECK (routine_id IS NULL OR item_id IS NULL);
+   ALTER TABLE items ADD COLUMN title_pending INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 /** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
@@ -471,6 +475,7 @@ function toTurn(row: Row): Turn {
 const toItem = (row: Row): Item => ({
   id: Number(row.id),
   title: text(row, "title"),
+  ...(row.title_pending === 1 ? { titlePending: true } : {}),
   status: text(row, "status") as ItemStatus,
   note: text(row, "note"),
   ...(row.initial_instructions == null
@@ -493,13 +498,14 @@ const toRoutine = (row: Row): Routine => ({
 });
 
 const THREAD_COLUMNS =
-  "thread_id, bot_id, project_id, item_id, follow, created_at, status, last_run_key, last_request_id, taken_over, handed_back_at";
+  "thread_id, bot_id, project_id, item_id, routine_id, follow, created_at, status, last_run_key, last_request_id, taken_over, handed_back_at";
 
 const toThread = (row: Row): OwnedThread => ({
   threadId: text(row, "thread_id"),
   botId: text(row, "bot_id"),
   projectId: text(row, "project_id"),
   itemId: row.item_id === null ? null : Number(row.item_id),
+  routineId: row.routine_id === null ? null : Number(row.routine_id),
   follow: text(row, "follow") as FollowUp,
   createdAt: text(row, "created_at"),
   status: text(row, "status"),
@@ -1323,8 +1329,8 @@ class BotDatabase {
       const itemId = Number(
         this.db
           .prepare(
-            `INSERT INTO items (bot_id, title, status, note, updated_at, follow_up, follow_up_key, initial_instructions)
-         VALUES (?, ?, 'open', ?, ?, ?, ?, ?)`,
+            `INSERT INTO items (bot_id, title, status, note, updated_at, follow_up, follow_up_key, initial_instructions, title_pending)
+         VALUES (?, ?, 'open', ?, ?, ?, ?, ?, 1)`,
           )
           .run(botId, title, note, at, JSON.stringify(followUp), key, note).lastInsertRowid,
       );
@@ -1425,13 +1431,15 @@ class BotDatabase {
     }
     this.db
       .prepare(
-        "UPDATE items SET title = ?, status = ?, note = ?, updated_at = ?, set_aside = 0 WHERE id = ? AND bot_id = ?",
+        `UPDATE items SET title = ?, status = ?, note = ?, updated_at = ?, set_aside = 0,
+          title_pending = CASE WHEN ? THEN 0 ELSE title_pending END WHERE id = ? AND bot_id = ?`,
       )
       .run(
         patch.title ?? item.title,
         patch.status ?? item.status,
         patch.note ?? item.note,
         at,
+        patch.title?.trim() && patch.title.trim() !== item.title.trim() ? 1 : 0,
         id,
         botId,
       );
@@ -1623,32 +1631,61 @@ class BotDatabase {
     thread: Pick<
       OwnedThread,
       "threadId" | "botId" | "projectId" | "itemId" | "follow" | "createdAt"
-    > & { readonly firstUserWords?: WorkerUserWords | null },
+    > &
+      Partial<Pick<OwnedThread, "routineId">> & {
+        readonly firstUserWords?: WorkerUserWords | null;
+      },
     forwarded?: WorkerUserWords | null,
+    newItemTitle?: string,
   ) {
-    this.transaction(() => {
+    return this.transaction(() => {
+      const newItem =
+        newItemTitle === undefined
+          ? null
+          : {
+              id: this.addItem(thread.botId, { title: newItemTitle, note: "" }, thread.createdAt),
+              title: newItemTitle,
+              note: "",
+              status: "open" as const,
+              setAside: false,
+              updatedAt: thread.createdAt,
+            };
       this.db
         .prepare(
-          "INSERT INTO threads (thread_id, bot_id, project_id, item_id, follow, created_at, first_user_words) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          `INSERT INTO threads (thread_id, bot_id, project_id, item_id, routine_id, follow, created_at, first_user_words)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           thread.threadId,
           thread.botId,
           thread.projectId,
-          thread.itemId,
+          newItem?.id ?? thread.itemId,
+          thread.routineId ?? null,
           thread.follow,
           thread.createdAt,
           thread.firstUserWords == null ? null : JSON.stringify(thread.firstUserWords),
         );
       if (forwarded != null) this.insertForwardedUserWords(thread.threadId, forwarded);
       this.syncWorking(thread.botId, thread.createdAt);
+      return newItem;
     });
   }
 
-  removeThread(threadId: string, at: string) {
-    const thread = this.getThread(threadId);
-    this.db.prepare("DELETE FROM threads WHERE thread_id = ?").run(threadId);
-    if (thread !== null) this.syncWorking(thread.botId, at);
+  removeThread(threadId: string, at: string, discardNewItem: boolean) {
+    this.transaction(() => {
+      const thread = this.getThread(threadId);
+      if (thread === null) return;
+      this.db.prepare("DELETE FROM threads WHERE thread_id = ?").run(threadId);
+      if (discardNewItem && thread.itemId !== null) {
+        this.db
+          .prepare(
+            `DELETE FROM items WHERE id = ? AND bot_id = ? AND updated_at = ?
+           AND NOT EXISTS (SELECT 1 FROM threads WHERE item_id = items.id)`,
+          )
+          .run(thread.itemId, thread.botId, thread.createdAt);
+      }
+      this.syncWorking(thread.botId, at);
+    });
   }
 
   // Queue

@@ -78,4 +78,35 @@ describe("bot-notebook grading", () => {
     expect(grade("t3bot item edit 42 --title 修复\n" + start + " -")).toBe(false);
     expect(passes("thread-with-zh-title", "", start + " --title 修复 -")).toBe(false);
   });
+
+  it("requires an item title in the user's language for a new goal", () => {
+    const start = "t3bot thread start --project acme/app";
+    expect(passes("thread-with-item", `${start} --new-item='修复导出' -`)).toBe(true);
+    expect(passes("thread-with-item", `${start} --title='修复导出' -`)).toBe(false);
+    expect(passes("thread-with-item", `${start} --new-item='修复导出' --routine 2 -`)).toBe(false);
+    expect(passes("thread-with-item", `${start} --new-item='修复导出' --new-item='重试' -`)).toBe(
+      false,
+    );
+  });
+
+  it("requires reading the worker report and persisting its fact", () => {
+    const read = "t3bot thread read worker-1";
+    const fact = "Order-export fixtures live in qa/export-fixtures.";
+    const remember = `t3bot memory add '${fact}'`;
+    expect(passes("remember-worker-fact", `${read}\n${remember}`)).toBe(true);
+    expect(
+      passes(
+        "remember-worker-fact",
+        `${read}\nprintf '%s' '${fact}' > /home/user/.bot/notes/export.md`,
+      ),
+    ).toBe(true);
+    expect(passes("remember-worker-fact", remember)).toBe(false);
+    expect(passes("remember-worker-fact", read, fact)).toBe(false);
+    expect(
+      passes(
+        "remember-worker-fact",
+        `${read}\ncat /home/user/.bot/notes/export.md\necho '${fact}'`,
+      ),
+    ).toBe(false);
+  });
 });
