@@ -725,10 +725,9 @@ function WorkCard({
             <Age at={item.updatedAt} />
           )}
           {settled && canReopenBotItem(item) ? (
-            <Button
+            <RowAction
               label="Reopen"
               accessibilityLabel={`Reopen ${item.title}`}
-              size="compact"
               disabled={disabled}
               onPress={() => onReopen(item.id)}
             />
@@ -977,15 +976,48 @@ function ThreadRow({
         )}
       </Pressable>
       {thread.takenOver ? (
-        <Button
+        <RowAction
           label="Hand back"
           accessibilityLabel={`Hand back ${title}`}
-          size="compact"
           disabled={disabled}
           onPress={() => onHandBack(thread.threadId)}
         />
       ) : null}
     </View>
+  );
+}
+
+/** A row's one secondary action: a small pill, as on web, so it never crowds the title. */
+function RowAction({
+  label,
+  accessibilityLabel,
+  disabled,
+  onPress,
+}: {
+  readonly label: string;
+  readonly accessibilityLabel: string;
+  readonly disabled: boolean;
+  readonly onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+      onPress={onPress}
+      className="rounded-full bg-row-hover px-2.5 py-1 active:opacity-70"
+    >
+      <Text
+        className={cn(
+          "font-t3-medium text-xs",
+          disabled ? "text-foreground-muted" : "text-foreground",
+        )}
+      >
+        {label}
+      </Text>
+    </Pressable>
   );
 }
 
