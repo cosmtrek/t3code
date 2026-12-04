@@ -1406,6 +1406,9 @@ describe("bot turns", () => {
           nextDueAt: null,
         });
         yield* h.bot.runRoutineNow({ botId, routineId });
+        expect(h.packets[0]).toContain(
+          'The user ran routine 1 "PR check" by hand: run it now, even if it already ran today. Check open PRs.',
+        );
         expect(yield* chatOf(h, botId)).toEqual([["event", 'Routine "PR check" run by hand']]);
         yield* endRun(h, botId, 0, "Two PRs wait for review.");
         expect(yield* chatOf(h, botId)).toEqual([

@@ -1304,9 +1304,13 @@ const fireRoutine = Effect.fn("ForkBot.fireRoutine")(function* (
   const runtime = yield* BotRuntime;
   const store = yield* runtime.store;
   const at = yield* nowIso;
+  // Without this a bot that already ran the routine today reads a manual run as a duplicate.
+  const why = manual
+    ? `The user ran routine ${routine.id} "${routine.title}" by hand: run it now, even if it already ran today.`
+    : `Routine ${routine.id} "${routine.title}" is due.${late}`;
   yield* store.enqueue(
     botId,
-    `Routine ${routine.id} "${routine.title}" is due.${late} ${routine.prompt}`,
+    `${why} ${routine.prompt}`,
     true,
     at,
     {
