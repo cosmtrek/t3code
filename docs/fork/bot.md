@@ -47,11 +47,38 @@ while looking at results. A bot takes only the work a thread does worse without 
 - **Routines**: work that starts on a schedule, with nobody to start it.
 - **Tracking**: items that span days and threads, and context that should carry between them.
 
-Every handoff through a bot is a retelling, and retelling loses detail. The bot therefore asks
-when it cannot say what done looks like, and tells the user when a task belongs in a thread they
-drive themselves, instead of relaying each correction. This came from two weeks of real use in which every
-task went to a bot: closed tasks finished in one handoff, while design and exploration bounced
-between the user, the bot, and the worker.
+Answers and a few read-only checks the bot does itself. Work that changes things or takes long
+goes to a thread, and only when the bot can say what done looks like; otherwise it asks first.
+Open-ended work it points to a thread the user drives. This came from two weeks of real use in
+which every task went to a bot: closed tasks finished in one handoff, while design and exploration
+bounced between the user, the bot, and the worker.
+
+## Principles
+
+Work through a bot travels user → bot → worker → bot → user, and every hop can lose something. A
+bot is worth its hop only because it is the one place that keeps the whole picture and can judge
+whether something is done. These rules follow from that, and from reviewing real bot data on two
+machines.
+
+- **Down, pass the words; don't retell them.** The service hands the worker the user's words and
+  files untouched, plus the bot's role, memory, and an index of its notes. The bot adds only the
+  goal, what done looks like, and suggestions the worker may overrule.
+- **Up, check before you report.** A worker's report is evidence, not the answer. The bot checks
+  it against what done looks like and tells the user one of: done (with the proof), needs your
+  decision, or stuck on what.
+- **The item is the hub.** An item is a goal of the user's that still needs following up. It may
+  have no thread (waiting on someone else) or many (a fix, its retest, its release). Every thread
+  the bot starts hangs on exactly one item or routine, so retries, follow-ups, and releases stay
+  traceable to the goal they serve. Half the threads in the reviewed data hung on nothing.
+- **Done means what the user meant.** Answering a question is done when it is answered; shipping
+  a fix may be done only when released. When unsure, the bot asks. A done item's note states the
+  result, and later work on it reopens it.
+- **Show state; don't narrate it.** What the user sees about an item (needs you, running, waiting
+  on someone) comes from its threads, not from notes the bot remembered to update, so the user
+  rarely has to ask for progress.
+- **Learning flows back through the bot.** Workers include durable findings in an optional
+  Worth remembering item in their Report. The bot distills those findings into memory, notes, or
+  skills, so the next turn and the next worker can use them.
 
 ## Belonging
 
@@ -74,15 +101,15 @@ adds the rules you give it to its role and keeps track of details in its noteboo
 Each bot keeps one notebook, the single source of what it knows and does. The user can open and
 edit every part of it on the Bots page.
 
-| Part     | Holds                                                                                               |
-| -------- | --------------------------------------------------------------------------------------------------- |
-| Role     | What the user wants from it: its job, scope, and rules for how to act. The user owns it             |
-| Scope    | Projects it may work in and read                                                                    |
-| Routines | Its own scheduled tasks ("09:00 daily: open PRs and CI"), which it creates and edits itself         |
-| Items    | Concrete pieces of work, one line each with status, next step, linked threads, and what it waits on |
-| Memory   | Facts the bot found, one per line, at most 4 KB: paths, ids, who owns what, how things are set up   |
-| Notes    | Longer Markdown files in the bot's own folder, read when needed; memory lines can point to them     |
-| Skills   | How-tos the bot writes for itself as `SKILL.md` folders, its own or shared with every bot           |
+| Part     | Holds                                                                                                   |
+| -------- | ------------------------------------------------------------------------------------------------------- |
+| Role     | What the user wants from it: its job, scope, and rules for how to act. The user owns it                 |
+| Scope    | Projects it may work in and read                                                                        |
+| Routines | Its own scheduled tasks ("09:00 daily: open PRs and CI"), which it creates and edits itself             |
+| Items    | The user's goals still followed up, one line each with status, next step, threads, and what it waits on |
+| Memory   | Facts the bot found, one per line, at most 4 KB: paths, ids, who owns what, how things are set up       |
+| Notes    | Longer Markdown files in the bot's own folder, read when needed; memory lines can point to them         |
+| Skills   | How-tos the bot writes for itself as `SKILL.md` folders, its own or shared with every bot               |
 
 The line between role and memory is who decides. A rule the user states ("always", "never", "ask me
 before") goes in the role: the bot appends it with `role add`, one rule at a time, and the change
@@ -310,4 +337,5 @@ database changes, a few seams.
 - Bots talking to each other. When it comes, it is bot to bot through the bot service, never one
   bot messaging another bot's threads.
 - Bots spanning several environments.
+- A separate chat per item, and attaching threads the user drives to an item.
 - Talking to a bot from Feishu, and mobile UI (mobile still sees its threads and questions).

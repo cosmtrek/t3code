@@ -128,9 +128,26 @@ export interface ChatMessage {
 export type NewChatMessage = Omit<ChatMessage, "turnRunId"> &
   Partial<Pick<ChatMessage, "turnRunId">>;
 
+export type WorkerUserMessage = Pick<ChatMessage, "id" | "text" | "attachments">;
+
 export interface WorkerUserWords {
-  readonly messages: ReadonlyArray<Pick<ChatMessage, "id" | "text" | "attachments">>;
+  readonly messages: ReadonlyArray<WorkerUserMessage>;
+  readonly source?: "bot chat" | "in the thread";
 }
+
+type TimedWorkerUserMessage = WorkerUserMessage & Pick<ChatMessage, "createdAt">;
+
+const workerUserMessage = ({
+  id,
+  text,
+  createdAt,
+  attachments,
+}: ChatMessage): TimedWorkerUserMessage => ({
+  id,
+  text,
+  createdAt,
+  ...(attachments === undefined ? {} : { attachments }),
+});
 
 export interface Turn {
   readonly botId: string;
@@ -162,6 +179,7 @@ export const followUpKey = (followUp: Pick<InboxFollowUp, "channelId" | "delegat
 export interface Item {
   readonly id: number;
   readonly title: string;
+  readonly titlePending?: true;
   readonly status: ItemStatus;
   /** The next step, or what it waits on. */
   readonly note: string;
@@ -205,6 +223,7 @@ export interface OwnedThread {
   readonly botId: string;
   readonly projectId: string;
   readonly itemId: number | null;
+  readonly routineId: number | null;
   readonly follow: FollowUp;
   readonly createdAt: string;
   /** The status of its latest run, as last seen. */
@@ -390,6 +409,14 @@ const MIGRATIONS: ReadonlyArray<string> = [
   `ALTER TABLE queue ADD COLUMN taken_by TEXT;
    ALTER TABLE queue ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;`,
   `ALTER TABLE threads ADD COLUMN first_user_words TEXT;`,
+  `CREATE TABLE thread_user_words (
+     thread_id TEXT NOT NULL REFERENCES threads(thread_id) ON DELETE CASCADE,
+     message_id TEXT NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+     PRIMARY KEY (thread_id, message_id)
+   );
+   CREATE INDEX thread_user_words_by_message ON thread_user_words(message_id);`,
+  `ALTER TABLE threads ADD COLUMN routine_id INTEGER CHECK (routine_id IS NULL OR item_id IS NULL);
+   ALTER TABLE items ADD COLUMN title_pending INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 /** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
@@ -448,6 +475,7 @@ function toTurn(row: Row): Turn {
 const toItem = (row: Row): Item => ({
   id: Number(row.id),
   title: text(row, "title"),
+  ...(row.title_pending === 1 ? { titlePending: true } : {}),
   status: text(row, "status") as ItemStatus,
   note: text(row, "note"),
   ...(row.initial_instructions == null
@@ -470,13 +498,14 @@ const toRoutine = (row: Row): Routine => ({
 });
 
 const THREAD_COLUMNS =
-  "thread_id, bot_id, project_id, item_id, follow, created_at, status, last_run_key, last_request_id, taken_over, handed_back_at";
+  "thread_id, bot_id, project_id, item_id, routine_id, follow, created_at, status, last_run_key, last_request_id, taken_over, handed_back_at";
 
 const toThread = (row: Row): OwnedThread => ({
   threadId: text(row, "thread_id"),
   botId: text(row, "bot_id"),
   projectId: text(row, "project_id"),
   itemId: row.item_id === null ? null : Number(row.item_id),
+  routineId: row.routine_id === null ? null : Number(row.routine_id),
   follow: text(row, "follow") as FollowUp,
   createdAt: text(row, "created_at"),
   status: text(row, "status"),
@@ -713,6 +742,12 @@ export class BotStore extends Context.Service<
     readonly firstUserWords: (
       ...args: Parameters<BotDatabase["firstUserWords"]>
     ) => Effect.Effect<ReturnType<BotDatabase["firstUserWords"]>, BotStoreError>;
+    readonly forwardedUserWords: (
+      ...args: Parameters<BotDatabase["forwardedUserWords"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["forwardedUserWords"]>, BotStoreError>;
+    readonly recordForwardedUserWords: (
+      ...args: Parameters<BotDatabase["recordForwardedUserWords"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["recordForwardedUserWords"]>, BotStoreError>;
     readonly addThread: (
       ...args: Parameters<BotDatabase["addThread"]>
     ) => Effect.Effect<ReturnType<BotDatabase["addThread"]>, BotStoreError>;
@@ -1131,19 +1166,17 @@ class BotDatabase {
     return row === undefined ? null : toChat(row);
   }
 
-  turnUserWords(botId: string, runId: string): WorkerUserWords | null {
+  turnUserWords(
+    botId: string,
+    runId: string,
+  ): { messages: ReadonlyArray<TimedWorkerUserMessage> } | null {
     const rows = this.db
       .prepare(
         "SELECT * FROM chat WHERE bot_id = ? AND turn_run_id = ? AND role = 'user' ORDER BY seq",
       )
       .all(botId, runId) as Row[];
     if (rows.length === 0) return null;
-    return {
-      messages: rows.map((row) => {
-        const { id, text, attachments } = toChat(row);
-        return { id, text, ...(attachments === undefined ? {} : { attachments }) };
-      }),
-    };
+    return { messages: rows.map((row) => workerUserMessage(toChat(row))) };
   }
 
   getTurn(botId: string): Turn | null {
@@ -1296,8 +1329,8 @@ class BotDatabase {
       const itemId = Number(
         this.db
           .prepare(
-            `INSERT INTO items (bot_id, title, status, note, updated_at, follow_up, follow_up_key, initial_instructions)
-         VALUES (?, ?, 'open', ?, ?, ?, ?, ?)`,
+            `INSERT INTO items (bot_id, title, status, note, updated_at, follow_up, follow_up_key, initial_instructions, title_pending)
+         VALUES (?, ?, 'open', ?, ?, ?, ?, ?, 1)`,
           )
           .run(botId, title, note, at, JSON.stringify(followUp), key, note).lastInsertRowid,
       );
@@ -1398,13 +1431,15 @@ class BotDatabase {
     }
     this.db
       .prepare(
-        "UPDATE items SET title = ?, status = ?, note = ?, updated_at = ?, set_aside = 0 WHERE id = ? AND bot_id = ?",
+        `UPDATE items SET title = ?, status = ?, note = ?, updated_at = ?, set_aside = 0,
+          title_pending = CASE WHEN ? THEN 0 ELSE title_pending END WHERE id = ? AND bot_id = ?`,
       )
       .run(
         patch.title ?? item.title,
         patch.status ?? item.status,
         patch.note ?? item.note,
         at,
+        patch.title?.trim() && patch.title.trim() !== item.title.trim() ? 1 : 0,
         id,
         botId,
       );
@@ -1569,32 +1604,88 @@ class BotDatabase {
     return { messages };
   }
 
+  forwardedUserWords(threadId: string): ReadonlyArray<TimedWorkerUserMessage> {
+    const rows = this.db
+      .prepare(
+        `SELECT chat.* FROM thread_user_words
+         JOIN chat ON chat.id = thread_user_words.message_id
+         WHERE thread_user_words.thread_id = ? ORDER BY chat.seq`,
+      )
+      .all(threadId) as Row[];
+    return rows.map((row) => workerUserMessage(toChat(row)));
+  }
+
+  private insertForwardedUserWords(threadId: string, words: WorkerUserWords) {
+    const insert = this.db.prepare(
+      `INSERT INTO thread_user_words (thread_id, message_id) VALUES (?, ?)
+       ON CONFLICT (thread_id, message_id) DO NOTHING`,
+    );
+    for (const { id } of words.messages) insert.run(threadId, id);
+  }
+
+  recordForwardedUserWords(threadId: string, words: WorkerUserWords) {
+    this.transaction(() => this.insertForwardedUserWords(threadId, words));
+  }
+
   addThread(
     thread: Pick<
       OwnedThread,
       "threadId" | "botId" | "projectId" | "itemId" | "follow" | "createdAt"
-    > & { readonly firstUserWords?: WorkerUserWords | null },
+    > &
+      Partial<Pick<OwnedThread, "routineId">> & {
+        readonly firstUserWords?: WorkerUserWords | null;
+      },
+    forwarded?: WorkerUserWords | null,
+    newItemTitle?: string,
   ) {
-    this.db
-      .prepare(
-        "INSERT INTO threads (thread_id, bot_id, project_id, item_id, follow, created_at, first_user_words) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      )
-      .run(
-        thread.threadId,
-        thread.botId,
-        thread.projectId,
-        thread.itemId,
-        thread.follow,
-        thread.createdAt,
-        thread.firstUserWords == null ? null : JSON.stringify(thread.firstUserWords),
-      );
-    this.syncWorking(thread.botId, thread.createdAt);
+    return this.transaction(() => {
+      const newItem =
+        newItemTitle === undefined
+          ? null
+          : {
+              id: this.addItem(thread.botId, { title: newItemTitle, note: "" }, thread.createdAt),
+              title: newItemTitle,
+              note: "",
+              status: "open" as const,
+              setAside: false,
+              updatedAt: thread.createdAt,
+            };
+      this.db
+        .prepare(
+          `INSERT INTO threads (thread_id, bot_id, project_id, item_id, routine_id, follow, created_at, first_user_words)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          thread.threadId,
+          thread.botId,
+          thread.projectId,
+          newItem?.id ?? thread.itemId,
+          thread.routineId ?? null,
+          thread.follow,
+          thread.createdAt,
+          thread.firstUserWords == null ? null : JSON.stringify(thread.firstUserWords),
+        );
+      if (forwarded != null) this.insertForwardedUserWords(thread.threadId, forwarded);
+      this.syncWorking(thread.botId, thread.createdAt);
+      return newItem;
+    });
   }
 
-  removeThread(threadId: string, at: string) {
-    const thread = this.getThread(threadId);
-    this.db.prepare("DELETE FROM threads WHERE thread_id = ?").run(threadId);
-    if (thread !== null) this.syncWorking(thread.botId, at);
+  removeThread(threadId: string, at: string, discardNewItem: boolean) {
+    this.transaction(() => {
+      const thread = this.getThread(threadId);
+      if (thread === null) return;
+      this.db.prepare("DELETE FROM threads WHERE thread_id = ?").run(threadId);
+      if (discardNewItem && thread.itemId !== null) {
+        this.db
+          .prepare(
+            `DELETE FROM items WHERE id = ? AND bot_id = ? AND updated_at = ?
+           AND NOT EXISTS (SELECT 1 FROM threads WHERE item_id = items.id)`,
+          )
+          .run(thread.itemId, thread.botId, thread.createdAt);
+      }
+      this.syncWorking(thread.botId, at);
+    });
   }
 
   // Queue
@@ -2178,6 +2269,22 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
           try: () => database.firstUserWords(...args),
           catch: (cause) =>
             new BotStoreError({ operation: "firstUserWords", path: filePath, cause }),
+        }),
+    ),
+    forwardedUserWords: Effect.fn("BotStore.forwardedUserWords")(
+      (...args: Parameters<BotDatabase["forwardedUserWords"]>) =>
+        Effect.try({
+          try: () => database.forwardedUserWords(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "forwardedUserWords", path: filePath, cause }),
+        }),
+    ),
+    recordForwardedUserWords: Effect.fn("BotStore.recordForwardedUserWords")(
+      (...args: Parameters<BotDatabase["recordForwardedUserWords"]>) =>
+        Effect.try({
+          try: () => database.recordForwardedUserWords(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "recordForwardedUserWords", path: filePath, cause }),
         }),
     ),
     addThread: Effect.fn("BotStore.addThread")((...args: Parameters<BotDatabase["addThread"]>) =>

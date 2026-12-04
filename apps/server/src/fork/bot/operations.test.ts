@@ -166,6 +166,9 @@ interface Harness {
 }
 
 interface UserMessage {
+  readonly id?: string;
+  readonly text?: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly createdBy: string;
   readonly createdAt: DateTime.Utc;
   readonly notification?: unknown;
@@ -273,11 +276,14 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
       Artifacts.layer.pipe(Layer.provide(NodeServices.layer)),
       Layer.succeed(BotRuntime, runtime),
       Layer.mock(ThreadManagement.ThreadManagementService)({
-        getShellSnapshot: () =>
+        getShellSnapshot: (options) =>
           Effect.succeed({
             schemaVersion: ProjectionStore.ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
             snapshotSequence: 0,
-            threads: [],
+            threads: (options?.threadIds ?? []).flatMap((id) => {
+              const title = shells.get(id)?.title;
+              return title === undefined ? [] : [{ id, title } as never];
+            }),
             archivedThreads: [],
           }),
         dispatch: (command) => {
@@ -1537,11 +1543,59 @@ describe("bot turns", () => {
         yield* followThreads(Stream.make(ended("t-now", "completed")));
         expect(h.runs).toHaveLength(1);
         expect(h.packets[0]).toContain("Thread t-attention completed. It left no message");
-        // Its last message comes along, so the bot need not read the thread to pass it on.
+        // Legacy replies still come along and prompt the bot to read the thread.
         expect(h.packets[0]).toContain(
           "Thread t-now completed. Its last message:\n  > Found it:\n  > the cache was stale.",
         );
+        expect(h.packets[0]).toContain(
+          "The worker left no report; read it with `thread read t-now`.",
+        );
         expect(yield* store.queued(botId)).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect.each([false, true])("includes the final report (long: %s)", (long) =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const threadId = "t-report";
+        yield* store.addThread({
+          threadId,
+          botId,
+          projectId: "p",
+          itemId: null,
+          follow: "attention",
+          createdAt: "t0",
+        });
+        h.runtime.ownedThreads.set(threadId, botId);
+        const report = "## Report\nStatus: done.\nTests passed.";
+        const tail = long ? "\n" + "x".repeat(2_000) + "Full evidence." : "";
+        h.replies.set(
+          "r1",
+          `Progress only. ${"x".repeat(900)}\n## Report\nSuperseded.\n${report}${tail}`,
+        );
+        yield* followThreads(
+          Stream.make({
+            type: "run.updated",
+            threadId,
+            payload: { id: "r1", status: "completed" },
+          } as never),
+        );
+        const event = (yield* store.queued(botId))[0]!.text;
+        expect(event).not.toContain("Progress only.");
+        expect(event).not.toContain("Superseded.");
+        expect(event).toContain("  > ## Report\n  > Status: done.\n  > Tests passed.");
+        if (long) {
+          expect(event).not.toContain("Full evidence.");
+          expect(event).toContain("… (cut)\n  `thread read t-report` has the rest.");
+          expect(
+            event.replace(/^  > /gm, "").split("\n").slice(1).join("\n").split("… (cut)")[0],
+          ).toHaveLength(2_000);
+        } else {
+          expect(event).not.toContain("thread read");
+        }
       }),
     ),
   );
@@ -1620,7 +1674,10 @@ describe("bot turns", () => {
           expect(event).toContain("  > Summary.");
           expect(event).not.toContain(tail);
           expect(event).toContain("… (cut)\n  `thread read t-server` has the rest.");
-          expect(event?.length).toBeLessThanOrEqual(920);
+          expect(event).toContain("The worker left no report.");
+          expect(event?.replace(/ The worker left no report\.$/, "").length).toBeLessThanOrEqual(
+            920,
+          );
         }),
       ),
   );
@@ -2389,7 +2446,7 @@ describe("bot turns", () => {
           const store = h.runtime.existingStore()!;
           expect(yield* store.listThreads(botId)).toEqual([]);
           expect(yield* store.listItems(botId)).toMatchObject([
-            { note: "Check the chart", initialInstructions: "Check the chart" },
+            { titlePending: true, note: "Check the chart", initialInstructions: "Check the chart" },
           ]);
           expect(yield* store.recentChat(botId, 10)).toMatchObject([
             {
@@ -2433,6 +2490,20 @@ describe("bot turns", () => {
           expect(h.runs).toHaveLength(1);
           expect(h.packets[0]).toContain("agent-thread");
           expect(h.packets[0]).toContain("draft <item>");
+          const { itemId } = attempts[0]!;
+          expect(h.packets[0]).toContain(`item edit ${itemId} --title <title>`);
+          yield* h.bot.runTool({
+            bot: botId,
+            argv: ["item", "edit", String(itemId), "--note", "Check staging"],
+            stdin: "",
+          });
+          expect((yield* store.listItems(botId))[0]?.titlePending).toBe(true);
+          yield* h.bot.runTool({
+            bot: botId,
+            argv: ["item", "edit", String(itemId), "--title", "Confirm the staging cache hit rate"],
+            stdin: "",
+          });
+          expect((yield* store.listItems(botId))[0]).not.toHaveProperty("titlePending");
         }),
       ),
   );
@@ -2716,20 +2787,34 @@ describe("bot turns", () => {
         const start = (prompt: string) =>
           h.bot.runTool({
             bot: botId,
-            argv: ["thread", "start", "--project=Repo", "--follow", "now", prompt],
+            argv: [
+              "thread",
+              "start",
+              "--project=Repo",
+              "--new-item",
+              prompt,
+              "--follow",
+              "now",
+              prompt,
+            ],
             stdin: "",
           });
         expect(yield* start("Fix --flaky tests")).toContain("started in Repo");
         expect(h.ownedAtLaunch).toEqual([true]);
         const [owned] = yield* store.listThreads(botId);
         expect(owned?.follow).toBe("now");
+        expect(yield* store.listItems(botId)).toMatchObject([
+          { id: owned?.itemId, title: "Fix --flaky tests", status: "open" },
+        ]);
         expect(h.packets.at(-1)).toMatch(/<\/bot_context>\n\nFix --flaky tests$/);
+        expect(h.packets.at(-1)).toContain(`## Item\n\n#${owned?.itemId} [open] Fix --flaky tests`);
         // Its own model, so its own effort rather than the provider's default.
         expect(h.models.at(-1)).toEqual(ownModel);
 
         const failed = yield* httpFailure(start("fail"));
         expect(failed.detail).toContain("did not start");
         expect(yield* store.listThreads(botId)).toHaveLength(1);
+        expect(yield* store.listItems(botId)).toHaveLength(1);
         expect(h.runtime.ownedThreads.size).toBe(1);
 
         const oldLimits = { ...legacySettings, maxThreads: 1 };
@@ -2739,6 +2824,113 @@ describe("bot turns", () => {
         expect(yield* start("Another task")).toContain("started in Repo");
         expect(yield* store.openQuestions(botId)).toEqual([]);
         expect(yield* store.listThreads(botId)).toHaveLength(2);
+      }),
+    ),
+  );
+
+  it.effect("requires one bot-owned item or routine, and reopens items after launch", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Ops", modelSelection: MODEL });
+        const other = yield* h.bot.createBot({ name: "Other", modelSelection: MODEL });
+        h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
+        const store = h.runtime.existingStore()!;
+        const old = "2000-01-01T00:00:00.000Z";
+        const note = "";
+        const done = yield* store.addItem(botId, { title: "Done", note }, old);
+        yield* store.updateItem(botId, done, { status: "done" }, old);
+        const aside = yield* store.addItem(botId, { title: "Waiting", note }, old);
+        yield* store.updateItem(botId, aside, { status: "waiting" }, old);
+        yield* store.setAsideStale("2001-01-01T00:00:00.000Z");
+        const open = yield* store.addItem(botId, { title: "Check CI", note }, old);
+        const foreignItem = yield* store.addItem(other.botId, { title: "Private", note }, old);
+        const routine = {
+          title: "Daily check",
+          prompt: "Check CI",
+          schedule: { type: "every", minutes: 60 },
+          nextDueAt: null,
+        } as const;
+        const routineId = yield* store.addRoutine(botId, routine);
+        const foreignRoutine = yield* store.addRoutine(other.botId, routine);
+        const tool = (...argv: string[]) => h.bot.runTool({ bot: botId, argv, stdin: "" });
+        const start = (flags: string[], prompt = "Go") =>
+          tool("thread", "start", "--project=Repo", ...flags, prompt);
+        const missing = (yield* httpFailure(start([]))).detail;
+        expect(missing).toContain("--item <id>, --new-item <title>, or --routine <id>");
+        expect(missing).toContain(`#${open} "Check CI"`);
+        expect(missing).not.toMatch(/Done|Waiting|Private/);
+        for (const flags of [
+          [`--item=${done}`, `--routine=${routineId}`],
+          [`--item=${done}`, `--item=${aside}`],
+          ["--new-item", `--routine=${routineId}`],
+          [`--item=${foreignItem}`],
+          [`--routine=${foreignRoutine}`],
+          ["--new-item=  "],
+        ])
+          yield* httpFailure(start(flags));
+        expect(yield* store.listThreads(botId)).toEqual([]);
+        yield* httpFailure(start([`--item=${done}`], "fail"));
+        expect((yield* store.listItems(botId))[0]?.status).toBe("done");
+        yield* start([`--item=#${done}`]);
+        yield* start([`--item=${aside}`]);
+        yield* start([`--routine=#${routineId}`]);
+        const { threadId, runId } = h.runs.at(-1)!;
+        h.shells.set(threadId, { latestRunId: runId, title: "Routine worker", status: "idle" });
+        expect((yield* store.listItems(botId)).slice(0, 2)).toMatchObject([
+          { status: "open", setAside: false },
+          { status: "open", setAside: false },
+        ]);
+        expect(yield* store.listThreads(botId)).toMatchObject([
+          { itemId: done, routineId: null },
+          { itemId: aside, routineId: null },
+          { itemId: null, routineId },
+        ]);
+        expect(yield* tool("notebook")).toContain(`for routine #${routineId}`);
+        expect(yield* tool("thread", "list")).toContain(`for routine #${routineId}`);
+      }),
+    ),
+  );
+
+  it.effect("refuses a completed Inbox handoff and identifies its unfinished replacement", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Ops", modelSelection: MODEL });
+        h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
+        const store = h.runtime.existingStore()!;
+        const at = "2000-01-01T00:00:00.000Z";
+        const assign = () =>
+          store.assignFollowUp(
+            botId,
+            {
+              channelId: "example",
+              delegationId: "del-1",
+              conversationId: "conv-1",
+              anchorMessageId: "msg-1",
+              scope: "chain",
+              untilMessageId: null,
+              untilAt: null,
+              linkedThreadIds: [],
+            },
+            "Inbox follow-up",
+            "",
+            at,
+            () => "assigned",
+          );
+        const { itemId } = yield* assign();
+        yield* store.updateItem(botId, itemId, { status: "done" }, at);
+        const start = h.bot.runTool({
+          bot: botId,
+          argv: ["thread", "start", "--project=Repo", `--item=${itemId}`, "Go"],
+          stdin: "",
+        });
+        const blocked = (yield* httpFailure(start)).detail;
+        expect(blocked).toContain(`Inbox follow-up item #${itemId} has ended`);
+        expect(blocked).toContain("--new-item <title>");
+        const replacement = yield* assign();
+        expect((yield* httpFailure(start)).detail).toContain(
+          `unfinished item #${replacement.itemId}`,
+        );
+        expect(yield* store.listThreads(botId)).toEqual([]);
       }),
     ),
   );
@@ -2823,16 +3015,22 @@ describe("bot turns", () => {
           attachmentsDir: h.attachmentsDir,
           attachment: userFiles[1]!,
         })!;
-        yield* tool("thread", "start", "--project=Repo", "--attach", explicitPath, "Ship it");
+        yield* tool(
+          "thread",
+          "start",
+          "--project=Repo",
+          "--new-item=Ship it",
+          "--attach",
+          explicitPath,
+          "Ship it",
+        );
         const launched = h.packets.at(-1)!;
         const [thread] = yield* store.listThreads(botId);
-        const first = yield* store.firstUserWords(thread!.threadId);
-        expect(first).toEqual({
-          messages: [
-            { id: messageId, text: original, attachments: userFiles },
-            { id: expect.any(String), text: "And keep staging." },
-          ],
-        });
+        const first = yield* store.forwardedUserWords(thread!.threadId);
+        expect(first).toEqual([
+          { id: messageId, text: original, attachments: userFiles, createdAt: at },
+          { id: expect.any(String), text: "And keep staging.", createdAt: at },
+        ]);
         expect(launched).toContain(`${original}\n\nAnd keep staging.`);
         expect(launched).not.toContain("Which release?");
         expect(launched).toContain("Keep releases healthy.");
@@ -2862,11 +3060,81 @@ describe("bot turns", () => {
         expect(h.packetAttachments.at(-1)).toMatchObject([
           { name: "announcement.txt", source: { _tag: "pasted-text" } },
         ]);
+        const workThreadId = h.runs[0]!.threadId;
+        const endBotTurn = (reply: string) =>
+          endRun(
+            h,
+            botId,
+            h.runs.findLastIndex((run) => run.threadId === workThreadId),
+            reply,
+          );
+        yield* endBotTurn("Queued the announcement.");
+        yield* TestClock.adjust(1);
+        yield* h.sendAndDrain({ botId, text: "This was never forwarded." });
+        yield* endBotTurn("Noted.");
+        yield* TestClock.adjust(1);
+        h.userMessages.set(thread!.threadId, [
+          {
+            id: "direct",
+            text: "Do the announcement in this thread.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(2),
+            attachments: [],
+          },
+          {
+            id: "notice",
+            text: "Do not include this notice.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(2),
+            notification: {},
+          },
+          {
+            id: "completion",
+            text: "Do not include this completion.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(2),
+            delegatedCompletion: {},
+          },
+          {
+            id: "compaction",
+            text: "Do not include this compaction.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(2),
+            idleCompaction: {},
+          },
+          {
+            id: "system",
+            text: "Do not include this system message.",
+            createdBy: "system",
+            createdAt: DateTime.makeUnsafe(2),
+          },
+        ]);
+        yield* TestClock.adjust(1);
+        yield* h.bot.handBack({ botId, threadId: thread!.threadId });
+        yield* endBotTurn("Ready.");
+        yield* h.sendAndDrain({ botId, text: "Then publish the changelog." });
+        yield* tool("thread", "send", "--fresh", thread!.threadId, "Again");
+        const firstFresh = h.packets.at(-1)!;
+        yield* tool("thread", "send", "--fresh", thread!.threadId, "Again");
+        expect(h.packets.at(-1)).toBe(firstFresh);
+        yield* endBotTurn("Changelog assigned.");
         yield* tool("thread", "send", "--fresh", thread!.threadId, "Again");
         const fresh = h.packets.at(-1)!;
-        expect(fresh).toContain(
-          `When this work was first handed off:\n\n${original}\n\nAnd keep staging.\n\nSince then:\n\nAnnounce it tomorrow.`,
-        );
+        expect(fresh).toBe(firstFresh);
+        const expected = [
+          original,
+          "And keep staging.",
+          "Announce it tomorrow.",
+          "Do the announcement in this thread.",
+          "Then publish the changelog.",
+        ];
+        const positions = expected.map((words) => {
+          expect(fresh.split(words)).toHaveLength(2);
+          return fresh.indexOf(words);
+        });
+        expect(positions).toEqual(positions.toSorted((a, b) => a - b));
+        expect(fresh).not.toContain("This was never forwarded.");
+        expect(fresh).not.toContain("Do not include this");
         expect(fresh).not.toContain("Which release?");
         expect(fresh).not.toContain("Released. Should I announce it?");
         expect(fresh).toContain(note);
@@ -2880,6 +3148,55 @@ describe("bot turns", () => {
           (yield* httpFailure(tool("thread", "start", "--project=Repo", "--context=plan", "Go")))
             .detail,
         ).toContain("Notes and skills are now always included as an index");
+      }),
+    ),
+  );
+
+  it.effect("preserves a legacy thread's first words with no forwarding records", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Ops", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const threadId = "legacy";
+        yield* store.addThread({
+          threadId,
+          botId,
+          projectId: "p",
+          itemId: null,
+          follow: "attention",
+          createdAt: "1970-01-01T00:00:00.000Z",
+          firstUserWords: { messages: [{ id: "old", text: "Keep the original release." }] },
+        });
+        h.userMessages.set(threadId, [
+          {
+            id: "direct-old",
+            text: "Use the old branch.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(1),
+            attachments: [],
+          },
+          {
+            id: "direct-same-text",
+            text: "Keep the original release.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(1),
+            attachments: [],
+          },
+        ]);
+        yield* TestClock.adjust(2);
+        yield* store.updateThread(
+          threadId,
+          { handedBackAt: "1970-01-01T00:00:00.002Z" },
+          "1970-01-01T00:00:00.002Z",
+        );
+        yield* h.bot.runTool({
+          bot: botId,
+          argv: ["thread", "send", "--fresh", threadId, "Continue"],
+          stdin: "",
+        });
+        const fresh = h.packets.at(-1)!;
+        expect(fresh).toMatch(/Keep the original release\.[\s\S]*Use the old branch\./);
+        expect(fresh.split("Keep the original release.")).toHaveLength(3);
       }),
     ),
   );
@@ -2939,7 +3256,7 @@ describe("bot turns", () => {
         const questionId = yield* store.addQuestion({
           botId,
           text: "Start a thread?",
-          argv: ["thread", "start", "--project=Repo", "Old task"],
+          argv: ["thread", "start", "--project=Repo", "--new-item=Old task", "Old task"],
           stdin: "",
           createdAt: "1970-01-01T00:00:00.000Z",
           expiresAt: "2000-01-01T00:00:00.000Z",
@@ -3006,7 +3323,7 @@ describe("bot turns", () => {
         const start = (...flags: string[]) =>
           h.bot.runTool({
             bot: botId,
-            argv: ["thread", "start", "--project=Repo", ...flags, "Go"],
+            argv: ["thread", "start", "--project=Repo", "--new-item=Go", ...flags, "Go"],
             stdin: "",
           });
         yield* start();
@@ -3352,11 +3669,21 @@ describe("thread prompts and attachments", () => {
         const { tool } = yield* setUp(h);
         const code = "Rename `FooView` to `BarView` and keep $(pwd) as is.";
 
-        yield* tool(["thread", "start", "--project=Repo", "-"], code);
+        yield* tool(["thread", "start", "--project=Repo", "--new-item=Test quoting", "-"], code);
         expect(h.packets.at(-1)?.endsWith(`</bot_context>\n\n${code}`)).toBe(true);
-        yield* tool(["thread", "start", "--project=Repo", "--prompt", code]);
+        yield* tool([
+          "thread",
+          "start",
+          "--project=Repo",
+          "--new-item=Test quoting",
+          "--prompt",
+          code,
+        ]);
         expect(h.packets.at(-1)?.endsWith(`</bot_context>\n\n${code}`)).toBe(true);
-        yield* tool(["thread", "start", "--project=Repo", "--message=-"], code);
+        yield* tool(
+          ["thread", "start", "--project=Repo", "--new-item=Test quoting", "--message=-"],
+          code,
+        );
         expect(h.packets.at(-1)?.endsWith(`</bot_context>\n\n${code}`)).toBe(true);
 
         yield* tool(["thread", "send", "t1", "-"], code);
@@ -3393,7 +3720,16 @@ describe("thread prompts and attachments", () => {
         ).toContain("Give the text once");
         expect(
           (yield* httpFailure(
-            tool(["thread", "start", "--project=Repo", "--prompt", "A", "--message", "B"]),
+            tool([
+              "thread",
+              "start",
+              "--project=Repo",
+              "--new-item=Test quoting",
+              "--prompt",
+              "A",
+              "--message",
+              "B",
+            ]),
           )).detail,
         ).toContain("Give the text once");
         expect(h.packets).toHaveLength(sent);
@@ -3420,6 +3756,7 @@ describe("thread prompts and attachments", () => {
             "thread",
             "start",
             "--project=Repo",
+            "--new-item=Review attachments",
             "--attach",
             png,
             `--attach=${notes}`,
@@ -3505,7 +3842,15 @@ describe("thread prompts and attachments", () => {
         expect(h.packets).toHaveLength(sends);
 
         expect(
-          yield* tool(["thread", "start", "--project=Repo", "--attach", report, "Read it"]),
+          yield* tool([
+            "thread",
+            "start",
+            "--project=Repo",
+            "--new-item=Read report",
+            "--attach",
+            report,
+            "Read it",
+          ]),
         ).toContain("started in Repo");
         expect(h.packetAttachments.at(-1)?.[0]).toMatchObject({ name: "report.txt" });
       }),

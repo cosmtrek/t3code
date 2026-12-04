@@ -1,3 +1,4 @@
+import { RegistryContext } from "@effect/atom-react";
 import { parseScopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   EnvironmentId,
@@ -8,6 +9,7 @@ import {
 import type { ForkEvent } from "@t3tools/fork-client/sse";
 import type { BotChatMessage, BotDetail } from "@t3tools/fork-client/bots";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -23,6 +25,7 @@ import { forkRequest } from "../forkApiAccess";
 import { makeThreadFixture } from "../../test-fixtures";
 import { useThreadShell } from "../../state/entities";
 import { useEnvironmentShellStatus } from "../../state/shell";
+import { environmentThreadShells } from "../../state/threads";
 import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFormat";
 import { BotChat } from "./BotsPage";
 import { botComposerDraftId } from "./useBotComposerAttachments";
@@ -721,6 +724,74 @@ it("collapses a user quote until its disclosure is clicked", async () => {
     .not.toBeInTheDocument();
   await quote.click();
   await expect.element(screen.getByText("A second paragraph", { exact: true })).toBeVisible();
+});
+
+it("updates an item's status when its thread shell clears an approval", async () => {
+  const botId = "live-item-bot";
+  const threadId = ThreadId.make("live-item-worker");
+  const thread = makeThreadFixture({
+    id: threadId,
+    environmentId,
+    runtime: null,
+    hasPendingApprovals: true,
+  });
+  const shell = Atom.make(thread);
+  const registry = AtomRegistry.make();
+  const readShell = environmentThreadShells.quietThreadShellAtom;
+  using _shell = vi
+    .spyOn(environmentThreadShells, "quietThreadShellAtom")
+    .mockImplementation((ref) =>
+      ref.environmentId === environmentId && ref.threadId === threadId ? shell : readShell(ref),
+    );
+  setup(botId, {
+    notebook: {
+      items: [
+        {
+          id: 1,
+          title: "Review release",
+          status: "waiting",
+          note: "Check the result",
+          updatedAt: createdAt,
+          setAside: false,
+        },
+      ],
+      threads: [
+        {
+          threadId,
+          itemId: 1,
+          status: "completed",
+          takenOver: false,
+          title: "Release worker",
+          createdAt,
+          follow: "now",
+        },
+      ],
+      routines: [],
+      memory: [],
+    },
+  });
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <RegistryContext.Provider value={registry}>
+      <div className="relative flex h-dvh">
+        <BotChat environmentId={environmentId} botId={botId} />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  const title = screen.getByRole("button", { name: botId, exact: true });
+  await expect.element(title).toBeVisible();
+  if (!document.querySelector("aside")) await title.click();
+  await screen.getByRole("tab", { name: "Items" }).click();
+  const worker = screen.getByRole("button", { name: "Release worker" });
+  await expect.element(worker).toHaveAttribute("aria-description", "Approval");
+  await expect.element(screen.getByText("Needs you", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Next: Check the result")).toBeVisible();
+
+  await act(() => registry.set(shell, { ...thread, hasPendingApprovals: false }));
+
+  await expect.element(worker).toHaveAttribute("aria-description", "Done");
+  await expect.element(screen.getByText("Waiting on others", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Needs you", { exact: true })).not.toBeInTheDocument();
 });
 
 it("counts Done, keeps it open with item and loose thread cards, and one panel width", async () => {

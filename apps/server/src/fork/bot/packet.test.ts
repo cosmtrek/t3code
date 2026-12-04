@@ -77,6 +77,7 @@ describe("wake packet", () => {
       threadId: "linked",
       title: "Prior task",
       itemId: 1,
+      routineId: null,
       botId: "bot",
       projectId: "project",
       follow: "now",
@@ -368,6 +369,14 @@ describe("worker context", () => {
         "- skill deploy (shared) (How to ship): /bots/skills/deploy/SKILL.md",
         "- skill check (90 bytes): /bots/b/workspace/skills/check/SKILL.md",
         "",
+        "End your final reply with a section headed exactly `## Report` (keep that heading as",
+        "is), written in the user's language. Give the status (done, partly done, blocked, or",
+        "needs the user), what changed with links to PRs, commits, or files, what you verified",
+        "and where the evidence is, what remains unverified, decisions you made beyond the",
+        "brief, and any questions the user needs to answer.",
+        "Include a Worth remembering item for durable facts future workers need, such as paths,",
+        "how to test, ownership, or pitfalls. Omit the item if there are none.",
+        "",
         "These files are read-only to you: do not create, edit, or delete anything under /bots/b/workspace.",
         "",
         "</bot_context>",
@@ -377,10 +386,36 @@ describe("worker context", () => {
     );
   });
 
+  it("compresses the oldest fresh history first", () => {
+    const newer = "latest instruction ".repeat(1_000);
+    const message = buildWorkerMessage(
+      "Continue.",
+      [
+        {
+          source: "in the thread",
+          messages: [{ id: "old", text: "a".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS) }],
+        },
+        { source: "bot chat", messages: [{ id: "new", text: newer }] },
+      ],
+      empty,
+    );
+    expect(message).toContain("… (full message in the thread)");
+    expect(message).toContain(newer);
+    expect(message!.length).toBeLessThanOrEqual(PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+  });
+
   it("omits empty sections and skips the block for a plain send with no user messages", () => {
     expect(buildWorkerMessage("Go.", [], empty)).toBe(
       [
         '<bot_context readonly="true">',
+        "",
+        "End your final reply with a section headed exactly `## Report` (keep that heading as",
+        "is), written in the user's language. Give the status (done, partly done, blocked, or",
+        "needs the user), what changed with links to PRs, commits, or files, what you verified",
+        "and where the evidence is, what remains unverified, decisions you made beyond the",
+        "brief, and any questions the user needs to answer.",
+        "Include a Worth remembering item for durable facts future workers need, such as paths,",
+        "how to test, ownership, or pitfalls. Omit the item if there are none.",
         "",
         "These files are read-only to you: do not create, edit, or delete anything under /bots/b/workspace.",
         "",

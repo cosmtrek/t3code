@@ -19,6 +19,7 @@ import {
   ThreadId,
   type ChatAttachment,
   type ModelSelection,
+  type OrchestrationV2ConversationMessage,
   type RuntimeMode,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -59,6 +60,7 @@ import { buildWorkerMessage, contextFill, FRESH_AT, renderNotebook } from "./pac
 import { describeSchedule, nextDueAt, parseSchedule } from "./routines.ts";
 import {
   connectorSettings,
+  followUpKey,
   type FollowUp,
   type Item,
   type ItemStatus,
@@ -76,6 +78,8 @@ const READ_CHARS = 1_500;
 const TEXT_FLAGS = ["prompt", "message"];
 
 const ROUTINE_FLAGS: FlagSpec = { values: ["title", "daily", "weekdays", "every"] };
+const THREAD_CONTAINER_FLAGS = ["item", "new-item", "routine"];
+const THREAD_CONTAINER_USAGE = "--item <id>, --new-item <title>, or --routine <id>";
 /**
  * The flags each command takes. Elsewhere any other `--word` is text, so a note that mentions
  * `--dry-run` is kept whole; commands without an entry take only text. The thread commands are
@@ -89,7 +93,16 @@ const FLAGS: Readonly<Record<string, FlagSpec>> = {
   "routine add": ROUTINE_FLAGS,
   "routine edit": ROUTINE_FLAGS,
   "thread start": {
-    values: [...TEXT_FLAGS, "attach", "project", "item", "follow", "provider", "model", "title"],
+    values: [
+      ...TEXT_FLAGS,
+      "attach",
+      "project",
+      ...THREAD_CONTAINER_FLAGS,
+      "follow",
+      "provider",
+      "model",
+      "title",
+    ],
     lists: ["attach"],
     booleans: ["worktree"],
     strict: true,
@@ -124,10 +137,13 @@ export const HELP = `t3bot <command> - everything you do goes through these.
                                  one fact you found per note, ${MEMORY_BYTES} bytes in all;
                                  how you should act is a rule for your role, not memory
 
-  thread start --project <path|name|id> [--item <id>] [--follow now|attention|routine]
+  thread start --project <path|name|id> (--item <id> | --new-item <title> | --routine <id>)
+               [--follow now|attention|routine]
                [--worktree] [--provider <instance>] [--model <model>] [--title t]
                [--attach <file>]... <prompt> | - | --prompt-file <file>
                runs on {threadModel} unless you pass --provider and --model
+               choose exactly one: continue an item, create an open item for a new goal
+               with a title in the user's language, or name the routine this work serves
                starts a thread that works for you; it wakes you as --follow says:
                now = when it stops, attention (default) = when it fails or needs someone,
                routine = never, read it on your next routine
@@ -190,8 +206,11 @@ export function parseArgs(
     if (name !== undefined && spec.booleans?.includes(name) && inline === undefined) {
       flags.set(name, "true");
     } else if (name !== undefined && spec.values?.includes(name)) {
-      const value = inline ?? argv[index + 1] ?? "";
-      if (inline === undefined) index += 1;
+      const next = argv[index + 1];
+      const missingContainerValue =
+        spec.strict && THREAD_CONTAINER_FLAGS.includes(name) && next?.startsWith("--");
+      const value = inline ?? (missingContainerValue ? "" : (next ?? ""));
+      if (inline === undefined && !missingContainerValue) index += 1;
       const earlier = spec.lists?.includes(name) ? flags.get(name) : undefined;
       flags.set(name, earlier === undefined ? value : `${earlier},${value}`);
       all.set(name, [...(all.get(name) ?? []), value]);
@@ -308,12 +327,14 @@ const workerAttachmentFiles = Effect.fn("ForkBot.workerAttachmentFiles")(functio
 ) {
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
-  const files = [...explicit];
-  const seenPaths = new Set(files.map((file) => file.path));
+  const picked: AttachmentFile[] = [];
+  const seenPaths = new Set(explicit.map((file) => file.path));
   const seenIds = new Set<ChatAttachment["id"]>();
   const omitted: string[] = [];
-  for (const { messages } of userWords) {
-    for (const message of messages) {
+  // Messages are picked newest first, so a fresh send over the attachment limit drops the oldest files.
+  for (const { messages } of userWords.toReversed()) {
+    for (const message of messages.toReversed()) {
+      const own: AttachmentFile[] = [];
       for (const attachment of message.attachments ?? []) {
         if (seenIds.has(attachment.id)) continue;
         seenIds.add(attachment.id);
@@ -329,17 +350,20 @@ const workerAttachmentFiles = Effect.fn("ForkBot.workerAttachmentFiles")(functio
         if (path !== null && seenPaths.has(path)) continue;
         if (
           path === null ||
-          getProviderAttachmentLimitError([...files, attachment]) !== undefined
+          getProviderAttachmentLimitError([...explicit, ...own, ...picked, attachment]) !==
+            undefined
         ) {
           omitted.push(attachment.name);
           continue;
         }
         const { id: _id, ...file } = attachment;
-        files.push({ ...file, path });
+        own.push({ ...file, path });
         seenPaths.add(path);
       }
+      picked.unshift(...own);
     }
   }
+  const files = [...explicit, ...picked];
   return {
     files,
     notice:
@@ -499,6 +523,25 @@ const routineCommand = Effect.fn("ForkBot.routineCommand")(function* (
   return `Routine ${id} updated.`;
 });
 
+const threadUserMessages = Effect.fn("ForkBot.threadUserMessages")(function* (
+  projectId: string,
+  threadId: string,
+) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const { messages } = yield* threads.getProjectThreadRecords(
+    { projectId: ProjectId.make(projectId), threadId: ThreadId.make(threadId) },
+    ["messages"],
+    { messageRoles: ["user"] },
+  );
+  return messages;
+});
+
+const isDirectUserMessage = (message: OrchestrationV2ConversationMessage) =>
+  message.createdBy === "user" &&
+  message.notification === undefined &&
+  message.delegatedCompletion === undefined &&
+  message.idleCompaction === undefined;
+
 /**
  * A thread is the user's once they type in it after the bot last had it; messages T3 writes with
  * the user role do not count.
@@ -508,15 +551,10 @@ const takenOverByUser = Effect.fn("ForkBot.takenOverByUser")(function* (
   threadId: string,
   handedBackAt: string | null,
 ) {
-  const threads = yield* ThreadManagement.ThreadManagementService;
-  const records = yield* threads
-    .getProjectThreadRecords(
-      { projectId: ProjectId.make(projectId), threadId: ThreadId.make(threadId) },
-      ["messages"],
-      { messageRoles: ["user"] },
-    )
-    .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
-  const latest = records.messages
+  const messages = yield* threadUserMessages(projectId, threadId).pipe(
+    Effect.orElseSucceed(() => []),
+  );
+  const latest = messages
     .toSorted(
       (left, right) =>
         DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
@@ -526,10 +564,7 @@ const takenOverByUser = Effect.fn("ForkBot.takenOverByUser")(function* (
     latest !== undefined &&
     (handedBackAt === null ||
       DateTime.toEpochMillis(latest.createdAt) > Date.parse(handedBackAt)) &&
-    latest.createdBy === "user" &&
-    latest.notification === undefined &&
-    latest.delegatedCompletion === undefined &&
-    latest.idleCompaction === undefined
+    isDirectUserMessage(latest)
   );
 });
 
@@ -743,7 +778,7 @@ export const makeToolOperations = ({
             : items
                 .map(
                   (item) =>
-                    `#${item.id} [${item.status}${item.setAside ? ", set aside" : ""}] ${item.title}${item.note ? ` - ${item.note}` : ""}`,
+                    `#${item.id} [${item.status}${item.setAside ? ", set aside" : ""}${item.titlePending ? ", title pending" : ""}] ${item.title}${item.note ? ` - ${item.note}` : ""}`,
                 )
                 .join("\n");
         }
@@ -868,6 +903,47 @@ export const makeToolOperations = ({
     );
   });
 
+  const freshUserWords = Effect.fn("ForkBot.freshUserWords")(function* (
+    owned: OwnedThread,
+    current: Effect.Success<ReturnType<typeof currentUserWords>>,
+  ) {
+    const store = yield* (yield* BotRuntime).store;
+    const legacy = yield* store.firstUserWords(owned.threadId);
+    const forwarded = yield* store.forwardedUserWords(owned.threadId);
+    const inThread = yield* threadUserMessages(owned.projectId, owned.threadId).pipe(
+      Effect.mapError(
+        (cause) => new BotOperationError({ stage: "read-worker-user-messages", cause }),
+      ),
+    );
+
+    const entries = [
+      ...[...forwarded, ...(current?.messages ?? [])].map((message) => ({
+        message,
+        at: Date.parse(message.createdAt),
+        source: "bot chat" as const,
+      })),
+      ...inThread.filter(isDirectUserMessage).map(({ id, text, attachments, createdAt }) => ({
+        message: { id, text, attachments },
+        at: DateTime.toEpochMillis(createdAt),
+        source: "in the thread" as const,
+      })),
+    ].sort((left, right) => left.at - right.at);
+
+    const seen = new Set<string>();
+    const history: WorkerUserWords[] = [];
+    // Legacy first handoffs have no per-message timestamps and precede the worker transcript.
+    const first = (legacy?.messages ?? []).map((message) => ({
+      message,
+      source: "bot chat" as const,
+    }));
+    for (const { message, source } of [...first, ...entries]) {
+      if (seen.has(message.id)) continue;
+      seen.add(message.id);
+      history.push({ source, messages: [message] });
+    }
+    return history;
+  });
+
   /** Launches a thread the bot starts, under the id it already owns. */
   const launchOwned = Effect.fn("ForkBot.launchOwned")(function* (
     commandId: CommandId,
@@ -925,12 +1001,30 @@ export const makeToolOperations = ({
         : notebook.threads
             .map(
               (thread) =>
-                `${thread.threadId} "${thread.title ?? "untitled"}"${thread.itemId === null ? "" : ` for #${thread.itemId}`} (follow ${thread.follow})`,
+                `${thread.threadId} "${thread.title ?? "untitled"}"${thread.itemId === null ? "" : ` for #${thread.itemId}`}${thread.routineId === null ? "" : ` for routine #${thread.routineId}`} (follow ${thread.follow})`,
             )
             .join("\n");
     }
 
     if (sub === "start") {
+      const containers = THREAD_CONTAINER_FLAGS.flatMap((name) => parsed.all.get(name) ?? []);
+      if (containers.length === 0) {
+        const open = (yield* store.listItems(botId)).filter(
+          (item) => item.status !== "done" && !item.setAside,
+        );
+        const items = open.map((item) => `#${item.id} ${JSON.stringify(item.title)}`).join("\n");
+        return yield* fail(
+          `Choose exactly one: ${THREAD_CONTAINER_USAGE}.\nOpen items:\n${items || "(none)"}`,
+        );
+      }
+      if (containers.length > 1)
+        return yield* fail(`Choose exactly one: ${THREAD_CONTAINER_USAGE}.`);
+      const item = flags.get("item");
+      const itemId = item === undefined ? null : yield* idOf(item, "item");
+      const newItemTitle = flags.get("new-item")?.trim();
+      if (newItemTitle === "") return yield* fail("Give --new-item a title.");
+      const routine = flags.get("routine");
+      const routineId = routine === undefined ? null : yield* idOf(routine, "routine");
       const prompt = yield* threadText(rest, flags, stdin);
       if (prompt === "") return yield* fail("Give the thread its task.");
       const firstUserWords = yield* currentUserWords(call);
@@ -939,13 +1033,6 @@ export const makeToolOperations = ({
       if (!["now", "attention", "routine"].includes(follow)) {
         return yield* fail("--follow is now, attention or routine.");
       }
-      const item = flags.get("item");
-      const itemId = item === undefined ? null : yield* idOf(item, "item");
-      const currentItem =
-        itemId === null
-          ? null
-          : (yield* store.listItems(botId)).find((candidate) => candidate.id === itemId);
-      if (currentItem === undefined) return yield* fail(`You have no item #${itemId}.`);
       const wanted = flags.get("project")?.trim() ?? "";
       if (wanted === "") return yield* fail("Name the project with --project.");
       const projects = (yield* (yield* Project.ProjectService)
@@ -974,52 +1061,98 @@ export const makeToolOperations = ({
       const userWords = firstUserWords === null ? [] : [firstUserWords];
       return yield* runtime.threadStartLock.withPermit(
         Effect.gen(function* () {
-          const context = yield* workerContext(
-            botId,
-            currentItem,
-            currentItem === null ? [] : yield* store.listThreads(botId),
-          );
-          const message = yield* workerMessage(prompt, userWords, context);
-          const forwarded = yield* workerAttachmentFiles(files, userWords);
-          const attachments = yield* stageAttachments(forwarded.files);
+          const currentItem =
+            itemId === null
+              ? null
+              : (yield* store.listItems(botId)).find((candidate) => candidate.id === itemId);
+          if (currentItem === undefined) return yield* fail(`You have no item #${itemId}.`);
+          if (currentItem?.status === "done" && currentItem.followUp) {
+            const ref = currentItem.followUp;
+            const current = (yield* store.listFollowUps(ref.channelId)).find(
+              ({ item }) =>
+                item.status !== "done" &&
+                item.followUp &&
+                followUpKey(item.followUp) === followUpKey(ref),
+            );
+            return yield* fail(
+              `Inbox follow-up item #${itemId} has ended. Use --new-item <title> for new work.${
+                current
+                  ? ` This handoff has an unfinished item #${current.item.id}${current.botId === botId ? `; use --item ${current.item.id} to continue it.` : " owned by another bot."}`
+                  : ""
+              }`,
+            );
+          }
+          if (
+            routineId !== null &&
+            !(yield* store.listRoutines(botId)).some(({ id }) => id === routineId)
+          ) {
+            return yield* fail(`You have no routine #${routineId}.`);
+          }
+          const reopenedItem =
+            currentItem !== null && (currentItem.status === "done" || currentItem.setAside)
+              ? { ...currentItem, status: "open" as const, setAside: false }
+              : null;
+          const earlier = currentItem === null ? [] : yield* store.listThreads(botId);
           const commandId = CommandId.make(newId("fork-bot"));
           const threadId = ThreadId.make(commandId);
           // Owned before it launches: a run that ends at once is still reported.
-          yield* store.addThread({
-            threadId,
-            botId,
-            projectId: project.id,
-            itemId,
+          const newItem = yield* store.addThread(
+            {
+              threadId,
+              botId,
+              projectId: project.id,
+              itemId,
+              routineId,
+              follow,
+              createdAt: yield* nowIso,
+            },
             firstUserWords,
-            follow,
-            createdAt: yield* nowIso,
-          });
+            newItemTitle,
+          );
           runtime.ownedThreads.set(threadId, botId);
-          yield* launchOwned(
-            commandId,
-            threadId,
-            project.id,
-            modelSelection,
-            bot.settings.runtimeMode,
-            prompt,
-            message,
-            flags,
-            attachments,
-          ).pipe(
+          const notice = yield* Effect.gen(function* () {
+            const context = yield* workerContext(
+              botId,
+              newItem ?? reopenedItem ?? currentItem,
+              earlier,
+            );
+            const message = yield* workerMessage(prompt, userWords, context);
+            const forwarded = yield* workerAttachmentFiles(files, userWords);
+            const attachments = yield* stageAttachments(forwarded.files);
+            yield* launchOwned(
+              commandId,
+              threadId,
+              project.id,
+              modelSelection,
+              bot.settings.runtimeMode,
+              prompt,
+              message,
+              flags,
+              attachments,
+            );
+            return forwarded.notice;
+          }).pipe(
             Effect.onError(() =>
               Effect.gen(function* () {
-                yield* store.removeThread(threadId, yield* nowIso);
+                yield* store.removeThread(threadId, yield* nowIso, newItem !== null);
                 runtime.ownedThreads.delete(threadId);
               }).pipe(Effect.orDie),
             ),
           );
-          if (itemId !== null) yield* store.updateItem(botId, itemId, {}, yield* nowIso);
+          if (currentItem !== null) {
+            yield* store.updateItem(
+              botId,
+              currentItem.id,
+              reopenedItem === null ? {} : { status: reopenedItem.status },
+              yield* nowIso,
+            );
+          }
           runtime.publish(botId, follow === "now" ? undefined : "profile");
-          return `Thread ${threadId} started in ${project.title}. ${
+          return `Thread ${threadId} started in ${project.title}.${newItem === null ? "" : ` Opened item #${newItem.id}: ${newItem.title}.`} ${
             follow === "now"
               ? "It will wake you when it stops; meanwhile the chat shows the user its progress. End your turn now, with NO_REPLY unless you have more to tell them."
               : `It will wake you ${follow === "attention" ? "if it fails or needs someone" : "never; read it on a routine"}. End your turn now.`
-          }${forwarded.notice}`;
+          }${notice}`;
         }),
       );
     }
@@ -1043,13 +1176,11 @@ export const makeToolOperations = ({
       const files = yield* attachmentFiles(attachPaths);
       if (text === "" && files.length === 0) return yield* fail("Write the message.");
       const fresh = flags.has("fresh");
-      const first = fresh ? yield* store.firstUserWords(threadId) : null;
-      const userWords: WorkerUserWords[] = first === null ? [] : [first];
-      if (current !== null) {
-        const firstIds = new Set(first?.messages.map((message) => message.id));
-        const messages = current.messages.filter((message) => !firstIds.has(message.id));
-        if (messages.length > 0) userWords.push({ ...current, messages });
-      }
+      const userWords = fresh
+        ? yield* freshUserWords(owned, current)
+        : current === null
+          ? []
+          : [current];
       const item =
         !fresh || owned.itemId === null
           ? null
@@ -1085,6 +1216,7 @@ export const makeToolOperations = ({
             (cause) => new BotOperationError({ stage: "send-to-owned-thread", cause }),
           ),
         );
+      if (current !== null) yield* store.recordForwardedUserWords(threadId, current);
       if (fresh) return `Sent (${sent.delivery}), on a clean context.${forwarded.notice}`;
       const fill = yield* threadContext(owned.projectId, threadId);
       const status = `Sent (${sent.delivery}).${forwarded.notice}`;

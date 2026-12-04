@@ -1,14 +1,18 @@
 import {
   enabledBotConnectors,
   partitionBotNotebook,
+  type BotNotebookThreadLiveState,
   type BotProfile,
 } from "@t3tools/fork-client/bots";
 import { invalidatesBot, type ForkEvent } from "@t3tools/fork-client/sse";
 
 export type BotNotebookTab = "items" | "library" | "profile";
 
-export function botNotebookView(profile: BotProfile) {
-  const work = partitionBotNotebook(profile.notebook);
+export function botNotebookView(
+  profile: BotProfile,
+  liveStates?: ReadonlyMap<string, BotNotebookThreadLiveState>,
+) {
+  const work = partitionBotNotebook(profile.notebook, liveStates);
   return {
     ...work,
     routineCount: profile.notebook.routines.length,

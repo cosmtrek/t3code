@@ -1,17 +1,26 @@
+import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
+  BOT_NOTEBOOK_ITEM_LABELS,
   botNotebookThreadState,
   botNotePath,
   canReopenBotItem,
   botScheduleLabel,
+  formatBotNotebookRunDuration,
+  isBotNotebookThreadWorking,
   type BotNotebook,
   type BotNotebookCard,
+  type BotNotebookThreadLiveState,
+  type BotNotebookThreadStatus,
   type BotNoteKind,
   type BotProfile,
 } from "@t3tools/fork-client/bots";
 import { invalidatesBot } from "@t3tools/fork-client/sse";
+import { Atom } from "effect/reactivity";
 import { useRef, useState, type ReactNode } from "react";
 import { Alert, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -28,12 +37,16 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
 import { Inspector } from "../../features/layout/AdaptiveWorkspaceLayout";
 import { SettingsSection } from "../../features/settings/components/SettingsSection";
+import { resolveThreadListV2RowStatus } from "../../features/threads/threadListV2";
+import { STATUS_LABEL_BY_STATUS } from "../../features/threads/thread-list-v2-items";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { cn } from "../../lib/cn";
+import { useNowMinuteMs } from "../../lib/clock";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { relativeTime } from "../../lib/time";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { environmentThreadShells } from "../../state/threads";
 import { forkRequest } from "../forkApi";
 import { useForkResource } from "../useForkResource";
 import { useListedBotName } from "./botListings";
@@ -135,6 +148,7 @@ function BotNotebookScreen({
       ) : null}
       {profile.data ? (
         <NotebookSections
+          environmentId={environmentId}
           profile={profile.data}
           disabled={pending || !canOperate}
           error={actionError}
@@ -323,7 +337,31 @@ type NotebookActionError = {
   readonly message: string;
 };
 
+const emptyNotebookThreadStates = Atom.make(new Map<string, BotNotebookThreadLiveState>());
+const notebookThreadStates = Atom.family((key: string) => {
+  const [environmentId, threadIds] = JSON.parse(key) as [EnvironmentId, string[]];
+  return Atom.make((get) => {
+    const states = new Map<string, BotNotebookThreadLiveState>();
+    for (const id of threadIds) {
+      const shell = get(
+        environmentThreadShells.quietThreadShellAtom(
+          scopeThreadRef(environmentId, ThreadId.make(id)),
+        ),
+      );
+      if (shell) {
+        states.set(id, {
+          status: resolveThreadListV2RowStatus(shell),
+          startedAt: resolveThreadWorkingStartedAt(shell),
+          updatedAt: shell.updatedAt,
+        });
+      }
+    }
+    return states;
+  });
+});
+
 function NotebookSections({
+  environmentId,
   profile,
   disabled,
   error,
@@ -331,6 +369,7 @@ function NotebookSections({
   onOpenThread,
   onOpenFile,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly profile: BotProfile;
   readonly disabled: boolean;
   readonly error: NotebookActionError | null;
@@ -338,9 +377,19 @@ function NotebookSections({
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenFile: (file: NotebookFile) => void;
 }) {
-  const view = botNotebookView(profile);
   const [tab, setTab] = useState<BotNotebookTab>("items");
   const [doneExpanded, setDoneExpanded] = useState(false);
+  const liveStates = useAtomValue(
+    tab === "items" && profile.notebook.threads.length > 0
+      ? notebookThreadStates(
+          JSON.stringify([
+            environmentId,
+            profile.notebook.threads.map((thread) => thread.threadId),
+          ]),
+        )
+      : emptyNotebookThreadStates,
+  );
+  const view = botNotebookView(profile, liveStates);
   const errorInSection = error !== null && botNotebookErrorInSection(view, tab, error.type);
   const sectionError = (type: BotNotebookAction["type"]) =>
     errorInSection && error.type === type ? error.message : null;
@@ -350,7 +399,13 @@ function NotebookSections({
       <SegmentedControl options={NOTEBOOK_TABS} selected={tab} onSelect={setTab} role="tab" />
       {error && !errorInSection ? <NotebookError message={error.message} /> : null}
       {tab === "items" ? (
-        <ItemsTab {...props} doneExpanded={doneExpanded} onDoneExpandedChange={setDoneExpanded} />
+        <ItemsTab
+          {...props}
+          environmentId={environmentId}
+          liveStates={liveStates}
+          doneExpanded={doneExpanded}
+          onDoneExpandedChange={setDoneExpanded}
+        />
       ) : tab === "library" ? (
         <LibraryTab notes={profile.notes} onOpenFile={onOpenFile} />
       ) : (
@@ -369,6 +424,8 @@ type TabProps = {
 };
 
 function ItemsTab({
+  environmentId,
+  liveStates,
   view,
   disabled,
   onAction,
@@ -377,6 +434,8 @@ function ItemsTab({
   doneExpanded,
   onDoneExpandedChange,
 }: TabProps & {
+  readonly environmentId: EnvironmentId;
+  readonly liveStates: ReadonlyMap<string, BotNotebookThreadLiveState>;
   readonly doneExpanded: boolean;
   readonly onDoneExpandedChange: (expanded: boolean) => void;
 }) {
@@ -388,6 +447,8 @@ function ItemsTab({
   ) : null;
   const reopenError = sectionError("reopen");
   const cardProps = {
+    environmentId,
+    liveStates,
     disabled,
     onOpenThread,
     onHandBack: (threadId: string) => onAction({ type: "handback", threadId }),
@@ -464,12 +525,16 @@ const cardKey = (card: BotNotebookCard) =>
 /** As on desktop: an item with the threads it ran, or a thread of no item, on one card. */
 function WorkCard({
   card,
+  environmentId,
+  liveStates,
   disabled,
   onOpenThread,
   onHandBack,
   onReopen,
 }: {
   readonly card: BotNotebookCard;
+  readonly environmentId: EnvironmentId;
+  readonly liveStates: ReadonlyMap<string, BotNotebookThreadLiveState>;
   readonly disabled: boolean;
   readonly onOpenThread: (threadId: string) => void;
   readonly onHandBack: (threadId: string) => void;
@@ -479,6 +544,8 @@ function WorkCard({
     <ThreadRow
       key={thread.threadId}
       thread={thread}
+      environmentId={environmentId}
+      liveState={liveStates.get(thread.threadId)}
       disabled={disabled}
       onOpen={onOpenThread}
       onHandBack={onHandBack}
@@ -487,11 +554,18 @@ function WorkCard({
   if (card.kind === "thread") {
     return (
       <SettingsSection>
-        <View className="px-4 py-1.5">{renderThread(card.thread)}</View>
+        <View className="px-4 py-1.5">
+          {card.routineTitle === undefined ? null : (
+            <Text numberOfLines={1} className="text-xs text-foreground-muted">
+              {card.routineTitle}
+            </Text>
+          )}
+          {renderThread(card.thread)}
+        </View>
       </SettingsSection>
     );
   }
-  const { item, threads } = card;
+  const { item, status, threads } = card;
   const settled = item.status === "done" || item.setAside;
   return (
     <SettingsSection>
@@ -506,9 +580,18 @@ function WorkCard({
           >
             {item.title}
           </Text>
-          {!settled && item.status === "waiting" ? (
-            <Text className="rounded-md bg-warning px-1.5 py-0.5 font-t3-medium text-xs text-warning-foreground">
-              Waiting
+          {status ? (
+            <Text
+              className={cn(
+                "text-xs",
+                status === "needs-you"
+                  ? "rounded-md bg-warning px-1.5 py-0.5 font-t3-medium text-warning-foreground"
+                  : status === "in-progress"
+                    ? "text-adaptive-sky-600-400"
+                    : "text-foreground-muted",
+              )}
+            >
+              {BOT_NOTEBOOK_ITEM_LABELS[status]}
             </Text>
           ) : null}
           {item.setAside && item.status !== "done" ? (
@@ -526,7 +609,7 @@ function WorkCard({
             />
           ) : null}
         </View>
-        {!settled && item.note ? <ClampedNote key={item.note} text={item.note} /> : null}
+        {!settled && item.note ? <ClampedNote key={item.note} text={`Next: ${item.note}`} /> : null}
         {threads.length > 0 ? <View>{threads.map(renderThread)}</View> : null}
       </View>
     </SettingsSection>
@@ -727,22 +810,74 @@ const THREAD_STATUS = {
   active: { symbol: "circle.inset.filled", tint: "accent-adaptive-blue-600-400", label: "working" },
   stopped: { symbol: "exclamationmark.circle", tint: "accent-danger-foreground", label: "stopped" },
   finished: { symbol: "checkmark.circle", tint: "accent-icon-subtle", label: "finished" },
+  ready: { symbol: "checkmark.circle", tint: "accent-adaptive-emerald-700-300", label: "Done" },
 } as const;
 
-/** Its state as an icon on the left edge, its title, and when it started on the right. */
+const LIVE_THREAD_STATUS_LABELS = {
+  approval: "Approval",
+  input: "Input",
+  request: "Request",
+  working: "Working",
+  waiting: "Waiting",
+  failed: "Failed",
+  limited: "Limited",
+} as const;
+
+function threadPresentation(state: BotNotebookThreadStatus | "takenOver") {
+  if (
+    state === "active" ||
+    state === "stopped" ||
+    state === "finished" ||
+    state === "ready" ||
+    state === "takenOver"
+  ) {
+    return THREAD_STATUS[state];
+  }
+  const nativeState = state === "preparing" ? "working" : state;
+  const appearance = STATUS_LABEL_BY_STATUS[nativeState];
+  return appearance === undefined
+    ? THREAD_STATUS.ready
+    : {
+        symbol: appearance.icon,
+        tint: appearance.iconTintClassName,
+        label: LIVE_THREAD_STATUS_LABELS[nativeState],
+      };
+}
+
+function ThreadRunDuration({
+  startedAt,
+  environmentId,
+}: {
+  readonly startedAt: string;
+  readonly environmentId: EnvironmentId;
+}) {
+  const now = toServerClock(environmentId, useNowMinuteMs());
+  return (
+    <Text className="text-xs text-foreground-muted tabular-nums opacity-70">
+      {formatBotNotebookRunDuration(startedAt, now)}
+    </Text>
+  );
+}
+
 function ThreadRow({
   thread,
+  environmentId,
+  liveState,
   disabled,
   onOpen,
   onHandBack,
 }: {
   readonly thread: NotebookThread;
+  readonly environmentId: EnvironmentId;
+  readonly liveState: BotNotebookThreadLiveState | undefined;
   readonly disabled: boolean;
   readonly onOpen: (threadId: string) => void;
   readonly onHandBack: (threadId: string) => void;
 }) {
-  const state = botNotebookThreadState(thread.status);
-  const status = THREAD_STATUS[thread.takenOver ? "takenOver" : state];
+  const state = liveState?.status ?? botNotebookThreadState(thread.status);
+  const working = isBotNotebookThreadWorking(state);
+  const status = threadPresentation(thread.takenOver ? "takenOver" : state);
+  const startedAt = working ? liveState?.startedAt : null;
   const title = thread.title ?? "Untitled thread";
   return (
     <View className="flex-row items-center gap-2">
@@ -757,12 +892,16 @@ function ThreadRow({
           numberOfLines={1}
           className={cn(
             "min-w-0 flex-1 text-sm",
-            state === "active" ? "text-foreground" : "text-foreground-muted",
+            working ? "text-foreground" : "text-foreground-muted",
           )}
         >
           {title}
         </Text>
-        {thread.takenOver ? null : <Age at={thread.createdAt} />}
+        {thread.takenOver ? null : startedAt ? (
+          <ThreadRunDuration startedAt={startedAt} environmentId={environmentId} />
+        ) : (
+          <Age at={thread.createdAt} />
+        )}
       </Pressable>
       {thread.takenOver ? (
         <Button

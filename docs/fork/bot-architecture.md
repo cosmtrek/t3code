@@ -108,8 +108,9 @@ bots/
 scope, paused, and per [connector](./bot-connectors.md) instance whether it is on, its
 write permissions, and the kind's own settings, for a chat channel the signature and whether it
 wakes on mentions), `items`
-(status, next step, waiting on, last touched, set aside), `routines` (schedule, prompt, next due), `memory` (one row per note; their total is
-capped at 4 KB), `threads` (thread id, bot, item, follow-up mode,
+(status, next step, waiting on, last touched, set aside, and whether an Inbox assignment's title
+is still provisional), `routines` (schedule, prompt, next due), `memory` (one row per note; their
+total is capped at 4 KB), `threads` (thread id, bot, its item or routine, follow-up mode,
 role `work` or `worker`, handed-back marker), `chat` (the bot's conversation with the user),
 `questions` (pending asks, the exact action each one would run, and when it expires), `queue` (events not yet
 given to a turn), `turns` (the running turn's run id and its packet), and `mentions`
@@ -121,11 +122,16 @@ user edit queues a `notebook.edited` event so the next turn sees it.
 ### Events into a bot
 
 `events.ts` reduces everything to one internal type, `BotEvent`, and writes it to the owning
-bot's `queue`. Nothing here starts a turn; `wake.ts` decides.
+bot's `queue` and leaves wake decisions to `wake.ts`.
+
+A stopped event quotes the final reply's `## Report` section, up to 2,000 characters. If the
+reply has no report, the event keeps the 800-character reply excerpt and tells the bot to read
+the thread. The bot checks the report against the task's completion criteria and passes on
+unverified work and questions for the user.
 
 | Source                                                                             | Becomes                                                  |
 | ---------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `run.updated` to a terminal status on a bot's worker thread                        | `thread.stopped`, carrying the thread's last message     |
+| `run.updated` to a terminal status on a bot's worker thread                        | `thread.stopped`, carrying the worker's report           |
 | a pending approval or user-input request on a bot's thread                         | `thread.needs` (always wakes)                            |
 | `thread.pull-request-synced`, `thread.pull-request-link-updated` on a bot's thread | `thread.pr` (by follow-up mode)                          |
 | a message from the user on a bot's thread (see Ownership)                          | ownership moves to the user; no wake                     |
@@ -238,9 +244,10 @@ any outstanding questions, stale items, recent chat, events, and new user messag
 A continuing session gets only the sections that changed, explicit empty values when a section
 clears, and the current turn's inputs.
 
-The routine list in the packet shows schedules and titles. A due event carries the prompt as it
-was when the routine fired, and `routine list` shows the current prompt. Thread completion events
-give a short excerpt of the last reply. Use `thread read <id>` for the full reply.
+The routine list in the packet shows schedules and titles. A due event carries the routine ID and
+the prompt as it was when the routine fired, and `routine list` shows the current prompt. Thread
+completion events quote the worker's Report. The bot uses `thread read <id>` if the Report is cut
+and distills the durable findings from its Worth remembering item into memory, notes, or skills.
 
 Bots write their own skills with their shell, as they write notes; the user does not pick them.
 The packet lists each skill's name, description, and path, the bot's own before shared ones, and
@@ -267,7 +274,8 @@ t3bot memory add <text> | edit <id> <text> | remove <id>
                                         one note at a time, 4 KB in total
 t3bot role add <rule>                   one rule appended to the role
 t3bot role edit -                       whole role via stdin
-t3bot thread start --item N --project P --follow now|attention|routine
+t3bot thread start --project P (--item N | --new-item T | --routine N)
+                   [--follow now|attention|routine]
                    [--worktree] [--provider I] [--model M] [--title T]
                    [--attach <file>]... <text> | - | --prompt-file <file>
 t3bot thread send [--fresh] [--attach <file>]... <thread>
@@ -277,6 +285,11 @@ t3bot thread read <thread> [--page]     any thread in scope, paged
 t3bot <instance> <operation> …         a connector, such as a chat channel by its id:
                                         lark unread | list | read | send; see bot-connectors.md
 ```
+
+Each worker starts under one item or routine. The bot names the routine explicitly because a wake
+can combine routine events and user requests. Existing unlinked workers remain usable. Starting
+work on a done or set-aside item reopens it, except for a completed Inbox follow-up, whose state
+belongs to the Inbox handoff.
 
 `thread send --fresh` starts the worker on a clean provider session in the same thread
 (`freshContext`), so a long-running worker never compacts: its folder, branch, PR links, and
@@ -291,18 +304,24 @@ bot's text:
 
 | Part            | Holds                                                                                      |
 | --------------- | ------------------------------------------------------------------------------------------ |
-| User's words    | The user messages that woke this turn, verbatim, with their attachments                    |
+| User's words    | User messages and their attachments, including the worker's history on fresh sends         |
 | Item            | The item and its latest three earlier threads, with titles and last replies clipped        |
 | Role            | The whole role. Rules about how the bot hands off work do not apply to the worker          |
 | Memory          | The bot's memory, in full                                                                  |
 | Reference files | An index of the bot's notes and skills with absolute paths. The worker reads what it needs |
 
-The user's words of the first handoff are kept on the thread, so a `--fresh` send carries them
-again beside any new ones. A plain `thread send` carries only the user's words of the turn that
-sent it, if a user message woke that turn; the worker's session already holds the rest. The bot's
-own text is the goal, what done looks like, and suggestions the worker may overrule; anything the
-user did not say belongs in the suggestions. The bot's token and CLI are never passed, and the
-worker is told not to write under the bot's workspace.
+A fresh send combines the original user messages forwarded to this thread with the user's direct
+messages in the thread, ordered by time and deduplicated by message ID. It shortens older messages
+first if the prompt exceeds the input limit. Threads created before forwarding was tracked still
+include their stored first handoff and direct user messages. Earlier sends on those threads have
+no original message IDs to recover. A plain send carries the user messages from the current bot turn.
+
+The bot's brief describes the goal and what done looks like. Requirements come from the user's
+words. Anything the bot adds is a suggestion the worker can overrule. The worker ends its final
+reply with a `## Report` in the user's language, covering status, changes and links, verification
+and evidence, unverified work, decisions beyond the brief, questions for the user, and an optional
+Worth remembering item for durable facts. The worker gets a read-only reference index and keeps
+its work outside the bot's workspace. The bot's token and CLI are never passed to the worker.
 
 Prompts go on stdin (`-` with a quoted heredoc) or through `--prompt-file`, which the CLI reads
 and sends as stdin. As shell arguments, backticked names and `$(...)` are run by the shell and
@@ -445,8 +464,9 @@ Each step is one `feat(bot)` commit and is usable on its own.
   Each bot's permissions, budget, and pause switch are a panel of the same page.
 - **Hand back**: shown on the item whose thread the user has taken over. The thread view stays
   unaware of bots, as it stays unaware of the inbox.
-- **Inbox bridge** (planned, not built): a bot as a follow-up's handler; see
-  [Planned: bots](./inbox-design.md#planned-bots).
+- **Inbox bridge**: assigning a follow-up to a bot creates an open item under a provisional
+  title. The assignment event asks the bot to name the user's goal in the user's language during
+  that turn. Repeated assignment reuses the open item for the same handoff.
 - **Settings**: the bot (name, its model and effort, and the model its threads start on, its own
   until set), permission mode and the turns-a-day budget, one group per
   connector instance, such as each chat channel (use it, off for a new bot; send messages ask or
