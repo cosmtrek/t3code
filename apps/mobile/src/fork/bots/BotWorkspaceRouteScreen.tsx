@@ -1007,7 +1007,7 @@ function RowAction({
       disabled={disabled}
       hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
       onPress={onPress}
-      className="rounded-full bg-row-hover px-2.5 py-1 active:opacity-70"
+      className="rounded-full bg-foreground/8 px-2.5 py-1 active:bg-foreground/12"
     >
       <Text
         className={cn(

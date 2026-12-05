@@ -50,7 +50,7 @@ hover or cards.
 | Soft surface (card)            | `bg-foreground/5`                                                             | `bg-grouped-card`                  |
 | Hover, focus-within            | `bg-foreground/5` (stacks to ~10% on cards)                                   | pressed: `bg-row-hover`            |
 | Selected, pressed              | `bg-foreground/8`                                                             | `bg-row-hover`                     |
-| Pill action                    | `bg-foreground/8`, hover `/12`                                                | `bg-row-hover`                     |
+| Pill action                    | `bg-foreground/8`, hover `/12`                                                | `bg-foreground/8`, pressed `/12`   |
 | Text: primary                  | `text-foreground`                                                             | `text-foreground`                  |
 | Text: secondary (body, notes)  | `text-muted-foreground`                                                       | `text-foreground-muted`            |
 | Text: tertiary (times, counts) | `text-muted-foreground/70`                                                    | `text-foreground-muted opacity-70` |
