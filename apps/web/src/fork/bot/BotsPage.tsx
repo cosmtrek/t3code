@@ -2565,7 +2565,7 @@ function BotProfile({
           />
           <ProfileSettingRow
             title="Delete bot"
-            description="Removes its chat, workspace and routines."
+            description="Deletes its chat, workspace, and role."
             control={
               <Button
                 size="sm"
