@@ -27,6 +27,7 @@ export interface BotSummary {
   readonly questions: number;
   /** Its own thread, which the sidebar leaves out: the bot's row stands for it. */
   readonly workThreadId: string | null;
+  readonly memoryThreadId: string | null;
 }
 
 export interface ReorderBotsInput {
@@ -61,6 +62,7 @@ export interface BotSettings {
   readonly runtimeMode: RuntimeMode;
   /** What threads it starts run on unless it names another; null is its own model. */
   readonly threadModel: ModelSelection | null;
+  readonly memoryModel: ModelSelection | null;
   /** By instance id; one missing here is off. */
   readonly connectors: Readonly<Record<string, BotConnectorSettings>>;
 }
@@ -203,6 +205,12 @@ export interface BotWorkspace {
     readonly path: string;
     readonly fileCount: number;
     readonly updatedAt: string | null;
+    readonly threadId: string | null;
+    readonly lastRun: {
+      readonly at: string;
+      readonly changed: number;
+      readonly failed: boolean;
+    } | null;
   };
   /** Skills the bot wrote: its own first, then those every bot shares. */
   readonly skills: ReadonlyArray<{
@@ -530,7 +538,7 @@ export function botAttention(status: BotRowStatus<string>): BotAttention | null 
   }
 }
 
-/** Each bot's own work thread, as `environmentId:threadId`; lists leave these out. */
+/** Bot work and memory threads, scoped by environment, for thread-list filtering. */
 export function botWorkThreadKeys(
   listings: ReadonlyArray<{
     readonly environmentId: string;
@@ -539,7 +547,9 @@ export function botWorkThreadKeys(
 ): ReadonlyArray<string> {
   return listings.flatMap((listing) =>
     listing.bots.flatMap((bot) =>
-      bot.workThreadId === null ? [] : [`${listing.environmentId}:${bot.workThreadId}`],
+      [bot.workThreadId, bot.memoryThreadId].flatMap((id) =>
+        id == null ? [] : [`${listing.environmentId}:${id}`],
+      ),
     ),
   );
 }

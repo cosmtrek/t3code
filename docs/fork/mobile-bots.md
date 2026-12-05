@@ -146,7 +146,7 @@ each group. An item includes its work threads and the bot's next step. Routines 
 under their schedule. Running threads show how long the current run has been active when its start
 time is available. Done starts folded and groups finished work into Today, This week and Older.
 
-Profile shows Instructions, Memory, Skills and Connectors. The Memory row opens the bot's memory
+Profile shows Instructions, Memory, Skills and Connectors. The Memory thread row opens the bot's memory thread and shows the latest run result. The Memory row opens the bot's memory
 index. The index, linked memory files, and skills open in the read-only viewer.
 
 You can open a work thread, hand a thread back to the bot, reopen a set-aside item, and run a

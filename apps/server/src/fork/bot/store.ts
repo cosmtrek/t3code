@@ -24,6 +24,7 @@ export interface Bot {
   readonly createdAt: string;
   /** Its work thread id, possibly reserved before the thread is launched. */
   readonly workThreadId: string | null;
+  readonly memoryThreadId: string | null;
   readonly workProjectId: string | null;
   /** The local day of its last turn; a new day starts a fresh provider session. */
   readonly lastTurnDay: string | null;
@@ -53,6 +54,7 @@ export interface BotSettings {
   readonly runtimeMode: RuntimeMode;
   /** What threads it starts run on unless it names another; null is its own model. */
   readonly threadModel: ModelSelection | null;
+  readonly memoryModel: ModelSelection | null;
   /** By connector instance id; one missing here is off. */
   readonly connectors: Readonly<Record<string, ConnectorSettings>>;
 }
@@ -61,6 +63,7 @@ const DEFAULT_SETTINGS: BotSettings = {
   turnsPerDay: 200,
   runtimeMode: "auto",
   threadModel: null,
+  memoryModel: null,
   connectors: {},
 };
 
@@ -101,6 +104,7 @@ const toSettings = (value: string): BotSettings => {
     turnsPerDay: parsed.turnsPerDay ?? DEFAULT_SETTINGS.turnsPerDay,
     runtimeMode: parsed.runtimeMode ?? DEFAULT_SETTINGS.runtimeMode,
     threadModel: parsed.threadModel ?? null,
+    memoryModel: parsed.memoryModel ?? null,
     connectors,
   };
 };
@@ -418,12 +422,85 @@ const MIGRATIONS: ReadonlyArray<string> = [
   `ALTER TABLE threads ADD COLUMN routine_id INTEGER CHECK (routine_id IS NULL OR item_id IS NULL);
    ALTER TABLE items ADD COLUMN title_pending INTEGER NOT NULL DEFAULT 0;`,
   `ALTER TABLE bots ADD COLUMN sort_index INTEGER;`,
+  `ALTER TABLE bots ADD COLUMN memory_thread_id TEXT;
+   ALTER TABLE bots ADD COLUMN memory_done INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE bots ADD COLUMN memory_state TEXT NOT NULL DEFAULT '{}';
+   CREATE TRIGGER bot_memory_item_done AFTER UPDATE OF status ON items
+     WHEN OLD.status != 'done' AND NEW.status = 'done'
+     BEGIN UPDATE bots SET memory_done = memory_done + 1 WHERE id = NEW.bot_id; END;
+   CREATE TABLE memory_inputs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+     kind TEXT NOT NULL CHECK (kind IN ('worker', 'flush')),
+     source_id TEXT,
+     text TEXT,
+     UNIQUE (bot_id, source_id)
+   );
+   CREATE INDEX memory_inputs_by_bot ON memory_inputs (bot_id, id) WHERE text IS NOT NULL;
+   CREATE TABLE memory_log (
+     bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+     run_id TEXT NOT NULL,
+     thread_id TEXT NOT NULL,
+     file TEXT NOT NULL,
+     operation TEXT NOT NULL,
+     before_text TEXT,
+     after_text TEXT,
+     source TEXT NOT NULL,
+     restored INTEGER NOT NULL,
+     flagged INTEGER NOT NULL,
+     at TEXT NOT NULL,
+     PRIMARY KEY (bot_id, run_id, file)
+   );`,
 ];
 
 /** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
 export const EVENT_ATTEMPTS = 3;
 
 type Row = Record<string, NodeSqlite.SQLOutputValue>;
+
+export type MemorySource = "daily" | "items" | "flush";
+
+export interface MemoryRun {
+  readonly id: string;
+  readonly threadId: string;
+  readonly projectId: string;
+  readonly messageId: string;
+  readonly startedAt: string;
+  readonly providerRunId?: string;
+  readonly chatSeq: number;
+  readonly inputId: number;
+  readonly done: number;
+  readonly source: MemorySource;
+  readonly daily?: string | null;
+  readonly instructions: string;
+  readonly validation?: { readonly failed: boolean; readonly changes: ReadonlyArray<MemoryChange> };
+}
+
+export interface MemoryState {
+  readonly chatSeq?: number;
+  readonly daily?: string;
+  readonly dailyDigest?: string;
+  readonly failures?: number;
+  readonly retryAt?: number;
+  readonly projectId?: string;
+  readonly run?: MemoryRun | null;
+  readonly lastRun?: { readonly at: string; readonly changed: number; readonly failed: boolean };
+}
+
+interface MemoryAudit {
+  readonly run: MemoryRun;
+  readonly changes: ReadonlyArray<MemoryChange>;
+  readonly at: string;
+}
+
+export interface MemoryChange {
+  readonly file: string;
+  readonly operation: "add" | "edit" | "delete";
+  readonly before: string | null;
+  readonly after: string | null;
+  readonly restored: boolean;
+  readonly flagged: boolean;
+}
 
 const text = (row: Row, key: string) => String(row[key]);
 const nullableText = (row: Row, key: string) => (row[key] === null ? null : String(row[key]));
@@ -435,6 +512,7 @@ function toBot(row: Row): Bot {
     modelSelection: JSON.parse(text(row, "model_selection")) as ModelSelection,
     createdAt: text(row, "created_at"),
     workThreadId: nullableText(row, "work_thread_id"),
+    memoryThreadId: nullableText(row, "memory_thread_id"),
     workProjectId: nullableText(row, "work_project_id"),
     lastTurnDay: nullableText(row, "last_turn_day"),
     turnsToday: Number(row.turns_today),
@@ -573,6 +651,24 @@ export class BotStoreError extends Schema.TaggedError<BotStoreError>()("BotStore
 export class BotStore extends Context.Service<
   BotStore,
   {
+    readonly failMemoryBatch: (
+      ...args: Parameters<BotDatabase["failMemoryBatch"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["failMemoryBatch"]>, BotStoreError>;
+    readonly getMemoryState: (
+      ...args: Parameters<BotDatabase["getMemoryState"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["getMemoryState"]>, BotStoreError>;
+    readonly writeMemoryState: (
+      ...args: Parameters<BotDatabase["writeMemoryState"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["writeMemoryState"]>, BotStoreError>;
+    readonly addMemoryInput: (
+      ...args: Parameters<BotDatabase["addMemoryInput"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["addMemoryInput"]>, BotStoreError>;
+    readonly memoryBatch: (
+      ...args: Parameters<BotDatabase["memoryBatch"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["memoryBatch"]>, BotStoreError>;
+    readonly completeMemoryBatch: (
+      ...args: Parameters<BotDatabase["completeMemoryBatch"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["completeMemoryBatch"]>, BotStoreError>;
     readonly listBots: (
       ...args: Parameters<BotDatabase["listBots"]>
     ) => Effect.Effect<ReturnType<BotDatabase["listBots"]>, BotStoreError>;
@@ -842,6 +938,125 @@ class BotDatabase {
     }
   }
 
+  getMemoryState(botId: string) {
+    const row = this.db
+      .prepare(
+        `SELECT memory_done, memory_state, memory_thread_id, EXISTS(
+         SELECT 1 FROM memory_inputs WHERE bot_id = bots.id AND kind = 'flush' AND text IS NOT NULL
+       ) AS flush FROM bots WHERE id = ?`,
+      )
+      .get(botId);
+    if (!row) return null;
+    return {
+      done: Number(row.memory_done),
+      flush: Boolean(row.flush),
+      threadId: nullableText(row, "memory_thread_id"),
+      state: JSON.parse(String(row.memory_state)) as MemoryState,
+    };
+  }
+
+  writeMemoryState(botId: string, patch: MemoryState, threadId?: string) {
+    this.db
+      .prepare(
+        `UPDATE bots SET memory_state = json_patch(memory_state, ?),
+         memory_thread_id = COALESCE(?, memory_thread_id) WHERE id = ?`,
+      )
+      .run(JSON.stringify(patch), threadId ?? null, botId);
+  }
+
+  addMemoryInput(
+    botId: string,
+    kind: "worker" | "flush",
+    body: string,
+    sourceId: string | null = null,
+  ) {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO memory_inputs (bot_id, kind, source_id, text)
+       SELECT id, ?, ?, ? FROM bots WHERE id = ?`,
+      )
+      .run(kind, sourceId, body, botId);
+  }
+
+  memoryBatch(botId: string, after: number) {
+    const chat = (
+      this.db
+        .prepare(
+          "SELECT * FROM chat WHERE bot_id = ? AND seq > ? AND role IN ('user', 'bot') ORDER BY seq",
+        )
+        .all(botId, after) as Row[]
+    ).map((row) => ({ ...toChat(row), seq: Number(row.seq) }));
+    const inputs = (
+      this.db
+        .prepare(
+          "SELECT id, kind, text FROM memory_inputs WHERE bot_id = ? AND text IS NOT NULL ORDER BY id",
+        )
+        .all(botId) as Row[]
+    ).map((row) => ({
+      id: Number(row.id),
+      kind: text(row, "kind"),
+      text: text(row, "text"),
+    }));
+    return { chat, inputs };
+  }
+
+  completeMemoryBatch(
+    botId: string,
+    batch: Pick<MemoryRun, "chatSeq" | "inputId" | "done" | "daily">,
+    patch: MemoryState,
+    audit?: MemoryAudit,
+  ) {
+    this.transaction(() => {
+      this.db
+        .prepare("UPDATE bots SET memory_done = MAX(0, memory_done - ?) WHERE id = ?")
+        .run(batch.done, botId);
+      this.db
+        .prepare("DELETE FROM memory_inputs WHERE bot_id = ? AND id <= ? AND kind = 'flush'")
+        .run(botId, batch.inputId);
+      this.db
+        .prepare(
+          "UPDATE memory_inputs SET text = NULL WHERE bot_id = ? AND id <= ? AND kind = 'worker' AND text IS NOT NULL",
+        )
+        .run(botId, batch.inputId);
+      this.writeMemoryState(botId, {
+        chatSeq: batch.chatSeq,
+        ...(batch.daily == null ? {} : { daily: batch.daily }),
+        ...patch,
+      });
+      if (audit) this.logMemoryChanges(botId, audit);
+    });
+  }
+
+  failMemoryBatch(botId: string, patch: MemoryState, audit: MemoryAudit) {
+    this.transaction(() => {
+      this.writeMemoryState(botId, patch);
+      this.logMemoryChanges(botId, audit);
+    });
+  }
+
+  private logMemoryChanges(botId: string, audit: MemoryAudit) {
+    const insert = this.db.prepare(
+      `INSERT INTO memory_log
+           (bot_id, run_id, thread_id, file, operation, before_text, after_text, source, restored, flagged, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const change of audit.changes) {
+      insert.run(
+        botId,
+        audit.run.providerRunId ?? audit.run.id,
+        audit.run.threadId,
+        change.file,
+        change.operation,
+        change.before,
+        change.after,
+        audit.run.source,
+        Number(change.restored),
+        Number(change.flagged),
+        audit.at,
+      );
+    }
+  }
+
   listBots(): ReadonlyArray<Bot> {
     return (
       this.db
@@ -855,6 +1070,7 @@ class BotDatabase {
       .prepare(
         `SELECT last.*, b.id AS summary_id, b.name, b.model_selection, b.paused,
                 b.working_since, b.work_thread_id, b.work_project_id, b.sort_index,
+                b.memory_thread_id,
                 COALESCE(q.total, 0) AS questions,
                 (SELECT COUNT(*) FROM chat c
                   WHERE c.bot_id = b.id AND c.seq > b.seen_seq AND c.role IN ('bot', 'error')) AS unread
@@ -874,6 +1090,7 @@ class BotDatabase {
       paused: Number(row.paused) === 1,
       working: nullableText(row, "working_since") !== null,
       workThreadId: row.work_project_id === null ? null : nullableText(row, "work_thread_id"),
+      memoryThreadId: nullableText(row, "memory_thread_id"),
       questions: Number(row.questions),
       unread: Number(row.unread),
       last: row.id === null ? null : toChat(row),
@@ -948,6 +1165,8 @@ class BotDatabase {
         "turns",
         "items",
         "memory",
+        "memory_inputs",
+        "memory_log",
         "routines",
         "threads",
         "queue",
@@ -1447,13 +1666,14 @@ class BotDatabase {
     }
     this.db
       .prepare(
-        `UPDATE items SET title = ?, status = ?, note = ?, updated_at = ?, set_aside = 0,
+        `UPDATE items SET title = COALESCE(?, title), status = COALESCE(?, status),
+          note = COALESCE(?, note), updated_at = ?, set_aside = 0,
           title_pending = CASE WHEN ? THEN 0 ELSE title_pending END WHERE id = ? AND bot_id = ?`,
       )
       .run(
-        patch.title ?? item.title,
-        patch.status ?? item.status,
-        patch.note ?? item.note,
+        patch.title ?? null,
+        patch.status ?? null,
+        patch.note ?? null,
         at,
         patch.title?.trim() && patch.title.trim() !== item.title.trim() ? 1 : 0,
         id,
@@ -1888,6 +2108,53 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
   );
   return BotStore.of({
     close,
+    failMemoryBatch: Effect.fn("BotStore.failMemoryBatch")(
+      (...args: Parameters<BotDatabase["failMemoryBatch"]>) =>
+        Effect.try({
+          try: () => database.failMemoryBatch(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "failMemoryBatch", path: filePath, cause }),
+        }),
+    ),
+    getMemoryState: Effect.fn("BotStore.getMemoryState")(
+      (...args: Parameters<BotDatabase["getMemoryState"]>) =>
+        Effect.try({
+          try: () => database.getMemoryState(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "getMemoryState", path: filePath, cause }),
+        }),
+    ),
+    writeMemoryState: Effect.fn("BotStore.writeMemoryState")(
+      (...args: Parameters<BotDatabase["writeMemoryState"]>) =>
+        Effect.try({
+          try: () => database.writeMemoryState(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "writeMemoryState", path: filePath, cause }),
+        }),
+    ),
+    addMemoryInput: Effect.fn("BotStore.addMemoryInput")(
+      (...args: Parameters<BotDatabase["addMemoryInput"]>) =>
+        Effect.try({
+          try: () => database.addMemoryInput(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "addMemoryInput", path: filePath, cause }),
+        }),
+    ),
+    memoryBatch: Effect.fn("BotStore.memoryBatch")(
+      (...args: Parameters<BotDatabase["memoryBatch"]>) =>
+        Effect.try({
+          try: () => database.memoryBatch(...args),
+          catch: (cause) => new BotStoreError({ operation: "memoryBatch", path: filePath, cause }),
+        }),
+    ),
+    completeMemoryBatch: Effect.fn("BotStore.completeMemoryBatch")(
+      (...args: Parameters<BotDatabase["completeMemoryBatch"]>) =>
+        Effect.try({
+          try: () => database.completeMemoryBatch(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "completeMemoryBatch", path: filePath, cause }),
+        }),
+    ),
     listBots: Effect.fn("BotStore.listBots")((...args: Parameters<BotDatabase["listBots"]>) =>
       Effect.try({
         try: () => database.listBots(...args),

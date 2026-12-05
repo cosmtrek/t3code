@@ -151,7 +151,7 @@ for (const fixture of cases) {
       { input: prompt(fixture), encoding: "utf8", cwd: NodePath.sep, timeout: 180_000 },
     );
     const { commands, reply } = splitOutput(output);
-    const ok = passes(fixture.expect, commands, reply);
+    const ok = passes(fixture.expect, commands, reply, fixture.message);
     if (ok) passed++;
     rows.push({
       id: fixture.id,

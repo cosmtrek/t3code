@@ -42,6 +42,7 @@ const bot = (extra: Partial<BotSummary>) =>
     unread: 0,
     questions: 0,
     workThreadId: null,
+    memoryThreadId: null,
     ...extra,
   }) as BotSummary;
 
@@ -196,10 +197,10 @@ describe("botAttention", () => {
 describe("botWorkThreadKeys", () => {
   it("keys each bot's own thread by environment", () => {
     const listings = [
-      { environmentId: "e1", bots: [bot({ workThreadId: "t1" }), bot({})] },
+      { environmentId: "e1", bots: [bot({ workThreadId: "t1", memoryThreadId: "m1" }), bot({})] },
       { environmentId: "e2", bots: [bot({ workThreadId: "t2" })] },
     ];
-    expect(botWorkThreadKeys(listings)).toEqual(["e1:t1", "e2:t2"]);
+    expect(botWorkThreadKeys(listings)).toEqual(["e1:t1", "e1:m1", "e2:t2"]);
   });
 });
 

@@ -1673,7 +1673,7 @@ function WorkspaceContent({
               botId={botId}
               instructions={instructions}
             />
-            {memory.fileCount > 0 && memory.updatedAt !== null ? (
+            {(memory.fileCount > 0 && memory.updatedAt !== null) || memory.threadId != null ? (
               <div className="rounded-xl bg-foreground/5 p-1">
                 <button
                   type="button"
@@ -1686,11 +1686,21 @@ function WorkspaceContent({
                   <span className="min-w-0">
                     <span className="block text-sm">Memory</span>
                     <span className="block text-xs text-muted-foreground">
-                      {memory.fileCount} {memory.fileCount === 1 ? "file" : "files"} · updated{" "}
-                      {shortSince(memory.updatedAt)}
+                      {memory.fileCount} {memory.fileCount === 1 ? "file" : "files"}
+                      {memory.updatedAt === null
+                        ? null
+                        : ` · updated ${shortSince(memory.updatedAt)}`}
                     </span>
                   </span>
                 </button>
+                {memory.threadId != null ? (
+                  <MemoryThreadLink
+                    environmentId={environmentId}
+                    threadId={memory.threadId}
+                    lastRun={memory.lastRun}
+                    onOpen={onOpenThread}
+                  />
+                ) : null}
               </div>
             ) : null}
             {detail.skills.length > 0 ? (
@@ -2320,6 +2330,7 @@ function BotProfile({
             turnsPerDay: next.settings.turnsPerDay,
             runtimeMode: next.settings.runtimeMode,
             threadModel: next.settings.threadModel,
+            memoryModel: next.settings.memoryModel,
           },
         },
       });
@@ -2417,6 +2428,30 @@ function BotProfile({
                     "max-w-40 shrink sm:max-w-40",
                   )}
                   onChange={(threadModel) => void save({ threadModel })}
+                />
+              </>
+            }
+          />
+          <ProfileSettingRow
+            title="Memory"
+            {...(settings.memoryModel == null ? { description: "Same as its own model." } : {})}
+            control={
+              <>
+                {settings.memoryModel != null ? (
+                  <SettingResetButton
+                    ariaLabel="Use its own model for memory"
+                    onClick={() => void save({ memoryModel: null })}
+                  />
+                ) : null}
+                <DelegateModelPicker
+                  environmentId={environmentId}
+                  projectId={null}
+                  selection={settings.memoryModel ?? current.modelSelection}
+                  triggerClassName={cn(
+                    SETTINGS_PICKER_TRIGGER_CLASSNAME,
+                    "max-w-40 shrink sm:max-w-40",
+                  )}
+                  onChange={(memoryModel) => void save({ memoryModel })}
                 />
               </>
             }
@@ -2731,6 +2766,40 @@ function ThreadRunDuration({
 }) {
   const now = Date.parse(`${useNowMinute()}:00Z`);
   return formatBotWorkspaceRunDuration(startedAt, toServerClock(environmentId, now));
+}
+
+function MemoryThreadLink({
+  environmentId,
+  threadId,
+  lastRun,
+  onOpen,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: string;
+  readonly lastRun: BotWorkspace["memory"]["lastRun"];
+  readonly onOpen: OpenBotThread;
+}) {
+  const trigger = useSideThreadTrigger();
+  const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
+  return (
+    <button
+      type="button"
+      {...trigger((intent) => onOpen(ref, intent))}
+      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+    >
+      <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      <span className="min-w-0">
+        <span className="block text-sm">Memory thread</span>
+        <span className="block text-xs text-muted-foreground">
+          {lastRun == null
+            ? "First run in progress"
+            : lastRun.failed
+              ? "Last run failed"
+              : `Last run ${shortSince(lastRun.at)} · changed ${lastRun.changed} ${lastRun.changed === 1 ? "file" : "files"}`}
+        </span>
+      </span>
+    </button>
+  );
 }
 
 function ThreadLink({

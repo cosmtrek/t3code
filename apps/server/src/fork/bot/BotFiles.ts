@@ -161,7 +161,7 @@ const make = Effect.gen(function* () {
       readText(path.join(dir, id, "instructions.md")).pipe(Effect.map((text) => text ?? "")),
     ),
     writeInstructions: Effect.fn("BotFiles.writeInstructions")((dir, id, instructions) =>
-      fs.writeFileString(path.join(dir, id, "instructions.md"), instructions),
+      memory.writeAtomic(path.join(dir, id, "instructions.md"), instructions),
     ),
     removeBot: Effect.fn("BotFiles.removeBot")((dir, id) =>
       fs.remove(path.join(dir, id), { recursive: true, force: true }),

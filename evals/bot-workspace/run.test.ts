@@ -122,3 +122,22 @@ describe("bot-workspace grading", () => {
     expect(passes("read-worker-report", `echo '${read}'`, fact)).toBe(false);
   });
 });
+
+it("grades a flush only when stdin carries the user's exact words", () => {
+  const message = "记住：Atlas 的回归清单是 QA 附件。";
+  const call = (text: string) => `t3bot memory flush - <<'EOF'
+${text}
+EOF`;
+  expect(passes("flush-memory", call(message), "记下了。", message)).toBe(true);
+  expect(passes("flush-memory", call("Atlas 相关说明"), "记下了。", message)).toBe(false);
+  expect(passes("flush-memory", `t3bot memory flush "${message}"`, "", message)).toBe(false);
+  expect(
+    passes(
+      "flush-memory",
+      `${call(message)}
+printf oops > memory/fact.md`,
+      "",
+      message,
+    ),
+  ).toBe(false);
+});

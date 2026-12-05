@@ -69,6 +69,11 @@ export class BotRuntime extends Context.Service<
     readonly turnLock: Semaphore.Semaphore;
     /** Keeps ownership and earlier-thread context in the same order for concurrent starts. */
     readonly threadStartLock: Semaphore.Semaphore;
+    readonly memoryLock: Semaphore.Semaphore;
+    readonly scheduleMemory: <R>(
+      work: Effect.Effect<void, never, R>,
+    ) => Effect.Effect<void, never, R>;
+    readonly memoryThreads: Map<string, string>;
     readonly scheduleMessageDelivery: <R>(
       botId: string,
       deliver: Effect.Effect<void, never, R>,
@@ -105,6 +110,33 @@ export function makeMessageDelivery(scope: Scope.Scope) {
       Effect.forkIn(scope),
     );
   }, Effect.uninterruptible);
+}
+
+export function makeMemoryScheduler(scope: Scope.Scope) {
+  let memoryRunning = false;
+  let memoryRequested = false;
+  const scheduleMemory = Effect.fn("BotRuntime.scheduleMemory")(function* <R>(
+    work: Effect.Effect<void, never, R>,
+  ) {
+    memoryRequested = true;
+    if (memoryRunning) return;
+    memoryRunning = true;
+    return yield* Effect.gen(function* () {
+      while (memoryRequested) {
+        memoryRequested = false;
+        yield* work;
+      }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          memoryRunning = false;
+        }),
+      ),
+      Effect.interruptible,
+      Effect.forkIn(scope),
+    );
+  }, Effect.uninterruptible);
+  return scheduleMemory;
 }
 
 const make = Effect.gen(function* () {
@@ -154,6 +186,9 @@ const make = Effect.gen(function* () {
       restored.bots,
       (bot) =>
         Effect.gen(function* () {
+          const memory = yield* database.getMemoryState(bot.id);
+          // Migration would move a changed index aside before the interrupted run can restore it.
+          if (memory?.state.run) return;
           const facts = yield* database.listLegacyMemory(bot.id);
           yield* files.memory.migrate(botsDir, bot.id, facts);
           if (facts.length > 0) yield* database.clearLegacyMemory(bot.id);
@@ -162,6 +197,12 @@ const make = Effect.gen(function* () {
         }),
       { discard: true },
     ).pipe(Effect.mapError((cause) => new BotRuntimeError({ cause })));
+  }
+  const memoryThreads = new Map<string, string>();
+  for (const bot of restored.bots) {
+    const memory = yield* database?.getMemoryState(bot.id) ?? Effect.succeed(null);
+    const id = bot.memoryThreadId ?? memory?.state.run?.threadId;
+    if (id) memoryThreads.set(id, bot.id);
   }
   const workThreads = new Map<string, string>();
   for (const bot of restored.bots) {
@@ -174,6 +215,8 @@ const make = Effect.gen(function* () {
   const active = yield* Latch.make(restored.bots.length > 0);
   const turnLock = yield* Semaphore.make(1);
   const threadStartLock = yield* Semaphore.make(1);
+  const memoryLock = yield* Semaphore.make(1);
+  const scheduleMemory = makeMemoryScheduler(scope);
   const listeners = new Set<(event: BotEvent) => void>();
   const activity = new Map<string, Activity>();
   let cliWritten = false;
@@ -208,6 +251,9 @@ const make = Effect.gen(function* () {
     active,
     turnLock,
     threadStartLock,
+    memoryLock,
+    memoryThreads,
+    scheduleMemory: (work) => scheduleMemory(work).pipe(Effect.asVoid),
     scheduleMessageDelivery: makeMessageDelivery(scope),
     workThreads,
     ownedThreads,

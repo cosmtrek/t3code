@@ -131,6 +131,9 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
           active: yield* Latch.make(),
           turnLock: yield* Semaphore.make(1),
           threadStartLock: yield* Semaphore.make(1),
+          memoryLock: yield* Semaphore.make(1),
+          memoryThreads: new Map(),
+          scheduleMemory: () => Effect.void,
           scheduleMessageDelivery: BotRuntime.makeMessageDelivery(yield* Scope.Scope),
           workThreads: new Map(),
           ownedThreads: new Map(),
@@ -400,14 +403,54 @@ describe("fork HTTP contract", () => {
         items: [],
         threads: [],
         routines: [],
-        memory: { path: expect.stringMatching(/memory$/), fileCount: 0, updatedAt: null },
+        memory: {
+          path: expect.stringMatching(/memory$/),
+          fileCount: 0,
+          updatedAt: null,
+          threadId: null,
+          lastRun: null,
+        },
         skills: [],
         connectors: expect.any(Array),
       });
       expect(full).toEqual({
         ...chat,
         ...profile,
-        bot: { ...(chat.bot as object), ...(profile.bot as object) },
+        bot: { ...(chat.bot as object), ...(profile.bot as object), memoryThreadId: null },
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("round trips memory model settings with the existing operator scope", () =>
+    Effect.gen(function* () {
+      const reader = yield* fixture([AuthOrchestrationReadScope], true);
+      const operator = yield* fixture(scopes, true);
+      expect((yield* operator.json("/bots/pause", { botId: "bot", paused: true })).status).toBe(
+        200,
+      );
+      const memoryModel = { instanceId: "test", model: "memory" };
+      const body = { botId: "bot", settings: { turnsPerDay: 11, memoryModel } };
+      expect((yield* reader.json("/bots/settings", body)).status).toBe(403);
+      expect((yield* operator.json("/bots/settings", body)).status).toBe(200);
+      expect(
+        (yield* operator.json("/bots/settings", {
+          botId: "bot",
+          settings: { turnsPerDay: 12 },
+        })).status,
+      ).toBe(200);
+      const profile = yield* operator.request("/bots/profile?botId=bot");
+      expect(yield* Effect.promise(() => profile.json())).toMatchObject({
+        bot: { settings: { memoryModel, turnsPerDay: 12 } },
+      });
+      expect(
+        (yield* operator.json("/bots/settings", {
+          botId: "bot",
+          settings: { turnsPerDay: 12, memoryModel: null },
+        })).status,
+      ).toBe(200);
+      const reset = yield* operator.request("/bots/profile?botId=bot");
+      expect(yield* Effect.promise(() => reset.json())).toMatchObject({
+        bot: { settings: { memoryModel: null } },
       });
     }).pipe(Effect.scoped),
   );

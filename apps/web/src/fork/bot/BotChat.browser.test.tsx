@@ -120,6 +120,7 @@ function botDetail(botId: string, chat: ReadonlyArray<BotChatMessage>): BotDetai
         turnsPerDay: 10,
         runtimeMode: "auto",
         threadModel: null,
+        memoryModel: null,
         connectors: {},
       },
       lastTurnDay: null,
@@ -132,7 +133,13 @@ function botDetail(botId: string, chat: ReadonlyArray<BotChatMessage>): BotDetai
     items: [],
     threads: [],
     routines: [],
-    memory: { path: "/workspace/memory", fileCount: 0, updatedAt: null },
+    memory: {
+      path: "/workspace/memory",
+      fileCount: 0,
+      updatedAt: null,
+      threadId: null,
+      lastRun: null,
+    },
     questions: [],
     skills: [],
     connectors: [],
@@ -376,7 +383,10 @@ it("pauses and applies changes in folding Settings", async () => {
   await expect.element(screen.getByLabelText("turns a day", { exact: true })).toHaveValue("11");
   expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/settings", {
     method: "POST",
-    body: { botId, settings: { turnsPerDay: 11, runtimeMode: "auto", threadModel: null } },
+    body: {
+      botId,
+      settings: { turnsPerDay: 11, runtimeMode: "auto", threadModel: null, memoryModel: null },
+    },
   });
 
   await increase.click();
@@ -425,7 +435,7 @@ it("renames in Settings on Enter or blur and discards cancelled or blank names",
     body: {
       botId,
       name: "New name",
-      settings: { turnsPerDay: 10, runtimeMode: "auto", threadModel: null },
+      settings: { turnsPerDay: 10, runtimeMode: "auto", threadModel: null, memoryModel: null },
     },
   });
 
@@ -1045,7 +1055,13 @@ it("updates an item's status when its thread shell clears an approval", async ()
       },
     ],
     routines: [],
-    memory: { path: "/workspace/memory", fileCount: 0, updatedAt: null },
+    memory: {
+      path: "/workspace/memory",
+      fileCount: 0,
+      updatedAt: null,
+      threadId: null,
+      lastRun: null,
+    },
   });
   await page.viewport(1440, 900);
   await using screen = await render(
@@ -1145,7 +1161,13 @@ it("folds Done and keeps it open with item and loose thread cards at one panel w
 it("opens the memory index and follows an entry link from the Profile", async () => {
   const botId = "memory-bot";
   setup(botId, {
-    memory: { path: "/workspace/memory", fileCount: 2, updatedAt: "2026-11-20T10:00:00Z" },
+    memory: {
+      path: "/workspace/memory",
+      fileCount: 2,
+      updatedAt: "2026-11-20T10:00:00Z",
+      threadId: null,
+      lastRun: null,
+    },
   });
   const request = vi.mocked(forkRequest).getMockImplementation()!;
   vi.mocked(forkRequest).mockImplementation(async (environment, path, options) => {

@@ -44,6 +44,7 @@ import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake
 import * as Project from "../../project/ProjectService.ts";
 import { delegationLock, describeInboxError } from "../inbox/operations.ts";
 import { BotOperationError, BotRejection, describeBotError } from "./errors.ts";
+import { requestMemory, writeMemoryInstructions } from "./memoryRuns.ts";
 import { BotRuntime } from "./BotRuntime.ts";
 import { enabledFor, helpFor, listInstances, RESERVED_COMMANDS } from "./connectors/registry.ts";
 import { textOf, toolError, type DraftApproval, type FlagSpec } from "./connectors/types.ts";
@@ -123,6 +124,7 @@ export const HELP = `t3bot <command> - everything you do goes through these.
   instructions                   print your instructions
   instructions add <rule>        append one rule the user gave you
   instructions edit -            replace all instructions from stdin when the user asks
+  memory flush -                 queue a memory update with the user's exact words on stdin
 
   item add [--note <next step>] <title>
   item edit <id> [--title t] [--status open|waiting|done] [--note t]
@@ -746,24 +748,40 @@ export const makeToolOperations = ({
         );
       }
       case "instructions": {
-        const current = yield* runtime.files.readInstructions(runtime.botsDir, botId);
-        if (sub === undefined) return current || "(no instructions yet)";
+        if (sub === undefined) {
+          return (
+            (yield* runtime.files.readInstructions(runtime.botsDir, botId)) ||
+            "(no instructions yet)"
+          );
+        }
         if (sub !== "edit" && sub !== "add")
           return yield* fail("instructions | instructions add <rule> | instructions edit -");
         const text = textOf(rest, input.stdin);
-        const instructions = sub === "add" ? appendRule(current, text) : text;
-        if (text === "" || instructions.length > INSTRUCTIONS_CHARS) {
-          return yield* fail(
-            sub === "add"
-              ? `Give the rule, keeping the instructions under ${INSTRUCTIONS_CHARS} characters.`
-              : `Give the whole instructions on stdin, under ${INSTRUCTIONS_CHARS} characters.`,
-          );
-        }
-        if (instructions.trim() === current.trim()) return "Instructions unchanged.";
-        yield* runtime.files.writeInstructions(runtime.botsDir, botId, instructions);
+        const changed = yield* writeMemoryInstructions(botId, (current) => {
+          const instructions = sub === "add" ? appendRule(current, text) : text;
+          if (text === "" || instructions.length > INSTRUCTIONS_CHARS) {
+            return fail(
+              sub === "add"
+                ? `Give the rule, keeping the instructions under ${INSTRUCTIONS_CHARS} characters.`
+                : `Give the whole instructions on stdin, under ${INSTRUCTIONS_CHARS} characters.`,
+            );
+          }
+          return Effect.succeed(instructions.trim() === current.trim() ? current : instructions);
+        });
+        if (!changed) return "Instructions unchanged.";
         return touched(
           sub === "add" ? "Rule added to your instructions." : "Instructions replaced.",
         );
+      }
+      case "memory": {
+        if (sub !== "flush") return yield* fail("memory flush - | memory flush <text>");
+        const words = rest.length === 1 && rest[0] === "-" ? input.stdin : rest.join(" ");
+        if (words.trim() === "" || words.length > SAY_CHARS) {
+          return yield* fail(`Give 1 to ${SAY_CHARS} characters of the user's exact words.`);
+        }
+        yield* store.addMemoryInput(botId, "flush", words);
+        yield* requestMemory();
+        return "Memory update queued.";
       }
       case "item": {
         if (sub === "add") {
@@ -801,6 +819,7 @@ export const makeToolOperations = ({
           },
           at,
         );
+        if (changed && status === "done") yield* requestMemory();
         return changed ? touched(`Item #${id} updated.`) : yield* fail(`You have no item #${id}.`);
       }
       case "routine":

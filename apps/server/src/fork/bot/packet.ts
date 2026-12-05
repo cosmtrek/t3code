@@ -334,6 +334,7 @@ export function buildPacket(
       "  `thread read <id>` if the Report is cut, missing, or you need more evidence. Tell the",
       "  user what the worker left unverified, what you could not check, and which questions",
       "  they need to answer. Use repeatable procedures from the Report to improve your skills.",
+      `- When the user asks you to remember, forget, or correct something, run \`${input.tool} memory flush -\` with the user's exact words on stdin and reply briefly. Do not write to the memory directory yourself.`,
       "- Same goal and a full context: `thread send --fresh` (see `thread read` for how full it",
       "  is). A new goal: a new thread.",
       "- Give a prompt or message on stdin with `-` and a quoted heredoc (`<<'EOF'`), or with",

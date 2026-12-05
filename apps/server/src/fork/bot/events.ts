@@ -176,6 +176,12 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
     runtime.publish(botId, owned.follow === "now" ? undefined : "profile");
     return;
   }
+  const reply = yield* bots
+    .replyOf(owned.projectId, owned.threadId, change.runId, true)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (reply !== null && reply.trim() !== "") {
+    yield* store.addMemoryInput(botId, "worker", reply, `${owned.threadId}:${change.runId}`);
+  }
   if (takenOver) {
     yield* store.updateThread(
       owned.threadId,
@@ -189,13 +195,14 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
   yield* touch;
   const failed = change.status !== "completed";
   const wakes = owned.follow === "now" || (owned.follow === "attention" && failed);
-  // The report gives the bot the result and evidence without a separate thread read.
-  const reply = yield* bots
-    .replyOf(owned.projectId, owned.threadId, change.runId)
-    .pipe(Effect.orElseSucceed(() => null));
   // The status is recorded once the bot woke, so a bot taking up the answer stays working.
   yield* bots
-    .notify(botId, stoppedEvent(owned, shell?.title, change.status, reply), wakes, "profile")
+    .notify(
+      botId,
+      stoppedEvent(owned, shell?.title, change.status, reply?.trim() ?? null),
+      wakes,
+      "profile",
+    )
     .pipe(
       Effect.ensuring(
         Effect.gen(function* () {
@@ -238,6 +245,7 @@ export const followThreads = Effect.fn("ForkBot.followThreads")(function* <E, R>
   });
   // Untraced: it runs for every domain event in the environment.
   const handle = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
+    if (runtime.memoryThreads.has(event.threadId)) return;
     const workBot = runtime.workThreads.get(event.threadId);
     if (workBot !== undefined) {
       if (event.type === "turn-item.updated") {

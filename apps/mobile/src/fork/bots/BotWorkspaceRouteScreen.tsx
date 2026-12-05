@@ -429,7 +429,12 @@ function WorkspaceSections({
           onDoneExpandedChange={setDoneExpanded}
         />
       ) : (
-        <ProfileTab connectors={view.connectors} profile={profile} onOpenFile={onOpenFile} />
+        <ProfileTab
+          connectors={view.connectors}
+          profile={profile}
+          onOpenFile={onOpenFile}
+          onOpenThread={onOpenThread}
+        />
       )}
     </>
   );
@@ -778,12 +783,15 @@ function ProfileTab({
   connectors,
   profile,
   onOpenFile,
+  onOpenThread,
 }: {
   readonly connectors: ReturnType<typeof botWorkspaceView>["connectors"];
   readonly profile: BotWorkspace;
+  readonly onOpenThread: (threadId: string) => void;
   readonly onOpenFile: (file: WorkspaceFile) => void;
 }) {
   const { memory, skills } = profile;
+  const { threadId, lastRun } = memory;
   return (
     <>
       {profile.instructions.trim() ? (
@@ -797,17 +805,32 @@ function ProfileTab({
           </WorkspaceRow>
         </SettingsSection>
       )}
-      {memory.fileCount > 0 && memory.updatedAt !== null ? (
+      {(memory.fileCount > 0 && memory.updatedAt !== null) || threadId != null ? (
         <SettingsSection>
           <WorkspaceRow>
             <FileRow
               title="Memory"
-              detail={`${memory.fileCount} ${memory.fileCount === 1 ? "file" : "files"} · updated ${relativeTime(memory.updatedAt)}`}
+              detail={`${memory.fileCount} ${memory.fileCount === 1 ? "file" : "files"}${memory.updatedAt === null ? "" : ` · updated ${relativeTime(memory.updatedAt)}`}`}
               onPress={() =>
                 onOpenFile({ kind: "memory", name: BOT_MEMORY_INDEX, title: "Memory" })
               }
             />
           </WorkspaceRow>
+          {threadId != null ? (
+            <WorkspaceRow>
+              <FileRow
+                title="Memory thread"
+                detail={
+                  lastRun == null
+                    ? "First run in progress"
+                    : lastRun.failed
+                      ? "Last run failed"
+                      : `Last run ${relativeTime(lastRun.at)} · changed ${lastRun.changed} ${lastRun.changed === 1 ? "file" : "files"}`
+                }
+                onPress={() => onOpenThread(threadId)}
+              />
+            </WorkspaceRow>
+          ) : null}
         </SettingsSection>
       ) : null}
       {skills.length > 0 ? (

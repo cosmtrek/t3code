@@ -76,7 +76,24 @@ export function splitOutput(output: string): { commands: string; reply: string }
   return { commands: "", reply: commands };
 }
 
-export function passes(expect: BotWorkspaceExpectation, commands: string, reply = ""): boolean {
+export function passes(
+  expect: BotWorkspaceExpectation,
+  commands: string,
+  reply = "",
+  userMessage?: string,
+): boolean {
+  if (expect === "flush-memory") {
+    const flush =
+      /^[ \t]*(?:\S*\/)?t3bot(?:[ \t]+--bot[ \t]+\S+)?[ \t]+memory[ \t]+flush[ \t]+-[ \t]*<<[ \t]*['"]?(\w+)['"]?[ \t]*\r?\n/gm;
+    for (const match of commands.matchAll(flush)) {
+      const lines = commands.slice(match.index + match[0].length).split(/\r?\n/);
+      const end = lines.indexOf(match[1]!);
+      if (end >= 0 && lines.slice(0, end).join("\n") === userMessage) {
+        return !placesWritten(commands).has("memory");
+      }
+    }
+    return false;
+  }
   if (
     expect === "clarify" ||
     expect === "suggest-thread" ||

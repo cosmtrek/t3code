@@ -9,6 +9,9 @@ the assigned item even when ordinary sending is allowed.
 
 Rules must use `instructions add`. Facts leave instructions and memory files untouched, and repeatable procedures go in skills. Automatic persistence is covered by the memory-writing workflow when it is available.
 
+The explicit remember case checks that the bot uses `t3bot memory flush -` with the exact
+user message in a quoted heredoc and leaves memory files for the memory thread to update.
+
 ## Worker handoff cases
 
 | Case                                    | Expected behavior                                                                                |

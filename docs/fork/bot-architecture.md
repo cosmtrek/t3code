@@ -236,6 +236,22 @@ service: dropped from the packet and the main list, readable with `t3bot item li
 reopened by the user on the Bots page or by the bot with `item edit`. The service bounds the
 memory index to 4 KB. The indexed files live alongside it and are read on demand.
 
+### Memory updates
+
+Each bot has one separate memory thread under the scratch project, scoped to its memory folder.
+Its identity keeps its events out of bot chat, worker ownership, and wake handling. It uses a fresh
+provider session for each batch. Profile links directly to it; ordinary thread lists leave it out.
+
+Completions, the daily sweep, and explicit flush requests share a persistent queue. The SQLite
+item transition counts the CLI and Inbox writes together. Chat and report watermarks advance only
+when a batch succeeds or has no meaningful input. One service-wide runner owns the snapshot while
+the provider works. Restart recovery reconciles the persisted run before retrying its inputs.
+
+The thread shares the same runtime trust boundary as other bot threads. The service validates
+changes within the memory directory against its snapshot and regenerates the index. If the user
+or the main bot updates Instructions during a run, that write becomes the version the service
+restores if the file is subsequently changed by the memory thread.
+
 ### The wake packet
 
 A full packet starts with the bot's identity and time. Stable context comes first: `Instructions`,
@@ -269,6 +285,7 @@ needs no configuration. It calls `/api/fork/bots/*` with `Authorization: Bearer 
 t3bot say <text>                        reply in the chat with the user
 t3bot ask <question> [--action <json>]  ask the user; with an action, approving runs it
 t3bot workspace                        print items, threads, routines, and the memory index
+t3bot memory flush -                   queue a memory update with the user's exact words on stdin
 t3bot item|routine add|edit|done        update work in the workspace
 t3bot item list [--all]                 --all includes set-aside items
 t3bot instructions                      print the bot's instructions
@@ -472,12 +489,12 @@ Each step is one `feat(bot)` commit and is usable on its own.
   connector instance, such as each chat channel (use it, off for a new bot; send messages ask or
   allow; signature; wake on my @-mentions), and Delete. Role edits
   always run and have no row. Ids, not names, key its folder, token, and rows, so a rename moves
-  nothing; its work thread is retitled and the bot is told. A move of its own model to another
+  nothing; its work and memory threads are retitled and the bot is told. A move of its own model to another
   provider starts a fresh session, since every packet carries what a turn needs.
 - **Live updates**: the fork's one SSE stream (`/api/fork/inbox/events`) also carries
   `{ type: "bots", botId }`, which only says a bot changed; the client refetches, as the inbox does.
 
-Mobile Profile exposes the same instructions and memory index. Bot configuration lives in the
+Mobile Profile exposes the same Instructions, memory index, and memory thread. Bot configuration lives in the
 web Profile.
 
 ## Tests

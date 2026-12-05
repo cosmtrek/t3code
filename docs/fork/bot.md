@@ -114,7 +114,8 @@ memory, skills, connectors, and settings.
 When you give the bot a standing rule, it appends the rule with `instructions add`. Changes take
 effect without a question. Ask the bot to edit its instructions when you want to change or remove
 a rule. The bot writes repeatable procedures as skills. Its memory is read-only from the bot's
-normal turns. Existing memories are available from Profile while automatic recording is planned.
+normal turns. Ask it to remember, forget, or correct a detail to queue a memory update right away.
+Standing rules still belong in Instructions.
 
 Routines and items are written by the bot from the conversation and corrected by the user either by
 telling the bot or by editing them. An item that waits on someone outside the bot is
@@ -131,7 +132,9 @@ The workspace stays small, because every turn reads it:
   can reopen it.
 - **Owned threads.** The workspace normally lists only unarchived, unsettled threads the bot owns.
 - **Memory.** The packet includes the memory index, capped at 4 KB. The bot reads individual
-  files from the memory directory as it needs them.
+  files from the memory directory as it needs them. A separate thread uses recent chat and worker
+  reports to update memory after three completed items. It can also tidy memory after 04:00 in the
+  server's local time. A paused bot keeps pending memory requests until it resumes.
 
 ## Talking to a bot
 
@@ -263,7 +266,8 @@ A paused bot keeps its events and runs nothing until resumed.
 
 On the web, click the bot's name to open Workspace on Profile, where Connectors sit below Skills.
 Expand Settings there to rename the bot or change models, permissions, or the daily turn limit;
-pausing and deleting the bot sit under it. The Workspace header opens the bot's work thread. The
+pausing and deleting the bot sit under it. Memory can use its own model. Its Profile row opens the
+memory thread and shows how the last run ended. The Workspace header opens the bot's work thread. The
 top-right panel toggle opens and closes Workspace.
 
 ## Ownership

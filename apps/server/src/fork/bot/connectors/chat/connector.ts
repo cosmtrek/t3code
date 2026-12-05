@@ -18,6 +18,7 @@ import {
 import { delegationLock, InboxOperations } from "../../../inbox/operations.ts";
 import { InboxRuntime } from "../../../inbox/InboxRuntime.ts";
 import { BotRejection } from "../../errors.ts";
+import { requestMemory } from "../../memoryRuns.ts";
 import { BotRuntime } from "../../BotRuntime.ts";
 import { decode } from "../../operations.ts";
 import { connectorSettings, followUpKey } from "../../store.ts";
@@ -336,6 +337,7 @@ export const reconcileFollowUps = Effect.fn("ForkBot.reconcileFollowUps")(functi
         const settledAt = settlement ? settlement.settledAt : delegation.settledAt;
         if (yield* store.reconcileFollowUp(item.id, settledAt, at)) {
           runtime.publish(botId, "profile");
+          if (settledAt !== null) yield* requestMemory();
         }
         const questions = yield* store.openDraftQuestions(followUpKey(ref));
         if (questions.length === 0) return;

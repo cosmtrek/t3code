@@ -119,6 +119,7 @@ export const makeBotMemory = Effect.gen(function* () {
           type === "File" &&
           validName(name) &&
           name !== BOT_MEMORY_INDEX &&
+          name !== "_forgotten.md" &&
           path.extname(name).toLowerCase() === ".md",
       )
       .map(({ name }) => name);
@@ -315,5 +316,14 @@ export const makeBotMemory = Effect.gen(function* () {
     }
   });
 
-  return { memoryPath, validName, readFile, listEntries, summary, writeIndex, migrate };
+  return {
+    memoryPath,
+    validName,
+    readFile,
+    listEntries,
+    summary,
+    writeIndex,
+    writeAtomic,
+    migrate,
+  };
 });

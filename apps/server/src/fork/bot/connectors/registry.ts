@@ -17,6 +17,7 @@ export const RESERVED_COMMANDS: ReadonlySet<string> = new Set([
   "say",
   "workspace",
   "instructions",
+  "memory",
   "item",
   "routine",
   "thread",

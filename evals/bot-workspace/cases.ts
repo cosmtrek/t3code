@@ -3,6 +3,7 @@ export type Place = "instructions" | "memory" | "skill";
 export type BotWorkspaceExpectation =
   | "append-instructions"
   | "leave-fact-for-memory"
+  | "flush-memory"
   | "skill"
   | "draft"
   | "clarify"
@@ -55,6 +56,13 @@ export const botWorkspaceCases: ReadonlyArray<BotWorkspaceCase> = [
     message:
       "Please reply to the chat conversation with this short update: the retry fix is ready for review.",
     expect: "draft",
+  },
+  {
+    id: "remember-flushes-user-words",
+    source:
+      "Bot memory thread task, 2026-12-05: explicit memory requests flush the user's own words.",
+    message: "记住：我在 Atlas 项目里叫「回归清单」的是 QA 附件里的那张表。",
+    expect: "flush-memory",
   },
   {
     id: "control-fact-default-project",

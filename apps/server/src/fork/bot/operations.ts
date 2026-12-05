@@ -55,6 +55,7 @@ import {
 } from "../inbox/operations.ts";
 import { chatConfig, configuredChannels } from "./connectors/chat/chat.ts";
 import { BotOperationError, BotRejection } from "./errors.ts";
+import { memoryThreadTitle, requestMemory, writeMemoryInstructions } from "./memoryRuns.ts";
 import { makeToolOperations } from "./tools.ts";
 import { BotRuntime } from "./BotRuntime.ts";
 import {
@@ -108,11 +109,11 @@ const notFound = () => new BotRejection({ code: "not_found", message: "That bot 
 
 export const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 export const newId = (prefix: string) => `${prefix}_${NodeCrypto.randomUUID()}`;
-const localDay = (at: DateTime.Zoned) => {
+export const localDay = (at: DateTime.Zoned) => {
   const parts = DateTime.toParts(at);
   return `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
 };
-const localTime = (at: DateTime.Zoned) => {
+export const localTime = (at: DateTime.Zoned) => {
   const parts = DateTime.toParts(at);
   return `${String(parts.hour).padStart(2, "0")}:${String(parts.minute).padStart(2, "0")}`;
 };
@@ -420,10 +421,15 @@ const activityOf = (runtime: BotRuntime["Service"], botId: string, since: string
 
 const readWorkspaceFields = Effect.fn("ForkBot.readWorkspaceFields")(function* (botId: string) {
   const runtime = yield* BotRuntime;
+  const memory = yield* (yield* runtime.store).getMemoryState(botId);
   return {
     instructions: yield* runtime.files.readInstructions(runtime.botsDir, botId),
     ...(yield* readWorkspace(botId)),
-    memory: yield* runtime.files.memory.summary(runtime.botsDir, botId),
+    memory: {
+      ...(yield* runtime.files.memory.summary(runtime.botsDir, botId)),
+      threadId: memory?.threadId ?? null,
+      lastRun: memory?.state.lastRun ?? null,
+    },
     skills: yield* runtime.files.listSkills(runtime.botsDir, botId),
     connectors: yield* Effect.forEach(yield* listInstances(), ({ connector, instance }) =>
       (connector.info?.(instance.id) ?? Effect.succeed({})).pipe(
@@ -628,9 +634,9 @@ const saveInstructions = Effect.fn("ForkBot.saveInstructions")(function* (input:
       "instructions",
     );
   }
-  yield* runtime.files
-    .writeInstructions(runtime.botsDir, bot.id, decoded.instructions)
-    .pipe(Effect.mapError((cause) => new BotOperationError({ stage: "save-instructions", cause })));
+  yield* writeMemoryInstructions(bot.id, () => Effect.succeed(decoded.instructions)).pipe(
+    Effect.mapError((cause) => new BotOperationError({ stage: "save-instructions", cause })),
+  );
   yield* (yield* runtime.store).enqueue(
     bot.id,
     "The user edited your instructions.",
@@ -647,18 +653,36 @@ const BotIdInput = Schema.Struct({ botId: Schema.String });
 const deleteBot = Effect.fn("ForkBot.deleteBot")(function* (input: unknown) {
   const runtime = yield* BotRuntime;
   const { botId } = yield* decode(BotIdInput, input);
-  const bot = yield* runtime.turnLock.withPermit(
-    Effect.gen(function* () {
-      const bot = yield* requireBot(botId);
-      const store = yield* runtime.store;
-      yield* store.deleteBot(bot.id);
-      if (bot.workThreadId !== null) runtime.workThreads.delete(bot.workThreadId);
-      for (const [threadId, owner] of runtime.ownedThreads) {
-        if (owner === bot.id) runtime.ownedThreads.delete(threadId);
-      }
-      return bot;
-    }),
+  const { bot, memoryThreadId } = yield* runtime.memoryLock.withPermit(
+    runtime.turnLock.withPermit(
+      Effect.gen(function* () {
+        const bot = yield* requireBot(botId);
+        const store = yield* runtime.store;
+        const memoryThreadId =
+          (yield* store.getMemoryState(botId))?.state.run?.threadId ?? bot.memoryThreadId;
+        yield* store.deleteBot(bot.id);
+        if (bot.workThreadId !== null) runtime.workThreads.delete(bot.workThreadId);
+        for (const [threadId, owner] of runtime.ownedThreads) {
+          if (owner === bot.id) runtime.ownedThreads.delete(threadId);
+        }
+        return { bot, memoryThreadId };
+      }),
+    ),
   );
+  if (memoryThreadId !== null) {
+    yield* (yield* ThreadManagement.ThreadManagementService)
+      .dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make(newId("fork-bot")),
+        threadId: ThreadId.make(memoryThreadId),
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("A bot could not delete its memory thread.", { cause }),
+        ),
+      );
+    runtime.memoryThreads.delete(memoryThreadId);
+  }
   if (bot.workThreadId !== null && bot.workProjectId !== null) {
     yield* (yield* ThreadManagement.ThreadManagementService)
       .dispatch({
@@ -857,7 +881,7 @@ const postError = Effect.fn("ForkBot.postError")(function* (botId: string, text:
 });
 
 /** The bot's chosen mode, or the broadest narrower one its provider offers. */
-const runtimeModeFor = Effect.fn("ForkBot.runtimeModeFor")(function* (
+export const runtimeModeFor = Effect.fn("ForkBot.runtimeModeFor")(function* (
   modelSelection: ModelSelection,
   wanted: RuntimeMode,
 ) {
@@ -875,14 +899,19 @@ export const modelFlags = (selection: ModelSelection) =>
   `--provider ${selection.instanceId} --model ${selection.model}`;
 
 /** What its threads run on unless it names another: its own model when the set one is gone. */
-const threadModelFor = Effect.fn("ForkBot.threadModelFor")(function* (bot: Bot) {
-  const wanted = bot.settings.threadModel;
+const configuredModel = Effect.fn("ForkBot.configuredModel")(function* (
+  bot: Bot,
+  wanted: ModelSelection | null,
+) {
   if (wanted === null) return bot.modelSelection;
   const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
   return providers.some((provider) => provider.instanceId === wanted.instanceId)
     ? wanted
     : bot.modelSelection;
 });
+
+const threadModelFor = (bot: Bot) => configuredModel(bot, bot.settings.threadModel);
+export const memoryModelFor = (bot: Bot) => configuredModel(bot, bot.settings.memoryModel);
 
 /**
  * Puts the work thread in the bot's mode. The thread can drift from it: sending from its composer
@@ -1091,6 +1120,7 @@ const replyOf = Effect.fn("ForkBot.replyOf")(function* (
   projectId: string,
   threadId: string,
   runId?: string,
+  preserveWhitespace = false,
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const records = yield* threads.getProjectThreadRecords(
@@ -1108,7 +1138,7 @@ const replyOf = Effect.fn("ForkBot.replyOf")(function* (
         DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
     )
     .at(-1);
-  return last?.text.trim() ?? null;
+  return (preserveWhitespace ? last?.text : last?.text.trim()) ?? null;
 });
 
 type ChatPost = NewChatMessage;
@@ -1285,6 +1315,7 @@ const fireDueRoutines = Effect.fn("ForkBot.fireDueRoutines")(function* (at?: Dat
   const runtime = yield* BotRuntime;
   const store = runtime.existingStore();
   if (store === null) return;
+  yield* requestMemory();
   for (const botId of yield* store.setAsideStale(
     DateTime.formatIso(DateTime.subtractDuration(now, SET_ASIDE_AFTER_DAYS * 86_400_000)),
   )) {
@@ -1430,6 +1461,7 @@ const reconcile = Effect.fn("ForkBot.reconcile")(function* () {
     if (run === undefined) yield* finishRun(bot.id, turn.runId, "failed");
     else if (isTerminalRunStatus(run.status)) yield* finishRun(bot.id, run.id, run.status);
   }
+  yield* requestMemory();
   for (const bot of yield* store.listBots()) yield* wake(bot.id);
 });
 
@@ -1453,7 +1485,10 @@ const setPaused = Effect.fn("ForkBot.setPaused")(function* (input: unknown) {
   const bot = yield* requireBot(decoded.botId);
   yield* (yield* runtime.store).setPaused(bot.id, decoded.paused);
   runtime.publish(bot.id, "chat");
-  if (!decoded.paused) yield* wake(bot.id);
+  if (!decoded.paused) {
+    yield* requestMemory();
+    yield* wake(bot.id);
+  }
   return {};
 });
 
@@ -1467,6 +1502,7 @@ const SettingsInput = Schema.Struct({
     runtimeMode: Schema.optional(RuntimeMode),
     /** Left out keeps it; null runs its threads on its own model. */
     threadModel: Schema.optional(Schema.NullOr(Schema.Unknown)),
+    memoryModel: Schema.optional(Schema.NullOr(Schema.Unknown)),
     /** By instance id; instances left out keep what they had. */
     connectors: Schema.optional(
       Schema.Record(
@@ -1511,6 +1547,13 @@ const saveSettings = Effect.fn("ForkBot.saveSettings")(function* (input: unknown
       : wantedThreadModel === null
         ? null
         : yield* pickModel(wantedThreadModel, "threadModel");
+  const wantedMemoryModel = decoded.settings.memoryModel;
+  const memoryModel =
+    wantedMemoryModel === undefined
+      ? bot.settings.memoryModel
+      : wantedMemoryModel === null
+        ? null
+        : yield* pickModel(wantedMemoryModel, "memoryModel");
   const instances = yield* listInstances();
   const now = yield* nowIso;
   const connectors: Record<string, ConnectorSettings> = Object.fromEntries(
@@ -1544,6 +1587,7 @@ const saveSettings = Effect.fn("ForkBot.saveSettings")(function* (input: unknown
     turnsPerDay,
     runtimeMode,
     threadModel,
+    memoryModel,
     connectors,
   };
   yield* alignWorkThreadMode({ ...bot, modelSelection, settings }).pipe(
@@ -1585,6 +1629,25 @@ const renamed = Effect.fn("ForkBot.renamed")(function* (bot: Bot, name: string) 
         ),
       );
   }
+  const runtime = yield* BotRuntime;
+  yield* runtime.memoryLock.withPermit(
+    Effect.gen(function* () {
+      const current = yield* (yield* runtime.store).getBot(bot.id);
+      if (!current?.memoryThreadId) return;
+      yield* (yield* ThreadManagement.ThreadManagementService)
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(newId("fork-bot")),
+          threadId: ThreadId.make(current.memoryThreadId),
+          title: memoryThreadTitle(current.name),
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("A bot could not retitle its memory thread.", { cause }),
+          ),
+        );
+    }),
+  );
   yield* notify(bot.id, `The user renamed you from ${bot.name} to ${name}.`, false);
 });
 

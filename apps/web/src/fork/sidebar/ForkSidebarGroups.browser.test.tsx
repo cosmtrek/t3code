@@ -53,6 +53,7 @@ const bot: BotSummary = {
   unread: 0,
   questions: 0,
   workThreadId: null,
+  memoryThreadId: null,
 };
 
 function botPreviewPopup() {

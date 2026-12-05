@@ -26,6 +26,7 @@ const profile: BotWorkspace = {
     settings: {
       turnsPerDay: 0,
       threadModel: null,
+      memoryModel: null,
       runtimeMode: "approval-required",
       connectors: {
         on: { enabled: true, permissions: {}, config: {} },
@@ -47,7 +48,13 @@ const profile: BotWorkspace = {
     },
   ],
   routines: [],
-  memory: { path: "/workspace/memory", fileCount: 0, updatedAt: null },
+  memory: {
+    path: "/workspace/memory",
+    fileCount: 0,
+    updatedAt: null,
+    threadId: null,
+    lastRun: null,
+  },
   skills: [],
   connectors: [connector("off"), connector("unknown"), connector("on")],
 };
