@@ -143,10 +143,26 @@ const make = Effect.gen(function* () {
   const restored = yield* Effect.gen(function* () {
     const existing = store;
     return {
+      database: existing,
       bots: existing === null ? [] : yield* existing.listBots(),
       threads: existing === null ? [] : yield* existing.listThreads(),
     };
   }).pipe(Effect.mapError((cause) => new BotRuntimeError({ cause })));
+  const { database } = restored;
+  if (database !== null) {
+    yield* Effect.forEach(
+      restored.bots,
+      (bot) =>
+        Effect.gen(function* () {
+          const facts = yield* database.listLegacyMemory(bot.id);
+          yield* files.memory.migrate(botsDir, bot.id, facts);
+          if (facts.length > 0) yield* database.clearLegacyMemory(bot.id);
+          yield* files.renameInstructions(botsDir, bot.id);
+          yield* files.memory.writeIndex(botsDir, bot.id);
+        }),
+      { discard: true },
+    ).pipe(Effect.mapError((cause) => new BotRuntimeError({ cause })));
+  }
   const workThreads = new Map<string, string>();
   for (const bot of restored.bots) {
     if (bot.workThreadId !== null && bot.workProjectId !== null)

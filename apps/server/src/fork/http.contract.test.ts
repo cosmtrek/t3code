@@ -111,7 +111,8 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
             "approval-required",
           );
           yield* files.ensureWorkspace(botsDir, "bot");
-          yield* files.writeRole(botsDir, "bot", "Watch CI.");
+          yield* files.writeInstructions(botsDir, "bot", "Watch CI.");
+          yield* files.memory.writeIndex(botsDir, "bot");
           yield* store.addChat({
             id: "message",
             botId: "bot",
@@ -395,13 +396,11 @@ describe("fork HTTP contract", () => {
           turnsToday: 0,
           settings: expect.objectContaining({ turnsPerDay: 200 }),
         },
-        role: "Watch CI.",
+        instructions: "Watch CI.",
         items: [],
         threads: [],
         routines: [],
-        memory: [],
-        notesPath: expect.stringMatching(/notes$/),
-        notes: [],
+        memory: { path: expect.stringMatching(/memory$/), fileCount: 0, updatedAt: null },
         skills: [],
         connectors: expect.any(Array),
       });
@@ -410,6 +409,41 @@ describe("fork HTTP contract", () => {
         ...profile,
         bot: { ...(chat.bot as object), ...(profile.bot as object) },
       });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("uses the Instructions and Memory routes with existing scope and file rules", () =>
+    Effect.gen(function* () {
+      const reader = yield* fixture([AuthOrchestrationReadScope], true);
+      const operator = yield* fixture(scopes, true);
+      const index = yield* reader.request("/bots/file?botId=bot&kind=memory&name=MEMORY.md");
+      expect(index.status).toBe(200);
+      expect(yield* Effect.promise(() => index.json())).toMatchObject({
+        name: "MEMORY.md",
+        text: expect.stringContaining("# Memory"),
+      });
+      for (const [kind, name, status] of [
+        ["memory", "../instructions.md", 400],
+        ["memory", "missing.md", 404],
+        ["note", "MEMORY.md", 400],
+      ] as const) {
+        expect(
+          (yield* reader.request(
+            `/bots/file?botId=bot&kind=${kind}&name=${encodeURIComponent(name)}`,
+          )).status,
+        ).toBe(status);
+      }
+      const body = { botId: "bot", instructions: "Follow releases." };
+      expect((yield* reader.json("/bots/instructions", body)).status).toBe(403);
+      expect((yield* operator.json("/bots/instructions", body)).status).toBe(200);
+      const profile = yield* operator.request("/bots/profile?botId=bot");
+      expect(yield* Effect.promise(() => profile.json())).toMatchObject({
+        instructions: body.instructions,
+      });
+      expect((yield* operator.request("/bots/note?botId=bot&name=MEMORY.md")).status).toBe(404);
+      for (const path of ["/bots/role", "/bots/memory/forget", "/bots/memory/to-role"]) {
+        expect((yield* operator.json(path, body)).status).toBe(404);
+      }
     }).pipe(Effect.scoped),
   );
 

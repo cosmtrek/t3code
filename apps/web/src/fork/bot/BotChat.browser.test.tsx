@@ -125,17 +125,15 @@ function botDetail(botId: string, chat: ReadonlyArray<BotChatMessage>): BotDetai
       lastTurnDay: null,
       turnsToday: 0,
     },
-    role: "",
+    instructions: "",
     workingSince: null,
     activity: null,
     chat,
     items: [],
     threads: [],
     routines: [],
-    memory: [],
+    memory: { path: "/workspace/memory", fileCount: 0, updatedAt: null },
     questions: [],
-    notesPath: "/workspace/notes",
-    notes: [],
     skills: [],
     connectors: [],
   };
@@ -164,17 +162,15 @@ function setup(botId: string, overrides: Partial<BotDetail> = {}) {
 
 it.each(["split", "embedded"] as const)("loads %s bot profiles only when needed", async (kind) => {
   const botId = `profile-${kind}`;
-  const role = "Watch CI.";
+  const instructions = "Watch CI.";
   const detail = botDetail(botId, []);
   const {
     bot: { settings, lastTurnDay, turnsToday, ...header },
-    role: _emptyRole,
+    instructions: _emptyInstructions,
     items,
     threads,
     routines,
     memory,
-    notesPath,
-    notes,
     skills,
     connectors,
     ...chat
@@ -185,18 +181,16 @@ it.each(["split", "embedded"] as const)("loads %s bot profiles only when needed"
       if (kind === "embedded") throw new Error("An embedded workspace needs no profile request.");
       return {
         bot: { settings, lastTurnDay, turnsToday },
-        role,
+        instructions,
         items,
         threads,
         routines,
         memory,
-        notesPath,
-        notes,
         skills,
         connectors,
       };
     }
-    return kind === "embedded" ? { ...detail, role } : { ...chat, bot: header };
+    return kind === "embedded" ? { ...detail, instructions } : { ...chat, bot: header };
   });
 
   await page.viewport(1024, 768);
@@ -215,7 +209,7 @@ it.each(["split", "embedded"] as const)("loads %s bot profiles only when needed"
   await expect
     .element(screen.getByRole("tab", { name: "Profile" }))
     .toHaveAttribute("aria-selected", "true");
-  await expect.element(screen.getByText(role)).toBeVisible();
+  await expect.element(screen.getByText(instructions)).toBeVisible();
   expect(profileReads()).toHaveLength(kind === "split" ? 1 : 0);
 });
 
@@ -1051,7 +1045,7 @@ it("updates an item's status when its thread shell clears an approval", async ()
       },
     ],
     routines: [],
-    memory: [],
+    memory: { path: "/workspace/memory", fileCount: 0, updatedAt: null },
   });
   await page.viewport(1440, 900);
   await using screen = await render(
@@ -1148,14 +1142,20 @@ it("folds Done and keeps it open with item and loose thread cards at one panel w
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
 });
 
-it("lists the ten newest files in Library until Show more, and opens one as a tab", async () => {
-  const botId = "notes-bot";
+it("opens the memory index and follows an entry link from the Profile", async () => {
+  const botId = "memory-bot";
   setup(botId, {
-    notes: Array.from({ length: 11 }, (_, index) => ({
-      name: `note-${index}.md`,
-      bytes: 10,
-      updatedAt: `2026-11-${10 + index}T10:00:00Z`,
-    })),
+    memory: { path: "/workspace/memory", fileCount: 2, updatedAt: "2026-11-20T10:00:00Z" },
+  });
+  const request = vi.mocked(forkRequest).getMockImplementation()!;
+  vi.mocked(forkRequest).mockImplementation(async (environment, path, options) => {
+    if (path === `/bots/file?botId=${botId}&kind=memory&name=MEMORY.md`) {
+      return { name: "MEMORY.md", text: "# Memory\n\n- [Release setup](release.md) — CI facts" };
+    }
+    if (path === `/bots/file?botId=${botId}&kind=memory&name=release.md`) {
+      return { name: "release.md", text: "Builds run on Node 26." };
+    }
+    return request(environment, path, options);
   });
   await page.viewport(1440, 900);
   await using screen = await render(
@@ -1168,25 +1168,15 @@ it("lists the ten newest files in Library until Show more, and opens one as a ta
     await screen.getByRole("button", { name: botId, exact: true }).click();
   }
   await screen.getByRole("tab", { name: "Profile" }).click();
-  await expect.element(screen.getByText("note-1.md")).toBeVisible();
-  const names = Array.from(document.querySelectorAll("aside li button")).map(
-    (row) => row.textContent,
-  );
-  expect(names.map((name) => name?.match(/note-\d+/)?.[0])).toEqual(
-    [10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((index) => `note-${index}`),
-  );
-  await screen.getByRole("button", { name: "Show more" }).click();
-  await expect.element(screen.getByText("note-0.md")).toBeVisible();
-  await screen.getByRole("button", { name: "Show less" }).click();
-  await expect.element(screen.getByText("note-0.md")).not.toBeInTheDocument();
-
-  await screen.getByText("note-10.md").click();
+  await screen.getByRole("button", { name: /Memory 2 files · updated/ }).click();
+  await expect.element(screen.getByRole("dialog", { name: "Memory" })).toBeVisible();
+  await page.getByRole("link").filter({ hasText: "release.md" }).click();
   await expect
-    .element(screen.getByRole("tab", { name: "note-10.md" }))
-    .toHaveAttribute("aria-selected", "true");
+    .element(screen.getByRole("dialog", { name: "release.md" }))
+    .toHaveTextContent("Builds run on Node 26.");
 });
 
-it("keeps the empty Role, Library, Connectors and Routines sections visible", async () => {
+it("shows Instructions, Connectors and Routines and hides empty Memory", async () => {
   const botId = "profile-bot";
   setup(botId);
   await page.viewport(1440, 900);
@@ -1200,9 +1190,8 @@ it("keeps the empty Role, Library, Connectors and Routines sections visible", as
     await screen.getByRole("button", { name: botId, exact: true }).click();
   }
   await screen.getByRole("tab", { name: "Profile" }).click();
-  await expect.element(screen.getByRole("button", { name: "Edit role" })).toBeVisible();
-  await expect.element(screen.getByText("Ask in chat to save a file here.")).toBeVisible();
-  await expect.element(screen.getByText(/No memory/)).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Edit instructions" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: /^Memory/ })).not.toBeInTheDocument();
   await expect.element(screen.getByText("Ask in chat to connect a service.")).toBeVisible();
   await screen.getByRole("button", { name: "Add connector" }).click();
   await expect

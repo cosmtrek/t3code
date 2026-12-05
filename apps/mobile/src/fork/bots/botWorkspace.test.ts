@@ -33,7 +33,7 @@ const profile: BotWorkspace = {
       },
     },
   },
-  role: "Watch releases.",
+  instructions: "Watch releases.",
   items: [],
   threads: [
     {
@@ -47,9 +47,7 @@ const profile: BotWorkspace = {
     },
   ],
   routines: [],
-  memory: [],
-  notesPath: "",
-  notes: [],
+  memory: { path: "/workspace/memory", fileCount: 0, updatedAt: null },
   skills: [],
   connectors: [connector("off"), connector("unknown"), connector("on")],
 };

@@ -21,7 +21,7 @@ up, and writes down what it is tracking.
 You:  You're "Release Watcher". Each morning, check the fork's open PRs and CI. Fix red CI
       on fork branches yourself. Ask me before touching main.
 Bot:  Got it. I'll check at 09:00 every day. I'll fix red CI on r/* branches and ask before
-      anything that lands on main. (Saved to my role and routines.)
+      anything that lands on main. (Saved to my instructions and routines.)
 ...next morning...
 Bot:  CI on r/inbox-quote failed on a type error; I started a thread to fix it.
 You:  What's the status?
@@ -61,8 +61,8 @@ whether something is done. These rules follow from that, and from reviewing real
 machines.
 
 - **Down, pass the words; don't retell them.** The service hands the worker the user's words and
-  files untouched, plus the bot's role, memory, and an index of its notes. The bot adds only the
-  goal, what done looks like, and suggestions the worker may overrule.
+  files untouched, plus the bot's instructions, memory index, and skill references. The bot adds
+  the goal, what done looks like, and suggestions the worker may overrule.
 - **Up, check before you report.** A worker's report is evidence, not the answer. The bot checks
   it against what done looks like and tells the user one of: done (with the proof), needs your
   decision, or stuck on what.
@@ -77,8 +77,8 @@ machines.
   on someone) comes from its threads, not from notes the bot remembered to update, so the user
   rarely has to ask for progress.
 - **Learning flows back through the bot.** Workers include durable findings in an optional
-  Worth remembering item in their Report. The bot distills those findings into memory, notes, or
-  skills, so the next turn and the next worker can use them.
+  Worth remembering item in their Report. The bot can use repeatable procedures from the report
+  to improve its skills.
 
 ## Belonging
 
@@ -87,38 +87,34 @@ state, the provider sign-ins, and the chat adapter. Projects are only where it m
 The bot's own work threads have no project; the threads it starts for work go in the project the
 work is in.
 
-Each bot has its own state: role, items, routines, memory, its chat, and its threads.
+Each bot has its own state: instructions, items, routines, memory, its chat, and its threads.
 Nothing is shared between bots except skills a bot writes to the shared folder (see [The workspace](#the-workspace)).
 
 ## Creating a bot
 
 Name the bot and tell it what to do in the creation dialog or later in its chat. A job description
 entered during creation is sent as the first chat message and starts the bot's first turn. The bot
-adds the rules you give it to its role and keeps track of details in its workspace.
+adds the rules you give it to its instructions and keeps track of details in its workspace.
 
 ## The workspace
 
-Each bot keeps one workspace, the single source of what it knows and does. The user can open and
-edit every part of it on the Bots page. The page has two tabs, Work (items, routines, done) and
-Profile (role, memory, library, skills, connectors).
+The Bots page has Work for items, routines, and completed work, and Profile for instructions,
+memory, skills, connectors, and settings.
 
-| Part       | Holds                                                                                                   |
-| ---------- | ------------------------------------------------------------------------------------------------------- |
-| Role       | What the user wants from it: its job, scope, and rules for how to act. The user owns it                 |
-| Threads    | Work threads the bot owns and follows                                                                   |
-| Routines   | Its own scheduled tasks ("09:00 daily: open PRs and CI"), which it creates and edits itself             |
-| Items      | The user's goals still followed up, one line each with status, next step, threads, and what it waits on |
-| Memory     | Facts the bot found, one per line, at most 4 KB: paths, ids, who owns what, how things are set up       |
-| Notes      | Longer Markdown files in the bot's own folder, read when needed; memory lines can point to them         |
-| Skills     | How-tos the bot writes for itself as `SKILL.md` folders, its own or shared with every bot               |
-| Connectors | Connections the bot can use to work with external services                                              |
+| Part         | Holds                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------- |
+| Instructions | What the user wants from it: its job, scope, and rules for how to act. The user owns it                 |
+| Threads      | Work threads the bot owns and follows                                                                   |
+| Routines     | Its own scheduled tasks ("09:00 daily: open PRs and CI"), which it creates and edits itself             |
+| Items        | The user's goals still followed up, one line each with status, next step, threads, and what it waits on |
+| Memory       | A browsable index of facts, context, and reference files                                                |
+| Skills       | How-tos the bot writes for itself as `SKILL.md` folders, its own or shared with every bot               |
+| Connectors   | Connections the bot can use to work with external services                                              |
 
-The line between role and memory is who decides. A rule the user states ("always", "never", "ask me
-before") goes in the role: the bot appends it with `role add`, one rule at a time, and the change
-takes effect without a question. What the bot learns about the world goes in
-memory, which it keeps up itself. Steps for how to do a task go in a skill, even when the user gave
-them. A rule the bot filed as memory has **Move to role** on the Bots page. The
-[bot-workspace eval](../../evals/bot-workspace/) checks this split.
+When you give the bot a standing rule, it appends the rule with `instructions add`. Changes take
+effect without a question. Ask the bot to edit its instructions when you want to change or remove
+a rule. The bot writes repeatable procedures as skills. Its memory is read-only from the bot's
+normal turns. Existing memories are available from Profile while automatic recording is planned.
 
 Routines and items are written by the bot from the conversation and corrected by the user either by
 telling the bot or by editing them. An item that waits on someone outside the bot is
@@ -134,9 +130,8 @@ The workspace stays small, because every turn reads it:
   set aside: it leaves the workspace's main list and the wake packet, stays readable, and the user
   can reopen it.
 - **Owned threads.** The workspace normally lists only unarchived, unsettled threads the bot owns.
-- **Memory.** When something changes, the bot rewrites the old note instead of adding a second
-  one, and deletes notes that no longer hold. A note that would push memory past 4 KB is refused
-  until the bot merges or removes others.
+- **Memory.** The packet includes the memory index, capped at 4 KB. The bot reads individual
+  files from the memory directory as it needs them.
 
 ## Talking to a bot
 
@@ -189,7 +184,7 @@ Bots and the inbox connect so each signal still has one place:
 
 **Wake.** The service wakes a bot when:
 
-- the user writes in its chat (an edit to its role waits for the next wake);
+- the user writes in its chat (an edit to its instructions waits for the next wake);
 - one of its routines comes due;
 - a thread it owns finishes, fails, or asks for an answer or approval, or a pull request one of
   its threads opened changes;
@@ -224,7 +219,7 @@ still 09:00.
 
 | Area      | Tools                                                                                                     |
 | --------- | --------------------------------------------------------------------------------------------------------- |
-| Workspace | read and edit role, routines, items, memory                                                               |
+| Workspace | read the memory index and read or edit instructions, routines, and items                                  |
 | Threads   | read threads in scope; start a thread; message, interrupt, or settle a thread it owns                     |
 | Chat      | reply to or ask the user; list and read any conversation; send to one (the approval card shows the draft) |
 
@@ -237,7 +232,7 @@ Compaction and long contexts are safe because no turn depends on an earlier one:
 - Each bot has one work thread. When it grows past a size limit, and at least daily, the service
   starts a fresh provider session in the same thread instead of carrying the old context.
 - The packet itself has a hard size cap.
-- What the bot must remember, it writes to its workspace before the turn ends.
+- The workspace carries instructions, skills, and access to the memory files across turns.
 - Large inputs are read on demand and in pages, because cheap models skim long inputs.
 
 This does not cost prompt caching. Each wake is a new message in the same provider session, so
@@ -247,12 +242,11 @@ turn after a rotation. Rotation therefore happens daily or by size, never per wa
 
 ## Permissions
 
-The role is soft guidance. Permissions are hard: per action allow or ask, set by the user per bot
-and enforced by the service; what a bot may never do is not a setting. An `ask` action becomes a question in the bot's chat.
+Instructions guide the bot's decisions. The service enforces the permissions the user sets for
+each action. An action set to `ask` appears as a question in the bot's chat.
 
-Only actions the bot service performs can be gated. Defaults: reading, workspace edits other than
-its role, and work in its own threads are allowed, in the permission mode the user gave the bot,
-full access included. Sending a chat message and going over budget are ask.
+The bot can read, edit its workspace, and work in its own threads in the permission mode set by
+the user. Sending a chat message and going over budget require approval by default.
 Messaging threads it does not own and changing its own permissions are denied. The full table is in [bot-architecture.md](./bot-architecture.md#permissions).
 
 A question that would run an action expires 24 hours after it was asked, and the action does not
@@ -264,7 +258,7 @@ a `git push` from inside it. Hard limits on code (no pushes to `main`, no merges
 from the thread's runtime mode and branch protection on the forge.
 
 Every bot has a pause switch and a budget (turns per day, retries per step). How many threads run
-at once is the bot's call, guided by its role ("one at a time on this machine"), not a setting.
+at once is the bot's call, guided by its instructions ("one at a time on this machine"), not a setting.
 A paused bot keeps its events and runs nothing until resumed.
 
 On the web, click the bot's name to open Workspace on Profile, where Connectors sit below Skills.

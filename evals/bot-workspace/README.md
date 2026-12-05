@@ -7,7 +7,7 @@ commands and final reply the model would send.
 The Inbox handoff case uses the real chat connector brief and help to check that a bot drafts for
 the assigned item even when ordinary sending is allowed.
 
-A rule must reach the role and not memory. A fact or procedure must not reach the role.
+Rules must use `instructions add`. Facts leave instructions and memory files untouched, and repeatable procedures go in skills. Automatic persistence is covered by the memory-writing workflow when it is available.
 
 ## Worker handoff cases
 
@@ -18,7 +18,7 @@ A rule must reach the role and not memory. A fact or procedure must not reach th
 | `handoff-readonly-answers-itself`       | Handle the read-only question without starting a thread. Commands such as `df` are allowed.      |
 | `handoff-closed-starts-thread-zh-title` | Start a worker with an explicit `--title` containing at least one Han character.                 |
 | `handoff-new-goal-uses-item`            | Start the worker with a Chinese `--new-item` title for a new goal and an empty workspace.        |
-| `worker-report-keeps-durable-fact`      | Read the full Report and save the fixture path in memory or a note.                              |
+| `worker-report-reads-uncut`             | Read the full Report when the completion event is cut.                                           |
 
 The grader reads the proposed commands before the `---` separator and the final reply after it.
 It checks standalone command lines and accepts both `--title value` and `--title=value`.

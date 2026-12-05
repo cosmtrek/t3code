@@ -6,6 +6,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
+import { BOT_MEMORY_INDEX } from "@t3tools/fork-client/bots";
 import {
   ChatAttachmentId,
   ChatFileAttachment,
@@ -52,7 +53,7 @@ import {
   newId,
   nowIso,
   modelFlags,
-  ROLE_CHARS,
+  INSTRUCTIONS_CHARS,
   appendRule,
   type BotCore,
 } from "./operations.ts";
@@ -69,7 +70,6 @@ import {
   type WorkerUserWords,
 } from "./store.ts";
 
-export const MEMORY_BYTES = 4_096;
 const SAY_CHARS = 20_000;
 const READ_LIMIT = 20;
 const READ_CHARS = 1_500;
@@ -119,10 +119,10 @@ const FLAGS: Readonly<Record<string, FlagSpec>> = {
 export const HELP = `t3bot <command> - everything you do goes through these.
 
   say <text> | say -             post to your chat with the user (- reads stdin)
-  workspace                      print your items, threads, routines, memory
-  role                           print your role: who you are, what you own, your rules
-  role add <rule>                add one rule the user gave you to the end of your role
-  role edit -                    replace your whole role with stdin
+  workspace                      print your items, threads, routines, and the memory index
+  instructions                   print your instructions
+  instructions add <rule>        append one rule the user gave you
+  instructions edit -            replace all instructions from stdin when the user asks
 
   item add [--note <next step>] <title>
   item edit <id> [--title t] [--status open|waiting|done] [--note t]
@@ -132,10 +132,6 @@ export const HELP = `t3bot <command> - everything you do goes through these.
   routine add --title <t> (--daily HH:MM [--weekdays 1-5] | --every <minutes>) <prompt>
   routine edit <id> [--title t] [--daily HH:MM [--weekdays ..] | --every <min>] [prompt]
   routine remove <id> | routine list
-
-  memory add <text> | memory edit <id> <text> | memory remove <id>
-                                 one fact you found per note, ${MEMORY_BYTES} bytes in all;
-                                 how you should act is a rule for your role, not memory
 
   thread start --project <path|name|id> (--item <id> | --new-item <title> | --routine <id>)
                [--follow now|attention|routine]
@@ -170,7 +166,7 @@ quoted words the shell runs \`name\` and $(...), and those words vanish. Pass - 
   t3bot thread send <thread> - <<'EOF'
   Rename \`FooView\` to \`BarView\` in src/app.ts.
   EOF
-or write it to a file and pass --prompt-file <file>. The same - works for say, role, item,
+or write it to a file and pass --prompt-file <file>. The same - works for say, instructions, item,
 routine and memory text.
 
 Some actions need the user's approval. Then the command does not run: it becomes a question in
@@ -692,7 +688,7 @@ export const makeToolOperations = ({
     const [command, sub, ...rest] = positional;
     if (parsed.unknown.includes("--context")) {
       return yield* fail(
-        "--context was removed. Notes and skills are now always included as an index in thread start and thread send --fresh.",
+        "--context was removed. The memory index and skill references are always included in thread start and thread send --fresh.",
       );
     }
     if (parsed.unknown.length > 0) {
@@ -742,25 +738,32 @@ export const makeToolOperations = ({
         runtime.publish(botId, "chat");
         return "Posted.";
       }
-      case "workspace":
-        return renderWorkspace(yield* readWorkspace(botId));
-      case "role": {
-        const current = yield* runtime.files.readRole(runtime.botsDir, botId);
-        if (sub === undefined) return current || "(no role yet)";
+      case "workspace": {
+        const memoryPath = runtime.files.memory.memoryPath(runtime.botsDir, botId);
+        return renderWorkspace(
+          yield* readWorkspace(botId),
+          (yield* runtime.files.memory.readFile(memoryPath, BOT_MEMORY_INDEX)) ?? "",
+        );
+      }
+      case "instructions": {
+        const current = yield* runtime.files.readInstructions(runtime.botsDir, botId);
+        if (sub === undefined) return current || "(no instructions yet)";
         if (sub !== "edit" && sub !== "add")
-          return yield* fail("role | role add <rule> | role edit -");
+          return yield* fail("instructions | instructions add <rule> | instructions edit -");
         const text = textOf(rest, input.stdin);
-        const role = sub === "add" ? appendRule(current, text) : text;
-        if (text === "" || role.length > ROLE_CHARS) {
+        const instructions = sub === "add" ? appendRule(current, text) : text;
+        if (text === "" || instructions.length > INSTRUCTIONS_CHARS) {
           return yield* fail(
             sub === "add"
-              ? `Give the rule, keeping the role under ${ROLE_CHARS} characters.`
-              : `Give the whole role on stdin, under ${ROLE_CHARS} characters.`,
+              ? `Give the rule, keeping the instructions under ${INSTRUCTIONS_CHARS} characters.`
+              : `Give the whole instructions on stdin, under ${INSTRUCTIONS_CHARS} characters.`,
           );
         }
-        if (role.trim() === current.trim()) return "Role unchanged.";
-        yield* runtime.files.writeRole(runtime.botsDir, botId, role);
-        return touched(sub === "add" ? "Rule added to your role." : "Role replaced.");
+        if (instructions.trim() === current.trim()) return "Instructions unchanged.";
+        yield* runtime.files.writeInstructions(runtime.botsDir, botId, instructions);
+        return touched(
+          sub === "add" ? "Rule added to your instructions." : "Instructions replaced.",
+        );
       }
       case "item": {
         if (sub === "add") {
@@ -802,43 +805,6 @@ export const makeToolOperations = ({
       }
       case "routine":
         return yield* routineCommand(botId, sub, rest, flags, input.stdin);
-      case "memory": {
-        const check = Effect.fn("ForkBot.checkMemory")(function* (
-          text: string,
-          excludeId?: number,
-        ) {
-          if (text === "") return yield* fail("Write the note.");
-          const notes = yield* store.listMemory(botId);
-          const total = (except?: number) =>
-            notes
-              .filter((note) => note.id !== except)
-              .reduce((sum, note) => sum + Buffer.byteLength(note.text), 0);
-          if (total(excludeId) + Buffer.byteLength(text) > MEMORY_BYTES) {
-            return yield* fail(
-              `Memory would pass ${MEMORY_BYTES} bytes (now ${total()}). Merge or remove notes first.`,
-            );
-          }
-        });
-        if (sub === "add") {
-          const text = textOf(rest, input.stdin);
-          yield* check(text);
-          return touched(`Note ${yield* store.addMemory(botId, text)} saved.`);
-        }
-        const id = yield* idOf(rest[0], "note");
-        if (sub === "edit") {
-          const text = textOf(rest.slice(1), input.stdin);
-          yield* check(text, id);
-          return (yield* store.editMemory(botId, id, text))
-            ? touched(`Note ${id} rewritten.`)
-            : yield* fail(`You have no note ${id}.`);
-        }
-        if (sub === "remove") {
-          return (yield* store.removeMemory(botId, id))
-            ? touched(`Note ${id} removed.`)
-            : yield* fail(`You have no note ${id}.`);
-        }
-        return yield* fail("memory add | edit | remove");
-      }
       case "thread":
         return yield* threadCommand(input, sub, rest, parsed);
       case "chat":
@@ -856,7 +822,6 @@ export const makeToolOperations = ({
     const runtime = yield* BotRuntime;
     const { files, botsDir } = runtime;
     const threads = yield* ThreadManagement.ThreadManagementService;
-    const store = yield* runtime.store;
     const history = yield* Effect.forEach(
       earlierThreads
         .filter((thread) => thread.itemId === item?.id)
@@ -874,18 +839,14 @@ export const makeToolOperations = ({
           return { title: shell.title, reply };
         }),
     );
+    const memoryPath = files.memory.memoryPath(botsDir, botId);
     return {
       workspacePath: files.workspacePath(botsDir, botId),
       item,
       history: history.filter((thread) => thread !== null),
-      role: yield* files.readRole(botsDir, botId),
-      memory: yield* store.listMemory(botId),
-      notesPath: files.notesPath(botsDir, botId),
-      notes: yield* files
-        .listNotes(botsDir, botId, true)
-        .pipe(
-          Effect.mapError((cause) => new BotOperationError({ stage: "list-worker-notes", cause })),
-        ),
+      instructions: yield* files.readInstructions(botsDir, botId),
+      memoryPath,
+      memoryIndex: (yield* files.memory.readFile(memoryPath, BOT_MEMORY_INDEX)) ?? "",
       skills: yield* files.listSkills(botsDir, botId, true),
     };
   });

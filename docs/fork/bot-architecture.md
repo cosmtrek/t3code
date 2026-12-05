@@ -62,8 +62,9 @@ Upstream modules are imported, never edited: `ThreadManagementService`, `ThreadM
 
 | File            | Does                                                                             |
 | --------------- | -------------------------------------------------------------------------------- |
-| `store.ts`      | `bots.sqlite`: bots, items, routines, memory, chat, threads, questions, queue    |
-| `BotFiles.ts`   | `role.md`, token, workspace, notes and skills on disk                            |
+| `store.ts`      | `bots.sqlite`: bots, items, routines, chat, threads, questions, queue            |
+| `BotFiles.ts`   | Instructions, tokens, workspaces, and skills on disk                             |
+| `BotMemory.ts`  | File-backed memory and its generated index                                       |
 | `BotRuntime.ts` | Opens the store once the first bot exists; locks and owned-thread maps           |
 | `events.ts`     | Follows `streamDomainEvents` and `ChannelHub`; turns them into queued bot events |
 | `operations.ts` | Wake loop, turns, reconcile, routines, chat; the operations the routes call      |
@@ -95,10 +96,10 @@ threads; deleting the folder removes the bots.
 bots/
   bots.sqlite
   <botId>/
-    role.md        # the bot's role and rules, prose the user and the bot both edit
+    instructions.md  # the user's rules for the bot
     token          # per-bot tool token, mode 0600
     workspace/     # its work thread's folder; deleted with the bot
-      notes/       # longer notes the bot writes with its shell, listed in every packet
+      memory/      # memory files and the generated MEMORY.md index
       skills/      # skills it writes for itself: <name>/SKILL.md
   skills/          # skills a bot wrote for every bot in the environment
   bin/t3bot        # the tool CLI, written by the server at startup
@@ -109,14 +110,13 @@ scope, paused, and per [connector](./bot-connectors.md) instance whether it is o
 write permissions, and the kind's own settings, for a chat channel the signature and whether it
 wakes on mentions), `items`
 (status, next step, waiting on, last touched, set aside, and whether an Inbox assignment's title
-is still provisional), `routines` (schedule, prompt, next due), `memory` (one row per note; their
-total is capped at 4 KB), `threads` (thread id, bot, its item or routine, follow-up mode,
+is still provisional), `routines` (schedule, prompt, next due), `threads` (thread id, bot, its item or routine, follow-up mode,
 role `work` or `worker`, handed-back marker), `chat` (the bot's conversation with the user),
 `questions` (pending asks, the exact action each one would run, and when it expires), `queue` (events not yet
 given to a turn), `turns` (the running turn's run id and its packet), and `mentions`
 (per conversation, the latest mention time already handled, and a pending one's due time).
 
-When the user edits the bot's role, the service queues a message for the next wake. The edit
+When the user edits the bot's instructions, the service queues a message for the next wake. The edit
 alone does not wake the bot.
 
 ### Events into a bot
@@ -138,7 +138,7 @@ unverified work and questions for the user.
 | the user presses Hand back                                                         | `thread.returned` (always wakes)                         |
 | a hub event for a channel whose mentions a bot handles                             | a due mention 30 s later, then `chat.mention` (see Chat) |
 | a user message in the bot's chat                                                   | `user.message` (always wakes)                            |
-| the user edits the bot's role                                                      | A queued message for the next wake                       |
+| the user edits the bot's instructions                                              | A queued message for the next wake                       |
 | a routine timer, or Run now on the Bots page                                       | `routine.due` with its due time (always wakes)           |
 | a question with an action passing its expiry                                       | `question.expired` (waits for the next wake)             |
 
@@ -206,7 +206,7 @@ was down are not delivered. The queue, the running turn, and pending questions a
 
 **One work thread per bot.** It is launched once, in the scratch project so it has no project,
 with the bot's own `workspace/` as its folder, and stays. On the first turn of a new day, on a move to another provider, or when its session's
-reported context is 70% full (before the provider compacts the role and rules away), the turn is sent
+reported context is 70% full (before the provider compacts the instructions away), the turn is sent
 with `freshContext: true`, which starts a new provider session in the same thread. Nothing is
 lost, because every packet starts from the workspace. The thread never needs settling, and the
 sidebar leaves it out (`workThreadId` in the bot listing): the bot's row in the Bots group stands
@@ -225,7 +225,7 @@ The scratch project is unavailable when T3's base directory is inside a Git chec
 the default for a dev worktree. Develop bots with `--home-dir` outside the checkout.
 
 **Limits.** Each bot has a budget: turns per day and retries per step. How many workers run at
-once is left to the bot and its role. The packet draws on open items, the last 10 chat messages,
+once is left to the bot and its instructions. The packet draws on open items, the last 10 chat messages,
 and a bounded digest of events. A paused
 bot keeps queuing events and runs nothing until resumed.
 
@@ -233,12 +233,12 @@ bot keeps queuing events and runs nothing until resumed.
 edits it or one of its threads produces an event. On the first turn of a day, the packet lists
 open items untouched for 7 days under "Stale". Items untouched for 14 days are set aside by the
 service: dropped from the packet and the main list, readable with `t3bot item list --all`,
-reopened by the user on the Bots page or by the bot with `item edit`. `memory add` and
-`memory edit` fail with the current total when they would pass 4 KB.
+reopened by the user on the Bots page or by the bot with `item edit`. The service bounds the
+memory index to 4 KB. The indexed files live alongside it and are read on demand.
 
 ### The wake packet
 
-A full packet starts with the bot's identity and time. Stable context comes first: `Role`,
+A full packet starts with the bot's identity and time. Stable context comes first: `Instructions`,
 `How to act`, `Items` (with threads), `Routines`, `Memory`, and `Reference files`. The packet ends with
 any outstanding questions, stale items, recent chat, events, and new user messages, in that order.
 A continuing session gets only the sections that changed, explicit empty values when a section
@@ -247,9 +247,9 @@ clears, and the current turn's inputs.
 The routine list in the packet shows schedules and titles. A due event carries the routine ID and
 the prompt as it was when the routine fired, and `routine list` shows the current prompt. Thread
 completion events quote the worker's Report. The bot uses `thread read <id>` if the Report is cut
-and distills the durable findings from its Worth remembering item into memory, notes, or skills.
+and can turn repeatable procedures from the report into skills.
 
-Bots write their own skills with their shell, as they write notes; the user does not pick them.
+Bots write their own skills with their shell and read memory files as needed.
 The packet lists each skill's name, description, and path, the bot's own before shared ones, and
 an own skill hides a shared one of the same name. Named by path, not installed, they work the
 same with every provider and need no change to provider skill discovery. Transcripts, chat history, and diffs are not included; the bot
@@ -268,13 +268,12 @@ needs no configuration. It calls `/api/fork/bots/*` with `Authorization: Bearer 
 ```text
 t3bot say <text>                        reply in the chat with the user
 t3bot ask <question> [--action <json>]  ask the user; with an action, approving runs it
-t3bot workspace                        print items, threads, routines and memory
+t3bot workspace                        print items, threads, routines, and the memory index
 t3bot item|routine add|edit|done        update work in the workspace
 t3bot item list [--all]                 --all includes set-aside items
-t3bot memory add <text> | edit <id> <text> | remove <id>
-                                        one note at a time, 4 KB in total
-t3bot role add <rule>                   one rule appended to the role
-t3bot role edit -                       whole role via stdin
+t3bot instructions                      print the bot's instructions
+t3bot instructions add <rule>           append one rule from the user
+t3bot instructions edit -               replace the instructions from stdin
 t3bot thread start --project P (--item N | --new-item T | --routine N)
                    [--follow now|attention|routine]
                    [--worktree] [--provider I] [--model M] [--title T]
@@ -303,13 +302,13 @@ the user's words were paraphrased and widened, and their images were left behind
 bot starts, or sends with `--fresh`, gets a `<bot_context readonly="true">` block before the
 bot's text:
 
-| Part            | Holds                                                                                      |
-| --------------- | ------------------------------------------------------------------------------------------ |
-| User's words    | User messages and their attachments, including the worker's history on fresh sends         |
-| Item            | The item and its latest three earlier threads, with titles and last replies clipped        |
-| Role            | The whole role. Rules about how the bot hands off work do not apply to the worker          |
-| Memory          | The bot's memory, in full                                                                  |
-| Reference files | An index of the bot's notes and skills with absolute paths. The worker reads what it needs |
+| Part            | Holds                                                                               |
+| --------------- | ----------------------------------------------------------------------------------- |
+| User's words    | User messages and their attachments, including the worker's history on fresh sends  |
+| Item            | The item and its latest three earlier threads, with titles and last replies clipped |
+| Instructions    | The user's instructions. The bot's handoff rules do not apply to the worker         |
+| Memory          | The full index and the absolute directory for reading individual files as needed    |
+| Reference files | Skill references with absolute paths                                                |
 
 A fresh send combines the original user messages forwarded to this thread with the user's direct
 messages in the thread, ordered by time and deduplicated by message ID. It shortens older messages
@@ -349,8 +348,8 @@ gated, because those are the only ones it can stop:
 
 | Action                                  | Default |
 | --------------------------------------- | ------- |
-| reads, `say`, items, routines, memory   | allow   |
-| edit its role                           | allow   |
+| reads, `say`, items, routines           | allow   |
+| edit its instructions                   | allow   |
 | start a thread in its mode              | allow   |
 | send, interrupt, settle its own threads | allow   |
 | send a chat message                     | ask     |
@@ -371,7 +370,7 @@ shell access under their runtime mode, run as the same OS user as the server, an
 another bot's token or the database. That is the trust boundary on a single-user machine, and the
 reason per-turn tokens would add nothing. What a
 thread does in its own shell (push, merge, release) is limited by its runtime mode and branch
-protection, and guided by the role.
+protection, and guided by the instructions.
 
 ### Chat
 
@@ -461,7 +460,7 @@ Each step is one `feat(bot)` commit and is usable on its own.
 `apps/web/src/fork/bot/`, reached through the existing fork seams plus `_chat.bots.tsx`:
 
 - **Bots page**: bot list, chat, and workspace panel. The chat reuses the inbox's message list and
-  `ReplyBox`; the workspace shows items with their threads, notes, and the bot profile.
+  `ReplyBox`; the workspace shows items with their threads and the bot profile.
   Each bot's permissions, budget, and pause switch are a panel of the same page.
 - **Hand back**: shown on the item whose thread the user has taken over. The thread view stays
   unaware of bots, as it stays unaware of the inbox.
@@ -478,15 +477,15 @@ Each step is one `feat(bot)` commit and is usable on its own.
 - **Live updates**: the fork's one SSE stream (`/api/fork/inbox/events`) also carries
   `{ type: "bots", botId }`, which only says a bot changed; the client refetches, as the inbox does.
 
-Mobile has no Bots UI in v1. Bot threads and their approval requests still show in mobile like
-any thread.
+Mobile Profile exposes the same instructions and memory index. Bot configuration lives in the
+web Profile.
 
 ## Tests
 
 Pure parts carry the logic and get unit tests beside them: `packet.ts` (including the size cap),
 `gate.ts`, the ownership rule (each of the three T3-written message kinds must not take over),
 the follow-up rules in `wake.ts` (including steering a `user.message` and falling back to the
-queue when nothing is steerable), stale and set-aside items, the memory cap, question expiry,
+queue when nothing is steerable), stale and set-aside items, the memory index cap, question expiry,
 and event reduction in `events.ts` (fed a stream of domain events). The store gets the inbox's style of temp-dir tests. Integration tests drive a fake event
 stream through a wake and assert the dispatched packet and the ownership switch, and restart a
 runtime mid-turn to assert that reconcile requeues what was missed, using the effect-worker drain
@@ -516,7 +515,7 @@ A dev bot must never reach the T3 the developer is using, its data, or a real ch
 
 1. Store, workspace, routes for the UI, and the Bots page with chat. A bot can be created and
    talked to; each message runs one turn in its work thread. No worker threads yet.
-2. Tools and the wake loop: `say`, workspace commands with stale items and the memory cap,
+2. Tools and the wake loop: `say`, workspace commands with stale items and the memory index cap,
    routines with late-start times, steering, rotation with `freshContext`, pause, budget,
    restart recovery.
 3. Worker threads: `thread start/send/read`, ownership, follow-up modes, PR events, Hand back.

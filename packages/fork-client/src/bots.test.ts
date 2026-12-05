@@ -6,7 +6,8 @@ import {
   botFailureLabel,
   botFailureTime,
   botWorkspaceThreadState,
-  botNotePath,
+  botMemoryEntryName,
+  botWorkspaceFilePath,
   botScheduleLabel,
   formatBotWorkspaceRunDuration,
   groupBotWorkspaceDone,
@@ -727,8 +728,22 @@ describe("Workspace", () => {
   });
 
   it("encodes a note's bot and file name while preserving the server's kind", () => {
-    expect(botNotePath("bot/one", "shared-skill", "my skill & tools")).toBe(
-      "/bots/note?botId=bot%2Fone&kind=shared-skill&name=my%20skill%20%26%20tools",
+    expect(botWorkspaceFilePath("bot/one", "shared-skill", "my skill & tools")).toBe(
+      "/bots/file?botId=bot%2Fone&kind=shared-skill&name=my%20skill%20%26%20tools",
     );
+    expect(botWorkspaceFilePath("bot/one", "memory", "Run book.md")).toBe(
+      "/bots/file?botId=bot%2Fone&kind=memory&name=Run%20book.md",
+    );
+    expect(botMemoryEntryName("Run book.md")).toBe("Run book.md");
+    for (const path of [
+      null,
+      "MEMORY.md",
+      "../other.md",
+      "nested/other.md",
+      ".hidden.md",
+      "image.png",
+    ]) {
+      expect(botMemoryEntryName(path)).toBeNull();
+    }
   });
 });

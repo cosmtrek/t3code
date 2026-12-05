@@ -123,13 +123,13 @@ not call sites.
   "Show less" text button (`text-xs text-muted-foreground hover:text-foreground`). Always this
   wording, on both clients.
 - Lists such as Done and history group by time first: Today, This week, Older, each with its own
-  Show more. A type filter may sit above. Profile's Library shows the newest files first.
+  Show more. A type filter may sit above.
 - Long text clamps at `max-h-44` with `mask-b-from-50%`; "Show more" appears only when something
   was cut.
 
 ### Empty states
 
-- **Blocks the user sets up** (connectors, routines, library, profile): keep the title and the
+- **Blocks the user sets up** (connectors, routines, profile): keep the title and the
   card, with one secondary line that points to chat ("Ask in chat to set a routine") and the add
   action as the title's icon.
 - **Blocks the system fills** (done, memory, history, failures, threads): when empty, render
@@ -183,9 +183,6 @@ const SURFACE = "flex flex-col gap-2 rounded-xl bg-foreground/5 px-3.5 py-3";
 // A card of clickable rows: a thin inset keeps each row's hover inside it.
 const CARD = "flex flex-col rounded-xl bg-foreground/5 p-1";
 const CARD_ROW = "flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-foreground/5";
-// A compact row on the canvas; the negative margin lets hover reach past aligned text.
-const LIST_ROW =
-  "-mx-1.5 flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-xs transition-colors duration-120 hover:bg-foreground/5";
 const PILL =
   "cursor-pointer rounded-full bg-foreground/8 px-2 py-0.5 text-xs text-foreground outline-none hover:bg-foreground/12 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:text-muted-foreground";
 const INLINE_ACTION = "cursor-pointer text-muted-foreground hover:text-foreground";

@@ -1,3 +1,4 @@
+import { parseMarkdownFileLink } from "@t3tools/shared/markdownLinks";
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -7,7 +8,9 @@ import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools
 import {
   BOT_WORKSPACE_ITEM_LABELS,
   botWorkspaceThreadState,
-  botNotePath,
+  BOT_MEMORY_INDEX,
+  botMemoryEntryName,
+  botWorkspaceFilePath,
   canReopenBotItem,
   botScheduleLabel,
   formatBotWorkspaceRunDuration,
@@ -16,7 +19,7 @@ import {
   type BotWorkspaceCard,
   type BotWorkspaceThreadLiveState,
   type BotWorkspaceThreadStatus,
-  type BotNoteKind,
+  type BotWorkspaceFileKind,
   type BotWorkspace,
   type BotWorkspaceTab,
 } from "@t3tools/fork-client/bots";
@@ -64,7 +67,7 @@ import type { BotWorkspaceParams } from "./botWorkspaceNavigation";
 type WorkspaceIdentity = { readonly environmentId: EnvironmentId; readonly botId: string };
 
 type WorkspaceFile = {
-  readonly kind: BotNoteKind;
+  readonly kind: BotWorkspaceFileKind;
   readonly name: string;
   readonly title: string;
 };
@@ -167,28 +170,43 @@ export function BotWorkspaceFileRouteScreen({ route }: StaticScreenProps<BotWork
   const navigation = useNavigation();
   const { botId, kind, name, title } = route.params;
   const environmentId = EnvironmentId.make(route.params.environmentId);
-  const note = useForkResource<{ readonly name: string; readonly text: string }>(
+  const resource = useForkResource<{ readonly name: string; readonly text: string }>(
     environmentId,
-    botNotePath(botId, kind, name),
+    botWorkspaceFilePath(botId, kind, name),
     (event) => invalidatesBot(event, botId, "profile"),
   );
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   return (
     <WorkspaceScreen title={title} onBack={() => navigation.goBack()}>
-      {note.data ? (
-        kind !== "note" || name.endsWith(".md") ? (
+      {resource.data ? (
+        kind !== "memory" || /\.md$/i.test(name) ? (
           <SelectableMarkdownText
-            markdown={note.data.text}
+            markdown={resource.data.text}
             textStyle={nativeTextStyle}
-            onLinkPress={openWebLink}
+            onLinkPress={(href) => {
+              if (kind === "memory" && name === BOT_MEMORY_INDEX) {
+                const entry = botMemoryEntryName(parseMarkdownFileLink(href)?.path ?? null);
+                if (entry !== null) {
+                  navigation.dispatch(
+                    StackActions.push("BotWorkspaceFile", {
+                      ...route.params,
+                      name: entry,
+                      title: entry,
+                    }),
+                  );
+                  return;
+                }
+              }
+              openWebLink(href);
+            }}
           />
         ) : (
           <Text selectable className="font-mono text-sm text-foreground">
-            {note.data.text}
+            {resource.data.text}
           </Text>
         )
-      ) : note.error ? (
-        <WorkspaceLoadError message={note.error.message} onRetry={note.refresh} />
+      ) : resource.error ? (
+        <WorkspaceLoadError message={resource.error.message} onRetry={resource.refresh} />
       ) : (
         <AppActivityIndicator className="my-8" colorClassName="accent-icon" />
       )}
@@ -284,7 +302,7 @@ function openWebLink(href: string) {
   void tryOpenWebLink(href, "markdown-link");
 }
 
-function RoleSection({ role }: { readonly role: string }) {
+function InstructionsSection({ instructions }: { readonly instructions: string }) {
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   const [expanded, setExpanded] = useState(false);
   const [height, setHeight] = useState(0);
@@ -292,7 +310,7 @@ function RoleSection({ role }: { readonly role: string }) {
   const canCollapse = height > collapsedHeight;
   const collapsed = canCollapse && !expanded;
   return (
-    <SettingsSection title="Role">
+    <SettingsSection title="Instructions">
       <WorkspaceRow>
         <View style={collapsed ? { maxHeight: collapsedHeight, overflow: "hidden" } : undefined}>
           <View
@@ -302,7 +320,7 @@ function RoleSection({ role }: { readonly role: string }) {
             }}
           >
             <SelectableMarkdownText
-              markdown={role}
+              markdown={instructions}
               textStyle={nativeTextStyle}
               onLinkPress={openWebLink}
             />
@@ -756,55 +774,6 @@ function WorkCard({
   );
 }
 
-const LIBRARY_PREVIEW_COUNT = 10;
-
-/** Every file the bot keeps, newest first; older ones wait behind "Show more". */
-function LibraryList({
-  notes,
-  onOpenFile,
-}: {
-  readonly notes: BotWorkspace["notes"];
-  readonly onOpenFile: (file: WorkspaceFile) => void;
-}) {
-  const sorted = [...notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const { shown, expanded, canExpand, toggle } = useShownRows(sorted, LIBRARY_PREVIEW_COUNT);
-  return (
-    <View className="gap-2">
-      <SettingsSection title="Library">
-        {notes.length === 0 ? (
-          <WorkspaceRow>
-            <Text className="text-sm text-foreground-muted">Ask in chat to save a file here.</Text>
-          </WorkspaceRow>
-        ) : null}
-        {shown.map((note) => {
-          const dot = note.name.lastIndexOf(".");
-          const extension = dot > 0 ? note.name.slice(dot + 1).toUpperCase() : null;
-          return (
-            <WorkspaceRow key={note.name}>
-              <FileRow
-                title={note.name}
-                wrapTitle
-                trailing={
-                  <>
-                    {extension ? (
-                      <Text className="text-2xs font-t3-medium text-foreground-muted opacity-70">
-                        {extension}
-                      </Text>
-                    ) : null}
-                    <Age at={note.updatedAt} />
-                  </>
-                }
-                onPress={() => onOpenFile({ kind: "note", name: note.name, title: note.name })}
-              />
-            </WorkspaceRow>
-          );
-        })}
-      </SettingsSection>
-      {canExpand ? <ShowMoreButton expanded={expanded} onPress={toggle} /> : null}
-    </View>
-  );
-}
-
 function ProfileTab({
   connectors,
   profile,
@@ -817,17 +786,30 @@ function ProfileTab({
   const { memory, skills } = profile;
   return (
     <>
-      {profile.role.trim() ? (
-        <RoleSection key={profile.role} role={profile.role} />
+      {profile.instructions.trim() ? (
+        <InstructionsSection key={profile.instructions} instructions={profile.instructions} />
       ) : (
-        <SettingsSection title="Role">
+        <SettingsSection title="Instructions">
           <WorkspaceRow>
-            <Text className="text-sm text-foreground-muted">Tell this bot its role in chat.</Text>
+            <Text className="text-sm text-foreground-muted">
+              Give this bot instructions in chat.
+            </Text>
           </WorkspaceRow>
         </SettingsSection>
       )}
-      {memory.length > 0 ? <MemorySection memory={memory} /> : null}
-      <LibraryList notes={profile.notes} onOpenFile={onOpenFile} />
+      {memory.fileCount > 0 && memory.updatedAt !== null ? (
+        <SettingsSection>
+          <WorkspaceRow>
+            <FileRow
+              title="Memory"
+              detail={`${memory.fileCount} ${memory.fileCount === 1 ? "file" : "files"} · updated ${relativeTime(memory.updatedAt)}`}
+              onPress={() =>
+                onOpenFile({ kind: "memory", name: BOT_MEMORY_INDEX, title: "Memory" })
+              }
+            />
+          </WorkspaceRow>
+        </SettingsSection>
+      ) : null}
       {skills.length > 0 ? (
         <SettingsSection title="Skills">
           {skills.map((skill) => (
@@ -1029,8 +1011,6 @@ function RowAction({
   );
 }
 
-const MEMORY_PREVIEW_COUNT = 6;
-
 /** Two lines, as on desktop; a tap shows the rest. */
 function ClampedNote({ text }: { readonly text: string }) {
   const [expanded, setExpanded] = useState(false);
@@ -1043,35 +1023,10 @@ function ClampedNote({ text }: { readonly text: string }) {
   );
 }
 
-function MemorySection({ memory }: { readonly memory: BotWorkspace["memory"] }) {
-  const { nativeTextStyle } = useMarkdownPreviewStyles();
-  const { shown, expanded, canExpand, toggle } = useShownRows(memory, MEMORY_PREVIEW_COUNT);
-  return (
-    <SettingsSection title="Memory">
-      {shown.map((entry) => (
-        <WorkspaceRow key={entry.id}>
-          <SelectableMarkdownText
-            markdown={entry.text}
-            textStyle={nativeTextStyle}
-            onLinkPress={openWebLink}
-          />
-        </WorkspaceRow>
-      ))}
-      {canExpand ? (
-        <WorkspaceRow>
-          <ShowMoreButton expanded={expanded} onPress={toggle} className="min-h-8" />
-        </WorkspaceRow>
-      ) : null}
-    </SettingsSection>
-  );
-}
-
 function FileRow(props: {
   readonly title: string;
-  /** Shows the whole name instead of cutting it to one line. */
-  readonly wrapTitle?: boolean;
   readonly detail?: string;
-  readonly trailing: ReactNode;
+  readonly trailing?: ReactNode;
   readonly onPress: () => void;
 }) {
   return (
@@ -1082,10 +1037,7 @@ function FileRow(props: {
     >
       <View className="flex-row items-center gap-2">
         <SymbolView name="doc.text" size={15} tintColorClassName="accent-icon-muted" />
-        <Text
-          numberOfLines={props.wrapTitle ? undefined : 1}
-          className="min-w-0 flex-1 text-base text-foreground"
-        >
+        <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
           {props.title}
         </Text>
         {props.trailing}

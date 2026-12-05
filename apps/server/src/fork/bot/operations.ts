@@ -6,6 +6,7 @@
  */
 import * as NodeCrypto from "node:crypto";
 
+import { BOT_MEMORY_INDEX } from "@t3tools/fork-client/bots";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import type { BotSummary, ReorderBotsInput } from "@t3tools/fork-client/bots";
 import type { BotScope } from "@t3tools/fork-client/sse";
@@ -86,7 +87,7 @@ const clipEvent = (event: string) => (event.length > 120 ? `${event.slice(0, 120
 const MAX_CHAT_PAGE = 100;
 const NAME_CHARS = 60;
 const MESSAGE_CHARS = 20_000;
-export const ROLE_CHARS = 20_000;
+export const INSTRUCTIONS_CHARS = 20_000;
 const SET_ASIDE_AFTER_DAYS = 14;
 /** A routine starting this much after its time tells the bot both times. */
 const LATE_MS = 15 * 60_000;
@@ -255,7 +256,6 @@ const readWorkspace = Effect.fn("ForkBot.readWorkspace")(function* (botId: strin
       return titles !== null && title === undefined ? [] : [{ ...thread, title: title ?? null }];
     }),
     routines: yield* store.listRoutines(botId),
-    memory: yield* store.listMemory(botId),
   } satisfies PacketInput["workspace"];
 });
 
@@ -421,10 +421,9 @@ const activityOf = (runtime: BotRuntime["Service"], botId: string, since: string
 const readWorkspaceFields = Effect.fn("ForkBot.readWorkspaceFields")(function* (botId: string) {
   const runtime = yield* BotRuntime;
   return {
-    role: yield* runtime.files.readRole(runtime.botsDir, botId),
+    instructions: yield* runtime.files.readInstructions(runtime.botsDir, botId),
     ...(yield* readWorkspace(botId)),
-    notesPath: runtime.files.notesPath(runtime.botsDir, botId),
-    notes: yield* runtime.files.listNotes(runtime.botsDir, botId),
+    memory: yield* runtime.files.memory.summary(runtime.botsDir, botId),
     skills: yield* runtime.files.listSkills(runtime.botsDir, botId),
     connectors: yield* Effect.forEach(yield* listInstances(), ({ connector, instance }) =>
       (connector.info?.(instance.id) ?? Effect.succeed({})).pipe(
@@ -517,18 +516,19 @@ const readChatPage = Effect.fn("ForkBot.readChatPage")(function* (params: URLSea
   return yield* (yield* runtime.store).chatPage(bot.id, limit, Number(input.beforeSeq));
 });
 
-const NoteInput = Schema.Struct({
+const WorkspaceFileInput = Schema.Struct({
   botId: Schema.String,
   name: Schema.String,
-  kind: Schema.optional(Schema.Literals(["note", "skill", "shared-skill"])),
+  kind: Schema.Literals(["memory", "skill", "shared-skill"]),
 });
 
-/** A note, or a skill's SKILL.md by its folder name, for the Bots page to show. */
-const readNote = Effect.fn("ForkBot.readNote")(function* (params: URLSearchParams) {
+const readWorkspaceFile = Effect.fn("ForkBot.readWorkspaceFile")(function* (
+  params: URLSearchParams,
+) {
   const runtime = yield* BotRuntime;
-  const input = yield* decode(NoteInput, Object.fromEntries(params));
+  const input = yield* decode(WorkspaceFileInput, Object.fromEntries(params));
   const bot = yield* requireBot(input.botId);
-  if (!runtime.files.validName(input.name)) {
+  if (!runtime.files.memory.validName(input.name)) {
     return yield* badRequest("Name a file in the bot's folder.", "name");
   }
   const base =
@@ -536,8 +536,8 @@ const readNote = Effect.fn("ForkBot.readNote")(function* (params: URLSearchParam
       ? runtime.files.ownSkillsPath(runtime.botsDir, bot.id)
       : input.kind === "shared-skill"
         ? runtime.files.sharedSkillsPath(runtime.botsDir)
-        : runtime.files.notesPath(runtime.botsDir, bot.id);
-  const text = yield* runtime.files.readNote(
+        : runtime.files.memory.memoryPath(runtime.botsDir, bot.id);
+  const text = yield* runtime.files.memory.readFile(
     base,
     input.name,
     input.kind === "skill" || input.kind === "shared-skill",
@@ -545,13 +545,13 @@ const readNote = Effect.fn("ForkBot.readNote")(function* (params: URLSearchParam
   if (text === null) {
     return yield* new BotRejection({
       code: "not_found",
-      message: "No such note.",
+      message: "No such file.",
     });
   }
-  return { name: input.name, text: text.slice(0, NOTE_CHARS) };
+  return { name: input.name, text: text.slice(0, WORKSPACE_FILE_CHARS) };
 });
 
-const NOTE_CHARS = 200_000;
+const WORKSPACE_FILE_CHARS = 200_000;
 
 const CreateInput = Schema.Struct({
   name: Schema.String,
@@ -592,9 +592,10 @@ const createBot = Effect.fn("ForkBot.createBot")(function* (input: unknown) {
     ),
   );
   const id = newId("bot");
-  yield* runtime.files
-    .ensureWorkspace(runtime.botsDir, id)
-    .pipe(Effect.mapError((cause) => new BotOperationError({ stage: "create-workspace", cause })));
+  yield* runtime.files.ensureWorkspace(runtime.botsDir, id).pipe(
+    Effect.andThen(runtime.files.memory.writeIndex(runtime.botsDir, id)),
+    Effect.mapError((cause) => new BotOperationError({ stage: "create-workspace", cause })),
+  );
   yield* runtime.files
     .writeToken(runtime.botsDir, id)
     .pipe(Effect.mapError((cause) => new BotOperationError({ stage: "write-token", cause })));
@@ -610,24 +611,32 @@ const createBot = Effect.fn("ForkBot.createBot")(function* (input: unknown) {
 });
 
 /** A rule goes on its own line at the end, as a list item unless it already is one. */
-export function appendRule(role: string, rule: string): string {
+export function appendRule(instructions: string, rule: string): string {
   const line = /^\s*(?:[-*+]|\d+[.)])\s/.test(rule) ? rule.trim() : `- ${rule.trim()}`;
-  return role.trim() === "" ? line : `${role.trimEnd()}\n${line}`;
+  return instructions.trim() === "" ? line : `${instructions.trimEnd()}\n${line}`;
 }
 
-const RoleInput = Schema.Struct({ botId: Schema.String, role: Schema.String });
+const InstructionsInput = Schema.Struct({ botId: Schema.String, instructions: Schema.String });
 
-const saveRole = Effect.fn("ForkBot.saveRole")(function* (input: unknown) {
+const saveInstructions = Effect.fn("ForkBot.saveInstructions")(function* (input: unknown) {
   const runtime = yield* BotRuntime;
-  const decoded = yield* decode(RoleInput, input);
+  const decoded = yield* decode(InstructionsInput, input);
   const bot = yield* requireBot(decoded.botId);
-  if (decoded.role.length > ROLE_CHARS) {
-    return yield* badRequest(`Keep the role under ${ROLE_CHARS} characters.`, "role");
+  if (decoded.instructions.length > INSTRUCTIONS_CHARS) {
+    return yield* badRequest(
+      `Keep the instructions under ${INSTRUCTIONS_CHARS} characters.`,
+      "instructions",
+    );
   }
   yield* runtime.files
-    .writeRole(runtime.botsDir, bot.id, decoded.role)
-    .pipe(Effect.mapError((cause) => new BotOperationError({ stage: "save-role", cause })));
-  yield* (yield* runtime.store).enqueue(bot.id, "The user edited your role.", false, yield* nowIso);
+    .writeInstructions(runtime.botsDir, bot.id, decoded.instructions)
+    .pipe(Effect.mapError((cause) => new BotOperationError({ stage: "save-instructions", cause })));
+  yield* (yield* runtime.store).enqueue(
+    bot.id,
+    "The user edited your instructions.",
+    false,
+    yield* nowIso,
+  );
   runtime.publish(bot.id, "profile");
   return {};
 });
@@ -1010,7 +1019,7 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
       )).filter((message) => !waiting.some((candidate) => candidate.id === message.id));
       // A new day starts a fresh provider session; the full packet carries all a turn needs. So
       // does a move to another provider, rather than handing it this session's transcript.
-      // And so does a session near compaction, which would summarize the role and rules away.
+      // And so does a session near compaction, which would summarize the instructions away.
       const seenModel = yield* store.seenModel(botId);
       const freshContext =
         (firstTurnToday && bot.lastTurnDay !== null) ||
@@ -1023,14 +1032,15 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
           ? null
           : yield* store.seenPacket(botId, bot.modelSelection);
       const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const memoryPath = runtime.files.memory.memoryPath(runtime.botsDir, botId);
       const packet = buildPacket(
         {
           name: bot.name,
-          role: yield* runtime.files.readRole(runtime.botsDir, botId),
+          instructions: yield* runtime.files.readInstructions(runtime.botsDir, botId),
           tool: toolCommand(runtime, botId),
           workspace: yield* readWorkspace(botId),
-          notesPath: runtime.files.notesPath(runtime.botsDir, botId),
-          notes: yield* runtime.files.listNotes(runtime.botsDir, botId),
+          memoryPath,
+          memoryIndex: (yield* runtime.files.memory.readFile(memoryPath, BOT_MEMORY_INDEX)) ?? "",
           skillsPath: runtime.files.ownSkillsPath(runtime.botsDir, botId),
           sharedSkillsPath: runtime.files.sharedSkillsPath(runtime.botsDir),
           skills: yield* runtime.files.listSkills(runtime.botsDir, botId),
@@ -1399,56 +1409,6 @@ const reopenItem = Effect.fn("ForkBot.reopenItem")(function* (input: unknown) {
   return {};
 });
 
-const MemoryInput = Schema.Struct({ botId: Schema.String, memoryId: Schema.Number });
-
-/** Removes one memory note the user no longer wants the bot to keep. */
-const forgetMemory = Effect.fn("ForkBot.forgetMemory")(function* (input: unknown) {
-  const runtime = yield* BotRuntime;
-  const decoded = yield* decode(MemoryInput, input);
-  const bot = yield* requireBot(decoded.botId);
-  if (!(yield* (yield* runtime.store).removeMemory(bot.id, decoded.memoryId))) {
-    return yield* new BotRejection({
-      code: "not_found",
-      message: "That memory does not exist.",
-    });
-  }
-  runtime.publish(bot.id, "profile");
-  return {};
-});
-
-/** The user moves a note the bot filed as memory into its role, where a rule belongs. */
-const moveMemoryToRole = Effect.fn("ForkBot.moveMemoryToRole")(function* (input: unknown) {
-  const runtime = yield* BotRuntime;
-  const decoded = yield* decode(MemoryInput, input);
-  const bot = yield* requireBot(decoded.botId);
-  const store = yield* runtime.store;
-  const note = (yield* store.listMemory(bot.id)).find((entry) => entry.id === decoded.memoryId);
-  if (note === undefined) {
-    return yield* new BotRejection({
-      code: "not_found",
-      message: "That memory does not exist.",
-    });
-  }
-  const role = appendRule(yield* runtime.files.readRole(runtime.botsDir, bot.id), note.text);
-  if (role.length > ROLE_CHARS) {
-    return yield* badRequest(`Keep the role under ${ROLE_CHARS} characters.`, "role");
-  }
-  yield* runtime.files
-    .writeRole(runtime.botsDir, bot.id, role)
-    .pipe(
-      Effect.mapError((cause) => new BotOperationError({ stage: "move-memory-to-role", cause })),
-    );
-  yield* store.removeMemory(bot.id, note.id);
-  yield* store.enqueue(
-    bot.id,
-    `The user moved memory ${note.id} into your role.`,
-    false,
-    yield* nowIso,
-  );
-  runtime.publish(bot.id, "profile");
-  return {};
-});
-
 /** On startup: a turn whose run ended while the server was down is finished now. */
 const reconcile = Effect.fn("ForkBot.reconcile")(function* () {
   const runtime = yield* BotRuntime;
@@ -1690,9 +1650,9 @@ const makeCore = Effect.gen(function* () {
       readChatView: bind(readChatView),
       readProfile: bind(readProfile),
       readChatPage: bind(readChatPage),
-      readNote: bind(readNote),
+      readWorkspaceFile: bind(readWorkspaceFile),
       createBot: bind(createBot),
-      saveRole: bind(saveRole),
+      saveInstructions: bind(saveInstructions),
       deleteBot: bind(deleteBot),
       sendMessage: bind(sendMessage),
       postError: bind(postError),
@@ -1706,8 +1666,6 @@ const makeCore = Effect.gen(function* () {
       runRoutineNow: bind(runRoutineNow),
       removeRoutine: bind(removeRoutine),
       reopenItem: bind(reopenItem),
-      forgetMemory: bind(forgetMemory),
-      moveMemoryToRole: bind(moveMemoryToRole),
       reconcile: bind(reconcile),
       markSeen: bind(markSeen),
       setPaused: bind(setPaused),

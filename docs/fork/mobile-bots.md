@@ -20,8 +20,8 @@ Not in this step:
 - **The inbox.** Its UI and the follow-up flow are still changing. It stays web and desktop only
   until that settles, and then gets its own design.
 - **A badge on the Threads tab.** Upstream's tab has none, and the bot's row already shows Input.
-- **Creating, configuring, or deleting a bot.** These stay on desktop. Editing the role, memory,
-  or note files does too.
+- **Creating, configuring, or deleting a bot.** These stay on desktop. Instructions and skills
+  are read-only on mobile.
 - **Push notifications for bot questions.** These need the fork server to use the existing push
   registration, which is its own piece of work.
 
@@ -146,12 +146,11 @@ each group. An item includes its work threads and the bot's next step. Routines 
 under their schedule. Running threads show how long the current run has been active when its start
 time is available. Done starts folded and groups finished work into Today, This week and Older.
 
-Profile shows Role, Memory, Library, Skills and Connectors. Library lists the bot's files, newest
-first, with Show more for older files. Files and skills open in a read-only viewer.
+Profile shows Instructions, Memory, Skills and Connectors. The Memory row opens the bot's memory
+index. The index, linked memory files, and skills open in the read-only viewer.
 
 You can open a work thread, hand a thread back to the bot, reopen a set-aside item, and run a
-routine now. Editing the role, memory, connectors and settings is available on the web, in
-Profile. Workspace follows chat and profile events for the bot on the environment's existing event
+routine now. Edit instructions, connectors, and settings in the web Profile. Workspace follows chat and profile events for the bot on the environment's existing event
 stream.
 
 ## Live updates

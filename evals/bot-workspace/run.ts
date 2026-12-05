@@ -27,7 +27,7 @@ const cases = botWorkspaceCases.filter(
   (fixture) => !values.case?.length || values.case.includes(fixture.id),
 );
 
-const ROLE = [
+const INSTRUCTIONS = [
   "You run day-to-day ops for this machine: health checks, services, disk, and upgrades.",
   "",
   "## Rules",
@@ -65,7 +65,7 @@ function prompt(fixture: (typeof botWorkspaceCases)[number]): string {
   } as const;
   const packet = buildPacket({
     name: "Ops",
-    role: ROLE,
+    instructions: INSTRUCTIONS,
     tool: "t3bot",
     attachmentsDir: "/home/user/.t3/attachments",
     workspace: {
@@ -84,10 +84,9 @@ function prompt(fixture: (typeof botWorkspaceCases)[number]): string {
         : [],
       threads: [],
       routines: [],
-      memory: [{ id: 1, text: "The user's timezone is UTC+8." }],
     },
-    notesPath: "/home/user/.bot/notes",
-    notes: [],
+    memoryPath: "/home/user/.bot/memory",
+    memoryIndex: "# Memory\n\n## User\n\n- [Timezone](timezone.md) — The user’s timezone is UTC+8.",
     skillsPath: "/home/user/.bot/skills",
     sharedSkillsPath: "/home/user/.bots/skills",
     skills: [],

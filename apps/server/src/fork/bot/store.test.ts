@@ -234,11 +234,11 @@ describe("BotStore", () => {
       const packet = buildPacket(
         {
           name: "Old bot",
-          role: "",
+          instructions: "",
           tool: "t3bot",
-          workspace: { items: [], routines: [], threads: [], memory: [] },
-          notesPath: "/notes",
-          notes: [],
+          workspace: { items: [], routines: [], threads: [] },
+          memoryPath: "/memory",
+          memoryIndex: "# Memory",
           skillsPath: "/skills",
           sharedSkillsPath: "/shared",
           skills: [],
@@ -255,7 +255,7 @@ describe("BotStore", () => {
         seen,
       );
       expect(packet.text.match(/^## .+$/gm)).toEqual([
-        "## Role",
+        "## Instructions",
         "## How to act",
         "## Items",
         "## Routines",
@@ -417,7 +417,10 @@ describe("BotStore", () => {
           follow: "attention",
           createdAt: AT,
         });
-        yield* store.addMemory("old", "Keep releases safe");
+        using legacy = new NodeSqlite.DatabaseSync(file);
+        legacy
+          .prepare("INSERT INTO memory (bot_id, text) VALUES (?, ?)")
+          .run("old", "Keep releases safe");
         yield* store.endTurn(
           "old",
           "run",
@@ -455,7 +458,9 @@ describe("BotStore", () => {
         });
         expect(yield* reopened.getTurn("old")).toBeNull();
         expect(yield* reopened.workingSince("old")).toBeNull();
-        expect(yield* reopened.listMemory("old")).toEqual([{ id: 1, text: "Keep releases safe" }]);
+        expect(yield* reopened.listLegacyMemory("old")).toEqual([
+          { id: 1, text: "Keep releases safe" },
+        ]);
         expect(yield* reopened.listRoutines("old")).toEqual([
           {
             id: routine,
@@ -600,7 +605,7 @@ describe("BotStore", () => {
       expect(error.operation).toBe("createBot");
       expect(yield* store.getBot("second")).toBeNull();
       expect(yield* store.recentChat("second", 10)).toEqual([]);
-      yield* store.addMemory("first", "Still usable");
+      expect(yield* store.recentChat("first", 10)).toMatchObject([{ text: "First" }]);
       using close = vi.spyOn(NodeSqlite.DatabaseSync.prototype, "close");
       yield* Scope.close(scope, Exit.void);
       yield* store.close();

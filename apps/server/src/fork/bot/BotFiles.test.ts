@@ -9,7 +9,7 @@ import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as BotFiles from "./BotFiles.ts";
 
-it.effect("keeps exclusive owner-only tokens and confines note and skill links", () =>
+it.effect("keeps exclusive owner-only tokens and confines memory and skill links", () =>
   Effect.gen(function* () {
     const files = yield* BotFiles.BotFiles;
     const fs = yield* FileSystem.FileSystem;
@@ -28,20 +28,24 @@ it.effect("keeps exclusive owner-only tokens and confines note and skill links",
     expect((yield* fs.stat(NodePath.join(root, "b1", "token"))).mode & 0o777).toBe(0o600);
     yield* files.writeToken(root, "b1");
     expect(yield* files.readToken(root, "b1")).toBe(token);
-    const notes = files.notesPath(root, "b1");
+    const memory = files.memory.memoryPath(root, "b1");
     const skills = files.ownSkillsPath(root, "b1");
     yield* fs.writeFileString(NodePath.join(root, "secret"), "outside");
-    yield* fs.writeFileString(NodePath.join(notes, "ok.md"), "inside");
+    yield* fs.writeFileString(NodePath.join(memory, "ok.md"), "inside");
     yield* Effect.promise(async () => {
-      await NodeFSP.symlink(NodePath.join(root, "secret"), NodePath.join(notes, "escape.md"));
-      await NodeFSP.symlink(NodePath.join(notes, "ok.md"), NodePath.join(notes, "inside.md"));
+      await NodeFSP.symlink(NodePath.join(root, "secret"), NodePath.join(memory, "escape.md"));
+      await NodeFSP.symlink(NodePath.join(memory, "ok.md"), NodePath.join(memory, "inside.md"));
       await NodeFSP.symlink(root, NodePath.join(skills, "escape"));
       await NodeFSP.writeFile(NodePath.join(root, "SKILL.md"), "outside skill");
     });
-    expect(yield* files.readNote(notes, "escape.md", false)).toBeNull();
-    expect(yield* files.readNote(notes, "inside.md", false)).toBe("inside");
-    expect(yield* files.readNote(skills, "escape", true)).toBeNull();
-    expect((yield* files.listNotes(root, "b1")).map((note) => note.name)).toEqual(["ok.md"]);
+    expect(yield* files.memory.readFile(memory, "escape.md", false)).toBeNull();
+    expect(yield* files.memory.readFile(memory, "inside.md", false)).toBe("inside");
+    expect(yield* files.memory.readFile(skills, "escape", true)).toBeNull();
+    expect((yield* files.memory.listEntries(root, "b1")).map((entry) => entry.file)).toEqual([
+      "ok.md",
+    ]);
+    expect(yield* files.memory.readFile(memory, "../secret")).toBeNull();
+    expect(yield* files.memory.readFile(memory, ".hidden")).toBeNull();
     expect(yield* files.listSkills(root, "b1")).toEqual([]);
   }).pipe(
     Effect.scoped,
@@ -59,12 +63,6 @@ it.effect(
       const botId = "b1";
       yield* files.ensureWorkspace(root, botId);
 
-      for (let index = 0; index < 51; index += 1) {
-        yield* fs.writeFileString(
-          NodePath.join(files.notesPath(root, botId), `note-${index}`),
-          "x",
-        );
-      }
       for (let index = 0; index < 40; index += 1) {
         const dir = NodePath.join(files.ownSkillsPath(root, botId), `skill-${index}`);
         yield* fs.makeDirectory(dir);
@@ -74,8 +72,6 @@ it.effect(
       yield* fs.makeDirectory(shared);
       yield* fs.writeFileString(NodePath.join(shared, "SKILL.md"), "Shared skill");
 
-      expect(yield* files.listNotes(root, botId)).toHaveLength(50);
-      expect(yield* files.listNotes(root, botId, true)).toHaveLength(51);
       expect(yield* files.listSkills(root, botId)).toHaveLength(40);
       const skills = yield* files.listSkills(root, botId, true);
       expect(skills).toHaveLength(41);
@@ -84,4 +80,55 @@ it.effect(
       ).toEqual([false, true]);
       expect(skills.at(-1)).toMatchObject({ path: NodePath.join(shared, "SKILL.md"), bytes: 12 });
     }).pipe(Effect.provide(BotFiles.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
+);
+
+it.effect("groups memory entries, escapes relative links, and caps the index in UTF-8 bytes", () =>
+  Effect.gen(function* () {
+    const files = yield* BotFiles.BotFiles;
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "bot-index-" });
+    const bot = "prefs";
+    yield* files.ensureWorkspace(root, bot);
+    const path = files.memory.memoryPath(root, bot);
+    const put = (name: string, content: string) =>
+      fs.writeFileString(NodePath.join(path, name), content);
+    yield* put(
+      "a (draft).md",
+      '---\nname: "Ada [team]"\ndescription: "Uses CI"\ntype: user\n---\nOnly the file contains this.',
+    );
+    yield* put("feedback.md", "---\nname: Review\ndescription: Uses tests\ntype: feedback\n---\n");
+    yield* put("context.md", "---\nname: CI\ndescription: Build jobs\ntype: context\n---\n");
+    yield* put("reference.md", "---\nname: Manual\ndescription: Read me\ntype: reference\n---\n");
+    yield* put("missing.md", "No frontmatter");
+    yield* put("invalid.md", "---\nname: Invalid\ndescription: Unknown type\ntype: broken\n---\n");
+    yield* put("image.png", "Unindexed");
+    const index = () => fs.readFileString(NodePath.join(path, "MEMORY.md"));
+    yield* files.memory.writeIndex(root, bot);
+    const first = yield* index();
+    expect(first.match(/^## .+$/gm)).toEqual([
+      "## User",
+      "## Feedback",
+      "## Context",
+      "## Reference",
+      "## Other",
+    ]);
+    expect(first).toContain("- [Ada \\[team\\]](a%20%28draft%29.md) — Uses CI");
+    expect(first).toContain("- [missing](missing.md)");
+    expect(first).toContain("- [Invalid](invalid.md) — Unknown type");
+    expect(first).not.toContain("image.png");
+    expect(first).not.toContain("Only the file contains this.");
+    for (let index = 0; index < 18; index++) {
+      yield* put(
+        `z-${index}.md`,
+        `---\nname: Item ${index}\ndescription: ${"界".repeat(120)}\ntype: other\n---\n`,
+      );
+    }
+    yield* files.memory.writeIndex(root, bot);
+    const full = yield* index();
+    expect(Buffer.byteLength(full)).toBeLessThanOrEqual(4096);
+    expect(full).toContain("- [Item 0](z-0.md)");
+    expect(full.trimEnd().split("\n").at(-1)).toBe(
+      "More files are available in the memory directory.",
+    );
+  }).pipe(Effect.provide(BotFiles.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
 );

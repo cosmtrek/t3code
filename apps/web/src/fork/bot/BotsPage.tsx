@@ -1,3 +1,4 @@
+import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import {
@@ -14,7 +15,6 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   BotMessageSquareIcon,
   CheckIcon,
-  ArrowUpToLineIcon,
   ChevronDownIcon,
   CircleAlertIcon,
   CircleCheckIcon,
@@ -146,7 +146,7 @@ import { DelegateModelPicker } from "../inbox/DelegateDialog";
 import { SIDEBAR_STATUS } from "../inbox/DelegationPane";
 import { IconAction } from "../inbox/IconAction";
 import { Collapsed, useShownRows } from "../ui/disclosure";
-import { CARD, CARD_ROW, LIST_ROW, PILL, SURFACE } from "../ui/styles";
+import { CARD, CARD_ROW, PILL, SURFACE } from "../ui/styles";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { PaneHeader } from "../inbox/PaneHeader";
 import { formatSpan, useFormatTimestamp } from "../presentation";
@@ -161,7 +161,7 @@ import type {
   BotWorkspaceCard,
   BotWorkspaceThreadLiveState,
   BotWorkspaceThreadStatus,
-  BotNoteKind,
+  BotWorkspaceFileKind,
   BotPermission,
   BotQuestion,
   BotSettings,
@@ -176,7 +176,9 @@ import {
   BOT_WORKSPACE_ITEM_LABELS,
   formatBotWorkspaceRunDuration,
   isBotWorkspaceThreadWorking,
-  botNotePath,
+  BOT_MEMORY_INDEX,
+  botMemoryEntryName,
+  botWorkspaceFilePath,
   botScheduleLabel,
   enabledBotConnectors,
   partitionBotWorkspace,
@@ -444,8 +446,7 @@ export function CreateBotDialog({
                   />
                 </label>
                 <p id={briefHintId} className="mt-1 text-2xs text-muted-foreground">
-                  Sent as the first message. The bot adds the rules you give it to its role and
-                  saves details to memory.
+                  Sent as the first message. The bot adds the rules you give it to its instructions.
                 </p>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -1040,7 +1041,6 @@ export function BotChat({
               botId={botId}
               detail={profileData}
               onOpenThread={openThread}
-              onOpenFile={(path) => files.open(path)}
               doneShown={files.doneShown}
               onDoneShownChange={files.setDoneShown}
               profileControls={{
@@ -1448,91 +1448,6 @@ const BOT_MARKDOWN_RULE = "[&_hr]:border-border/70!";
 const PROFILE_MARKDOWN =
   "text-sm [&_:is(h1,h2,h3,h4,h5,h6)]:mt-3! [&_:is(h1,h2,h3,h4,h5,h6)]:mb-1! [&_:is(h1,h2,h3,h4,h5,h6)]:text-sm! [&_:is(p,ul,ol)]:my-1.5! [&>:first-child]:mt-0!";
 
-const MEMORY_SHOWN = 6;
-
-function MemoryList({
-  memory,
-  busy,
-  onForget,
-  onMoveToRole,
-}: {
-  readonly memory: BotWorkspace["memory"];
-  readonly busy: boolean;
-  readonly onForget: (id: number) => void;
-  readonly onMoveToRole: (id: number) => void;
-}) {
-  const { shown, toggle } = useShownRows(memory, MEMORY_SHOWN);
-  return (
-    <>
-      <ul className="-mx-1.5 flex flex-col">
-        {shown.map((note) => (
-          <MemoryRow
-            key={note.id}
-            text={note.text}
-            busy={busy}
-            onForget={() => onForget(note.id)}
-            onMoveToRole={() => onMoveToRole(note.id)}
-          />
-        ))}
-      </ul>
-      {toggle}
-    </>
-  );
-}
-
-const LIBRARY_SHOWN = 10;
-
-/** Every file the bot keeps, newest first, one per row; older ones wait behind "Show more". */
-function LibraryList({
-  notes,
-  onOpen,
-}: {
-  readonly notes: BotWorkspace["notes"];
-  readonly onOpen: (name: string) => void;
-}) {
-  const { shown, toggle } = useShownRows(
-    notes.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    LIBRARY_SHOWN,
-  );
-  if (notes.length === 0) {
-    return <p className="text-xs text-muted-foreground">Ask in chat to save a file here.</p>;
-  }
-  return (
-    <div className="flex flex-col gap-2">
-      <ul className="flex flex-col">
-        {shown.map((note) => {
-          const dot = note.name.lastIndexOf(".");
-          const extension = dot > 0 ? note.name.slice(dot + 1).toUpperCase() : null;
-          return (
-            <li key={note.name}>
-              <button
-                type="button"
-                onClick={() => onOpen(note.name)}
-                className={cn(
-                  LIST_ROW,
-                  "w-[calc(100%+0.75rem)] cursor-pointer py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                )}
-              >
-                <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 text-sm wrap-anywhere">{note.name}</span>
-                {extension ? (
-                  <span className="shrink-0 text-3xs font-medium tracking-wide text-muted-foreground/70">
-                    {extension}
-                  </span>
-                ) : null}
-                <span className="w-8 shrink-0 text-right text-muted-foreground/70 tabular-nums">
-                  {shortSince(note.updatedAt)}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      {toggle}
-    </div>
-  );
-}
-
 /** Text past two lines opens on a click; nothing changes when it already fits. */
 function ClampedLines({
   text,
@@ -1565,37 +1480,6 @@ function ClampedLines({
     >
       {display}
     </p>
-  );
-}
-
-/** One remembered fact, with a way to forget it or move a rule filed here into the role. */
-function MemoryRow({
-  text,
-  busy,
-  onForget,
-  onMoveToRole,
-}: {
-  readonly text: string;
-  readonly busy: boolean;
-  readonly onForget: () => void;
-  readonly onMoveToRole: () => void;
-}) {
-  return (
-    <li className="group/memory flex min-w-0 items-start gap-1 rounded-md py-1 ps-1.5 pe-0.5 hover:bg-foreground/5">
-      <span
-        aria-hidden
-        className="mt-[calc(0.5lh-2px)] size-1 shrink-0 rounded-full bg-muted-foreground/70"
-      />
-      <ClampedLines text={text} className="flex-1 ps-1 text-xs leading-relaxed" />
-      <span className="-my-0.5 flex opacity-0 group-hover/memory:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-        <IconAction label="Move to role: it is a rule" disabled={busy} onClick={onMoveToRole}>
-          <ArrowUpToLineIcon />
-        </IconAction>
-        <IconAction label="Forget" disabled={busy} onClick={onForget}>
-          <Trash2Icon />
-        </IconAction>
-      </span>
-    </li>
   );
 }
 
@@ -1645,7 +1529,6 @@ function WorkspaceContent({
   botId,
   detail,
   onOpenThread,
-  onOpenFile,
   doneShown,
   onDoneShownChange,
   profileControls,
@@ -1655,13 +1538,11 @@ function WorkspaceContent({
   readonly botId: string;
   readonly detail: BotWorkspace;
   readonly onOpenThread: OpenBotThread;
-  /** Opens a workspace file, relative to the workspace, as a panel tab. */
-  readonly onOpenFile: (path: string) => void;
   readonly doneShown: boolean;
   readonly onDoneShownChange: (shown: boolean) => void;
   readonly profileControls: BotProfileControls;
 }) {
-  const { threads, memory, role } = detail;
+  const { threads, memory, instructions } = detail;
   const [error, setError] = useState<string | null>(null);
   const [openFile, setOpenFile] = useState<OpenFile | null>(null);
   // One action at a time: a second click while one runs would fire it twice.
@@ -1686,12 +1567,6 @@ function WorkspaceContent({
     const confirmed =
       (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
     if (confirmed) await post(`routine:${routineId}`, "/bots/routine/remove", { routineId });
-  };
-  const forget = async (memoryId: number) => {
-    const message = "Forget this memory? The bot will no longer know it.";
-    const confirmed =
-      (await requestConfirmDialog(message, { variant: "destructive" })) ?? window.confirm(message);
-    if (confirmed) await post(`memory:${memoryId}`, "/bots/memory/forget", { memoryId });
   };
   const liveStates = useAtomValue(
     view === "work" && threads.length > 0
@@ -1792,22 +1667,32 @@ function WorkspaceContent({
           </>
         ) : (
           <BotProfile environmentId={environmentId} detail={detail} controls={profileControls}>
-            <RoleEditor key={botId} environmentId={environmentId} botId={botId} role={role} />
-            {memory.length > 0 ? (
-              <WorkspaceSection title="Memory" card>
-                <MemoryList
-                  memory={memory}
-                  busy={pending !== null}
-                  onForget={forget}
-                  onMoveToRole={(memoryId) =>
-                    void post(`memory:${memoryId}`, "/bots/memory/to-role", { memoryId })
+            <InstructionsEditor
+              key={botId}
+              environmentId={environmentId}
+              botId={botId}
+              instructions={instructions}
+            />
+            {memory.fileCount > 0 && memory.updatedAt !== null ? (
+              <div className="rounded-xl bg-foreground/5 p-1">
+                <button
+                  type="button"
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  onClick={() =>
+                    setOpenFile({ kind: "memory", name: BOT_MEMORY_INDEX, title: "Memory" })
                   }
-                />
-              </WorkspaceSection>
+                >
+                  <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0">
+                    <span className="block text-sm">Memory</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {memory.fileCount} {memory.fileCount === 1 ? "file" : "files"} · updated{" "}
+                      {shortSince(memory.updatedAt)}
+                    </span>
+                  </span>
+                </button>
+              </div>
             ) : null}
-            <WorkspaceSection title="Library" card>
-              <LibraryList notes={detail.notes} onOpen={(name) => onOpenFile(`notes/${name}`)} />
-            </WorkspaceSection>
             {detail.skills.length > 0 ? (
               <WorkspaceSection title="Skills" card>
                 {detail.skills.map((skill) => (
@@ -1842,10 +1727,12 @@ function WorkspaceContent({
         )}
       </div>
       {openFile !== null ? (
-        <NoteDialog
+        <WorkspaceFileDialog
           environmentId={environmentId}
           botId={botId}
           file={openFile}
+          memoryPath={memory.path}
+          onOpenMemoryEntry={(name) => setOpenFile({ kind: "memory", name, title: name })}
           onClose={() => setOpenFile(null)}
         />
       ) : null}
@@ -2099,27 +1986,32 @@ function ConnectorSummary({
 }
 
 interface OpenFile {
-  readonly kind: BotNoteKind;
-  /** The note's file name, or the skill's folder. */
+  readonly kind: BotWorkspaceFileKind;
+  /** The memory file's name, or the skill's folder. */
   readonly name: string;
   readonly title: string;
 }
 
-function NoteDialog({
+function WorkspaceFileDialog({
   environmentId,
   botId,
   file,
+  memoryPath,
+  onOpenMemoryEntry,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
   readonly botId: string;
   readonly file: OpenFile;
+  readonly memoryPath: string;
+  readonly onOpenMemoryEntry: (name: string) => void;
   readonly onClose: () => void;
 }) {
-  const name = file.kind === "note" ? file.name : "SKILL.md";
-  const note = useForkResource<{ name: string; text: string }>(
+  const name = file.kind === "memory" ? file.name : "SKILL.md";
+  const isMemoryIndex = file.kind === "memory" && file.name === BOT_MEMORY_INDEX;
+  const resource = useForkResource<{ name: string; text: string }>(
     environmentId,
-    botNotePath(botId, file.kind, file.name),
+    botWorkspaceFilePath(botId, file.kind, file.name),
     (event) => invalidatesBot(event, botId, "profile"),
   );
   return (
@@ -2134,14 +2026,28 @@ function NoteDialog({
           <DialogTitle>{file.title}</DialogTitle>
         </DialogHeader>
         <DialogPanel>
-          {note.data ? (
-            name.endsWith(".md") ? (
-              <ChatMarkdown text={note.data.text} cwd={undefined} className="text-sm" />
+          {resource.data ? (
+            /\.md$/i.test(name) ? (
+              <ChatMarkdown
+                text={resource.data.text}
+                cwd={isMemoryIndex ? memoryPath : undefined}
+                onOpenFileInPanel={
+                  isMemoryIndex
+                    ? (path) => {
+                        const entry = botMemoryEntryName(
+                          workspaceRelativeFilePath(path, memoryPath) ?? path,
+                        );
+                        if (entry !== null) onOpenMemoryEntry(entry);
+                      }
+                    : undefined
+                }
+                className="text-sm"
+              />
             ) : (
-              <pre className="text-xs whitespace-pre-wrap wrap-anywhere">{note.data.text}</pre>
+              <pre className="text-xs whitespace-pre-wrap wrap-anywhere">{resource.data.text}</pre>
             )
-          ) : note.error ? (
-            <p className="text-sm text-destructive-foreground">{note.error.message}</p>
+          ) : resource.error ? (
+            <p className="text-sm text-destructive-foreground">{resource.error.message}</p>
           ) : (
             <Spinner />
           )}
@@ -2565,7 +2471,7 @@ function BotProfile({
           />
           <ProfileSettingRow
             title="Delete bot"
-            description="Deletes its chat, workspace, and role."
+            description="Deletes its chat, workspace, and instructions."
             control={
               <Button
                 size="sm"
@@ -2892,19 +2798,19 @@ function ThreadLink({
   );
 }
 
-function RoleEditor({
+function InstructionsEditor({
   environmentId,
   botId,
-  role,
+  instructions,
 }: {
   readonly environmentId: EnvironmentId;
   readonly botId: string;
-  readonly role: string;
+  readonly instructions: string;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const value = draft ?? role;
+  const value = draft ?? instructions;
   const cancel = () => {
     setDraft(null);
     setError(null);
@@ -2914,9 +2820,9 @@ function RoleEditor({
     setSaving(true);
     setError(null);
     try {
-      await forkRequest(environmentId, "/bots/role", {
+      await forkRequest(environmentId, "/bots/instructions", {
         method: "POST",
-        body: { botId, role: value },
+        body: { botId, instructions: value },
       });
       setDraft(null);
     } catch (cause) {
@@ -2928,20 +2834,20 @@ function RoleEditor({
   if (draft === null) {
     return (
       <WorkspaceSection
-        title="Role"
+        title="Instructions"
         card
         action={
-          <IconAction label="Edit role" onClick={() => setDraft(role)}>
+          <IconAction label="Edit instructions" onClick={() => setDraft(instructions)}>
             <PencilIcon />
           </IconAction>
         }
       >
-        {role.trim() === "" ? (
-          <p className="text-xs text-muted-foreground">Tell this bot its role in chat.</p>
+        {instructions.trim() === "" ? (
+          <p className="text-xs text-muted-foreground">Give this bot instructions in chat.</p>
         ) : (
           <Collapsed>
             <ChatMarkdown
-              text={role}
+              text={instructions}
               cwd={undefined}
               headingLevelOffset={3}
               className={PROFILE_MARKDOWN}
@@ -2953,7 +2859,7 @@ function RoleEditor({
   }
 
   return (
-    <WorkspaceSection title="Role" card>
+    <WorkspaceSection title="Instructions" card>
       <Textarea
         autoFocus
         value={value}
@@ -2961,7 +2867,7 @@ function RoleEditor({
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Escape") cancel();
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && draft !== role) {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && draft !== instructions) {
             event.preventDefault();
             void save();
           }
@@ -2973,7 +2879,7 @@ function RoleEditor({
         <Button size="xs" variant="ghost" onClick={cancel}>
           Cancel
         </Button>
-        <Button size="xs" disabled={saving || draft === role} onClick={() => void save()}>
+        <Button size="xs" disabled={saving || draft === instructions} onClick={() => void save()}>
           Save
         </Button>
       </div>
@@ -3017,7 +2923,8 @@ function DeleteBotDialog({
         </DialogHeader>
         <DialogPanel>
           <p className="text-sm text-muted-foreground">
-            Its chat, workspace, and role are deleted. Threads it started stay as ordinary threads.
+            Its chat, workspace, and instructions are deleted. Threads it started stay as ordinary
+            threads.
           </p>
           {error ? <p className="mt-2 text-xs text-destructive-foreground">{error}</p> : null}
         </DialogPanel>

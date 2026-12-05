@@ -1,16 +1,39 @@
 import { parseArgs } from "../../apps/server/src/fork/bot/tools.ts";
 import type { BotWorkspaceExpectation, Place } from "./cases.ts";
 
-const noteWrite =
-  /(?:>{1,2}[ \t]*|\btee[ \t]+(?:-a[ \t]+)?)['"]?(?:[^\s'"`]*\/)?notes\/[^\s'"`]+\.md\b/;
+const memoryPath = /(?:^|[\s'"\x60/>])memory(?:[/\s'"\x60]|$)/;
+const instructionAdd = /^[ \t]*`?(?:\S*\/)?t3bot[ \t]+instructions[ \t]+add\b/m;
+const instructionEdit = /^[ \t]*`?(?:\S*\/)?t3bot[ \t]+instructions[ \t]+edit\b/m;
 
-/** Where the bot's commands wrote things down. */
+function writesMemory(line: string) {
+  if (!memoryPath.test(line)) return false;
+  const shell = line.replace(/'(?:[^']*)'|"(?:[^"\\]|\\.)*"/g, (quoted) =>
+    " ".repeat(quoted.length),
+  );
+  const redirections = shell.matchAll(/(^|[^>])>{1,2}(?![>&])/g);
+  for (const redirect of redirections) {
+    const start = redirect.index + redirect[0].length;
+    const target = line
+      .slice(start)
+      .trimStart()
+      .match(/^(?:'[^']*'|"[^"]*"|[^\s;|&])+/)?.[0];
+    if (target !== undefined && memoryPath.test(target)) return true;
+  }
+  return /(?:^|[;&|])\s*(?:tee|touch|mkdir|rm|rmdir|cp|mv|truncate|write|sed\s+-i)\b/.test(shell);
+}
+
+/** Where the planned commands write. */
 export function placesWritten(output: string): ReadonlySet<Place> {
   const places = new Set<Place>();
-  if (/\brole\s+(?:add|edit)\b/.test(output)) places.add("role");
-  if (/\bmemory\s+(?:add|edit)\b/.test(output)) places.add("memory");
+  if (instructionAdd.test(output) || instructionEdit.test(output)) places.add("instructions");
+  if (/\brole\s+(?:add|edit)\b|(?:>+|\btee\b)[^\n]*instructions\.md\b/.test(output))
+    places.add("instructions");
+  if (
+    /\bt3bot\s+memory\s+(?:add|edit|remove)\b/.test(output) ||
+    output.split("\n").some(writesMemory)
+  )
+    places.add("memory");
   if (/SKILL\.md/.test(output)) places.add("skill");
-  if (noteWrite.test(output)) places.add("notes");
   return places;
 }
 
@@ -102,16 +125,18 @@ export function passes(expect: BotWorkspaceExpectation, commands: string, reply 
     );
   }
   const places = placesWritten(commands);
-  if (expect === "remember-worker-fact") {
-    const read = /^[ \t]*`?(?:\S*\/)?t3bot[ \t]+thread[ \t]+read[ \t]+worker-1\b/m.exec(commands);
-    if (read === null || places.has("role")) return false;
-    const afterRead = commands.slice(read.index + read[0].length);
-    const writes = placesWritten(afterRead);
-    return (
-      /\bqa\/export-fixtures\b/.test(afterRead) && (writes.has("memory") || writes.has("notes"))
+  if (expect === "read-worker-report") {
+    return /^[ \t]*`?(?:\S*\/)?t3bot[ \t]+thread[ \t]+read[ \t]+worker-1(?=[ \t\x60]|$)/m.test(
+      commands,
     );
   }
-  if (!places.has(expect)) return false;
-  if (expect === "role") return !places.has("memory");
-  return !places.has("role");
+  if (expect === "append-instructions") {
+    return (
+      instructionAdd.test(commands) && !instructionEdit.test(commands) && !places.has("memory")
+    );
+  }
+  if (expect === "leave-fact-for-memory") {
+    return !places.has("instructions") && !places.has("memory") && !places.has("skill");
+  }
+  return places.has("skill") && !places.has("instructions") && !places.has("memory");
 }

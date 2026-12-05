@@ -82,7 +82,7 @@ export interface BotConnectorInstance {
 /** An action the bot asked to take; approving runs exactly it. */
 export interface BotQuestion {
   readonly id: number;
-  /** What it would do, then a blank line and the details (prompt, message, role). */
+  /** What it would do, then a blank line and the details (prompt, message, instructions). */
   readonly text: string;
   readonly createdAt: string;
   readonly expiresAt: string;
@@ -164,7 +164,7 @@ export interface BotWorkspace {
     readonly lastTurnDay: string | null;
     readonly turnsToday: number;
   };
-  readonly role: string;
+  readonly instructions: string;
   readonly items: ReadonlyArray<{
     readonly id: number;
     readonly title: string;
@@ -199,14 +199,11 @@ export interface BotWorkspace {
       | { readonly type: "every"; readonly minutes: number };
     readonly nextDueAt: string | null;
   }>;
-  readonly memory: ReadonlyArray<{ readonly id: number; readonly text: string }>;
-  /** The folder the bot keeps longer notes in, and its files, newest first. */
-  readonly notesPath: string;
-  readonly notes: ReadonlyArray<{
-    readonly name: string;
-    readonly bytes: number;
-    readonly updatedAt: string;
-  }>;
+  readonly memory: {
+    readonly path: string;
+    readonly fileCount: number;
+    readonly updatedAt: string | null;
+  };
   /** Skills the bot wrote: its own first, then those every bot shares. */
   readonly skills: ReadonlyArray<{
     readonly name: string;
@@ -475,10 +472,18 @@ export function botScheduleLabel(schedule: BotWorkspace["routines"][number]["sch
     : `${days.map((day) => DAY_NAMES[day]).join(", ")} ${schedule.time}`;
 }
 
-export type BotNoteKind = "note" | "skill" | "shared-skill";
+export const BOT_MEMORY_INDEX = "MEMORY.md";
 
-export function botNotePath(botId: string, kind: BotNoteKind, name: string) {
-  return `/bots/note?botId=${encodeURIComponent(botId)}&kind=${kind}&name=${encodeURIComponent(name)}`;
+export function botMemoryEntryName(path: string | null) {
+  return path !== null && /^[^./\\][^/\\]*\.md$/i.test(path) && path !== BOT_MEMORY_INDEX
+    ? path
+    : null;
+}
+
+export type BotWorkspaceFileKind = "memory" | "skill" | "shared-skill";
+
+export function botWorkspaceFilePath(botId: string, kind: BotWorkspaceFileKind, name: string) {
+  return `/bots/file?botId=${encodeURIComponent(botId)}&kind=${kind}&name=${encodeURIComponent(name)}`;
 }
 
 /**

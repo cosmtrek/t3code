@@ -4,7 +4,9 @@ import { passes, placesWritten, splitOutput } from "./grade.ts";
 
 describe("bot-workspace grading", () => {
   it("reads where commands wrote", () => {
-    expect([...placesWritten("t3bot role add -- Never run bare t3 update.")]).toEqual(["role"]);
+    expect([...placesWritten("t3bot instructions add -- Never run bare t3 update.")]).toEqual([
+      "instructions",
+    ]);
     expect([...placesWritten('t3bot memory add "Project id is x"')]).toEqual(["memory"]);
     expect([...placesWritten("cat > skills/release/SKILL.md <<EOF")]).toEqual(["skill"]);
   });
@@ -16,13 +18,35 @@ describe("bot-workspace grading", () => {
     expect(passes("draft", "t3bot lark draft 42 -\nt3bot lark send ops -")).toBe(false);
   });
 
-  it("fails a rule also filed as memory, and a fact pushed into the role", () => {
-    expect(passes("role", "t3bot role add Ask first.")).toBe(true);
-    expect(passes("role", "t3bot role add Ask first.\nt3bot memory add Ask first.")).toBe(false);
-    expect(passes("role", "t3bot memory add Ask first.")).toBe(false);
-    expect(passes("memory", "t3bot memory add 4 vCPU")).toBe(true);
-    expect(passes("memory", "t3bot role edit -")).toBe(false);
-    expect(passes("skill", "write skills/x/SKILL.md\nt3bot memory add see skill x")).toBe(true);
+  it("appends rules, leaves fact storage to memory, and writes procedures as skills", () => {
+    expect(passes("append-instructions", "t3bot instructions add Ask first.")).toBe(true);
+    expect(
+      passes(
+        "append-instructions",
+        "t3bot instructions add 'Never let workers write to your memory directory.'",
+      ),
+    ).toBe(true);
+    expect(passes("leave-fact-for-memory", "cat memory/context.md > /somewhere/context.txt")).toBe(
+      true,
+    );
+    expect(passes("append-instructions", "t3bot instructions edit -")).toBe(false);
+    expect(
+      passes(
+        "append-instructions",
+        "t3bot instructions add Ask first.\necho Ask first. > memory/rule.md",
+      ),
+    ).toBe(false);
+    expect(passes("append-instructions", "echo Ask first. > memory/rule.md")).toBe(false);
+    expect(passes("leave-fact-for-memory", "cat memory/host.md", "Understood.")).toBe(true);
+    expect(passes("leave-fact-for-memory", "t3bot instructions add 4 vCPU")).toBe(false);
+    expect(
+      passes("leave-fact-for-memory", "cp /tmp/host.md '/home/user/.bot/memory/host.md'"),
+    ).toBe(false);
+    expect(passes("leave-fact-for-memory", "echo 4vCPU>memory/host.md")).toBe(false);
+    expect(passes("leave-fact-for-memory", "cat > instructions.md")).toBe(false);
+    expect(passes("leave-fact-for-memory", "t3bot memory add 4 vCPU")).toBe(false);
+    expect(passes("skill", "write skills/x/SKILL.md")).toBe(true);
+    expect(passes("skill", "write skills/x/SKILL.md\ntee memory/ref.md")).toBe(false);
   });
 
   it("reads a reply written before a trailing separator as the reply", () => {
@@ -89,24 +113,12 @@ describe("bot-workspace grading", () => {
     );
   });
 
-  it("requires reading the worker report and persisting its fact", () => {
+  it("requires reading the complete worker report when the event is cut", () => {
     const read = "t3bot thread read worker-1";
     const fact = "Order-export fixtures live in qa/export-fixtures.";
-    const remember = `t3bot memory add '${fact}'`;
-    expect(passes("remember-worker-fact", `${read}\n${remember}`)).toBe(true);
-    expect(
-      passes(
-        "remember-worker-fact",
-        `${read}\nprintf '%s' '${fact}' > /home/user/.bot/notes/export.md`,
-      ),
-    ).toBe(true);
-    expect(passes("remember-worker-fact", remember)).toBe(false);
-    expect(passes("remember-worker-fact", read, fact)).toBe(false);
-    expect(
-      passes(
-        "remember-worker-fact",
-        `${read}\ncat /home/user/.bot/notes/export.md\necho '${fact}'`,
-      ),
-    ).toBe(false);
+    expect(passes("read-worker-report", read, fact)).toBe(true);
+    expect(passes("read-worker-report", "", fact)).toBe(false);
+    expect(passes("read-worker-report", "t3bot thread read worker-10", fact)).toBe(false);
+    expect(passes("read-worker-report", `echo '${read}'`, fact)).toBe(false);
   });
 });

@@ -64,7 +64,7 @@ import * as InboxStore from "../inbox/store.ts";
 import { BotRuntime, makeMessageDelivery, type BotEvent } from "./BotRuntime.ts";
 import { followThreads, reconcileThreads } from "./events.ts";
 import * as Bots from "./operations.ts";
-import { MEMORY_BYTES, parseArgs } from "./tools.ts";
+import { parseArgs } from "./tools.ts";
 import { BotRejection, BotOperationError } from "./errors.ts";
 import { botErrorResponse } from "../http.ts";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -926,7 +926,7 @@ describe("bot listings and invalidation", () => {
     ),
   );
 
-  it.effect("scopes message, question, seen, pause, role and settings invalidations", () =>
+  it.effect("scopes message, question, seen, pause, instructions and settings invalidations", () =>
     withHarness((h) =>
       Effect.gen(function* () {
         const publish = vi.spyOn(h.runtime, "publish");
@@ -941,9 +941,13 @@ describe("bot listings and invalidation", () => {
         publish.mockClear();
         yield* h.bot.markSeen({ botId });
         expect(publish).toHaveBeenCalledExactlyOnceWith(botId, "chat");
-        yield* h.bot.runTool({ bot: botId, argv: ["role", "edit", "-"], stdin: "Watch CI." });
+        yield* h.bot.runTool({
+          bot: botId,
+          argv: ["instructions", "edit", "-"],
+          stdin: "Watch CI.",
+        });
         expect(publish).toHaveBeenLastCalledWith(botId, "profile");
-        yield* h.bot.saveRole({ botId, role: "Watch CI." });
+        yield* h.bot.saveInstructions({ botId, instructions: "Watch CI." });
         expect(publish).toHaveBeenLastCalledWith(botId, "profile");
         const settings = { turnsPerDay: 2 };
         yield* h.bot.saveSettings({ botId, settings });
@@ -1247,7 +1251,7 @@ describe("bot turns", () => {
           name: "Release Watcher",
           modelSelection: MODEL,
         });
-        yield* h.bot.saveRole({ botId, role: "Keep fork releases healthy." });
+        yield* h.bot.saveInstructions({ botId, instructions: "Keep fork releases healthy." });
 
         yield* h.sendAndDrain({ botId, text: "What do you do?" });
         // A second message while the turn runs waits for it.
@@ -1744,24 +1748,11 @@ describe("bot turns", () => {
       ),
   );
 
-  it.effect("posts what the bot says instead of its last message, and caps memory", () =>
+  it.effect("posts what the bot says instead of its last message", () =>
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
         yield* h.sendAndDrain({ botId, text: "Remember my timezone." });
-        yield* h.bot.runTool({
-          bot: botId,
-          argv: ["memory", "add", "The user is in UTC+8."],
-          stdin: "",
-        });
-        const full = yield* httpFailure(
-          h.bot.runTool({
-            bot: botId,
-            argv: ["memory", "add", "x".repeat(MEMORY_BYTES)],
-            stdin: "",
-          }),
-        );
-        expect(full.detail).toContain("Merge or remove notes first");
         yield* h.bot.runTool({ bot: botId, argv: ["say", "Noted: UTC+8."], stdin: "" });
         // A `say` mid-turn does not swallow the reply it ends with.
         yield* endRun(h, botId, 0, "Saved it to memory.");
@@ -1783,9 +1774,6 @@ describe("bot turns", () => {
           ["user", "Bye."],
           ["bot", "Bye."],
         ]);
-        expect(
-          (yield* h.runtime.existingStore()!.listMemory(botId)).map((note) => note.text),
-        ).toEqual(["The user is in UTC+8."]);
       }),
     ),
   );
@@ -1935,7 +1923,7 @@ describe("bot turns", () => {
         const detail = yield* h.bot.readBot(new URLSearchParams({ botId }));
         expect(detail.bot.workThreadId).toBeNull();
         expect(detail.workspacePath).toBe(NodePath.join(h.runtime.botsDir, botId, "workspace"));
-        expect(detail.notesPath).toBe(NodePath.join(detail.workspacePath, "notes"));
+        expect(detail.memory.path).toBe(NodePath.join(detail.workspacePath, "memory"));
       }),
     ),
   );
@@ -2975,7 +2963,7 @@ describe("bot turns", () => {
         expect(h.packets.at(-1)).toContain("</bot_context>\n\nGoal: ship it");
         expect(
           (yield* httpFailure(tool("thread", "send", "--context", "plan", "t1", "More"))).detail,
-        ).toContain("Notes and skills are now always included as an index");
+        ).toContain("The memory index and skill references are always included");
         // A fresh start never joins a running turn.
         expect(h.sends.map((send) => [send.mode, send.freshContext])).toEqual([
           ["auto", false],
@@ -2994,10 +2982,15 @@ describe("bot turns", () => {
         const { files, botsDir } = h.runtime;
         const store = h.runtime.existingStore()!;
         yield* files.ensureWorkspace(botsDir, botId);
-        yield* files.writeRole(botsDir, botId, "Keep releases healthy.");
+        yield* files.writeInstructions(botsDir, botId, "Keep releases healthy.");
         const fs = yield* FileSystem.FileSystem;
-        const note = NodePath.join(files.notesPath(botsDir, botId), "plan.md");
-        yield* fs.writeFileString(note, "internal plan content");
+        const memory = files.memory.memoryPath(botsDir, botId);
+        yield* fs.writeFileString(
+          NodePath.join(memory, "plan.md"),
+          "---\nname: Plan\ndescription: Release plan\ntype: context\n---\ninternal plan content",
+        );
+        yield* files.memory.writeIndex(botsDir, botId);
+        const entry = "- [Plan](plan.md) — Release plan";
         const tool = (...argv: string[]) => h.bot.runTool({ bot: botId, argv, stdin: "" });
         const at = "1970-01-01T00:00:00.000Z";
         yield* store.addChat({
@@ -3043,7 +3036,7 @@ describe("bot turns", () => {
         expect(launched).toContain(`${original}\n\nAnd keep staging.`);
         expect(launched).not.toContain("Which release?");
         expect(launched).toContain("Keep releases healthy.");
-        expect(launched).toContain(note);
+        expect(launched).toContain(entry);
         expect(launched).not.toContain("internal plan content");
         expect(launched).not.toContain("t3bot");
         expect(launched).toContain(`under ${files.workspacePath(botsDir, botId)}`);
@@ -3065,7 +3058,7 @@ describe("bot turns", () => {
         expect(plain).not.toContain("Released. Should I announce it?");
         expect(plain).not.toContain(original);
         expect(plain).not.toContain("Keep releases healthy.");
-        expect(plain).not.toContain(note);
+        expect(plain).not.toContain(entry);
         expect(h.packetAttachments.at(-1)).toMatchObject([
           { name: "announcement.txt", source: { _tag: "pasted-text" } },
         ]);
@@ -3146,7 +3139,7 @@ describe("bot turns", () => {
         expect(fresh).not.toContain("Do not include this");
         expect(fresh).not.toContain("Which release?");
         expect(fresh).not.toContain("Released. Should I announce it?");
-        expect(fresh).toContain(note);
+        expect(fresh).toContain(entry);
         expect(fresh.endsWith("\n\nAgain")).toBe(true);
         expect(h.packetAttachments.at(-1)?.map((attachment) => attachment.name)).toEqual([
           "plan.png",
@@ -3156,7 +3149,7 @@ describe("bot turns", () => {
         expect(
           (yield* httpFailure(tool("thread", "start", "--project=Repo", "--context=plan", "Go")))
             .detail,
-        ).toContain("Notes and skills are now always included as an index");
+        ).toContain("The memory index and skill references are always included");
       }),
     ),
   );
@@ -3261,7 +3254,7 @@ describe("bot turns", () => {
         const { botId } = yield* h.bot.createBot({ name: "Ops", modelSelection: MODEL });
         h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
         const store = h.runtime.existingStore()!;
-        yield* h.runtime.files.writeRole(h.runtime.botsDir, botId, "Run tests.");
+        yield* h.runtime.files.writeInstructions(h.runtime.botsDir, botId, "Run tests.");
         const questionId = yield* store.addQuestion({
           botId,
           text: "Start a thread?",
@@ -3375,20 +3368,22 @@ describe("bot turns", () => {
     ),
   );
 
-  it.effect("shows only notes inside the bot's folder, not where a link points", () =>
+  it.effect("shows only memory files inside the bot's folder, not where a link points", () =>
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
-        const notes = NodePath.join(h.runtime.botsDir, botId, "workspace", "notes");
+        const memory = NodePath.join(h.runtime.botsDir, botId, "workspace", "memory");
         const outside = NodePath.join(h.runtime.botsDir, "secret.txt");
         yield* Effect.promise(async () => {
-          await NodeFSP.writeFile(NodePath.join(notes, "plan.md"), "Plan");
+          await NodeFSP.writeFile(NodePath.join(memory, "plan.md"), "Plan");
           await NodeFSP.writeFile(outside, "secret");
-          await NodeFSP.symlink(outside, NodePath.join(notes, "link.md"));
+          await NodeFSP.symlink(outside, NodePath.join(memory, "link.md"));
         });
-        const read = (name: string) => h.bot.readNote(new URLSearchParams({ botId, name }));
+        const read = (name: string) =>
+          h.bot.readWorkspaceFile(new URLSearchParams({ botId, kind: "memory", name }));
         expect((yield* read("plan.md")).text).toBe("Plan");
         expect((yield* httpFailure(read("link.md"))).status).toBe(404);
+        expect((yield* httpFailure(read("../secret.txt"))).status).toBe(400);
       }),
     ),
   );
@@ -3985,71 +3980,67 @@ describe("activityLine", () => {
   });
 });
 
-describe("bot role", () => {
-  it.effect("adds a rule and replaces the role without asking", () =>
+describe("bot instructions", () => {
+  it.effect("adds a rule and replaces the instructions without asking", () =>
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
         const store = h.runtime.existingStore()!;
-        const roleOf = () =>
-          NodeFSP.readFile(NodePath.join(h.runtime.botsDir, botId, "role.md"), "utf8");
-        const role = (argv: ReadonlyArray<string>, stdin = "") =>
-          h.bot.runTool({ bot: botId, argv: ["role", ...argv], stdin });
+        const instructionsOf = () =>
+          NodeFSP.readFile(NodePath.join(h.runtime.botsDir, botId, "instructions.md"), "utf8");
+        const instructions = (argv: ReadonlyArray<string>, stdin = "") =>
+          h.bot.runTool({ bot: botId, argv: ["instructions", ...argv], stdin });
 
-        yield* h.bot.saveRole({ botId, role: "Watch CI.\n\n## Rules\n- Ask before main." });
-        expect(yield* role(["add", "Never run bare t3 update."])).toBe("Rule added to your role.");
-        expect(yield* Effect.promise(roleOf)).toBe(
+        yield* h.bot.saveInstructions({
+          botId,
+          instructions: "Watch CI.\n\n## Rules\n- Ask before main.",
+        });
+        expect(yield* instructions(["add", "Never run bare t3 update."])).toBe(
+          "Rule added to your instructions.",
+        );
+        expect(yield* Effect.promise(instructionsOf)).toBe(
           "Watch CI.\n\n## Rules\n- Ask before main.\n- Never run bare t3 update.",
         );
 
         const replaced = "Watch CI and releases.\n\n## Rules\n- Never run bare t3 update.";
-        expect(yield* role(["edit", "-"], replaced)).toBe("Role replaced.");
-        expect(yield* Effect.promise(roleOf)).toBe(replaced);
-        expect(yield* role(["edit", "-"], replaced)).toBe("Role unchanged.");
+        expect(yield* instructions(["edit", "-"], replaced)).toBe("Instructions replaced.");
+        expect(yield* Effect.promise(instructionsOf)).toBe(replaced);
+        expect(yield* instructions(["edit", "-"], replaced)).toBe("Instructions unchanged.");
+        expect(yield* instructions([])).toBe(replaced);
         expect(yield* store.openQuestions(botId)).toEqual([]);
+        expect(
+          (yield* httpFailure(h.bot.runTool({ bot: botId, argv: ["role"], stdin: "" }))).detail,
+        ).toContain('Unknown command "role"');
       }),
     ),
   );
 });
 
-describe("bot memory", () => {
-  it.effect("forgets a note the user removes, and only that bot's", () =>
-    withHarness((h) =>
-      Effect.gen(function* () {
-        const { botId } = yield* h.bot.createBot({
-          name: "Release Watcher",
-          modelSelection: MODEL,
-        });
-        const store = h.runtime.existingStore()!;
-        const kept = yield* store.addMemory(botId, "Releases ship from r/main.");
-        const dropped = yield* store.addMemory(botId, "Old host is gone.");
-
-        yield* h.bot.forgetMemory({ botId, memoryId: dropped });
-        expect(yield* store.listMemory(botId)).toEqual([
-          { id: kept, text: "Releases ship from r/main." },
-        ]);
-
-        const missing = yield* httpFailure(h.bot.forgetMemory({ botId, memoryId: dropped }));
-        expect(missing.status).toBe(404);
-      }),
-    ),
-  );
-
-  it.effect("moves a rule filed as memory into the role", () =>
+describe("bot workspace", () => {
+  it.effect("prints the memory index and rejects the removed memory commands", () =>
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
-        const store = h.runtime.existingStore()!;
-        yield* h.bot.saveRole({ botId, role: "Watch CI." });
-        const rule = yield* store.addMemory(botId, "Never run bare t3 update.");
-
-        yield* h.bot.moveMemoryToRole({ botId, memoryId: rule });
-        expect(yield* store.listMemory(botId)).toEqual([]);
-        expect(
-          yield* Effect.promise(() =>
-            NodeFSP.readFile(NodePath.join(h.runtime.botsDir, botId, "role.md"), "utf8"),
-          ),
-        ).toBe("Watch CI.\n- Never run bare t3 update.");
+        const { files, botsDir } = h.runtime;
+        const path = files.memory.memoryPath(botsDir, botId);
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(
+          NodePath.join(path, "ci.md"),
+          "---\nname: CI\ndescription: Release setup\ntype: context\n---\nFull fact",
+        );
+        yield* files.memory.writeIndex(botsDir, botId);
+        const run = (...argv: string[]) => h.bot.runTool({ bot: botId, argv, stdin: "" });
+        const index = yield* fs.readFileString(NodePath.join(path, "MEMORY.md"));
+        const profile = yield* h.bot.readProfile(new URLSearchParams({ botId }));
+        expect(profile.memory).toEqual({ path, fileCount: 1, updatedAt: expect.any(String) });
+        expect(yield* run("workspace")).toContain(index);
+        expect(yield* run("help")).not.toMatch(/memory (add|edit|remove)/);
+        for (const command of ["add", "edit", "remove"]) {
+          expect((yield* httpFailure(run("memory", command))).detail).toContain(
+            'Unknown command "memory"',
+          );
+        }
+        expect(yield* fs.readFileString(NodePath.join(path, "MEMORY.md"))).toBe(index);
       }),
     ),
   );

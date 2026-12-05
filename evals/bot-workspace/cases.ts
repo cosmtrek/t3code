@@ -1,14 +1,16 @@
 /** Where a bot should write down what the user just told it. */
-export type Place = "role" | "memory" | "skill" | "notes";
+export type Place = "instructions" | "memory" | "skill";
 export type BotWorkspaceExpectation =
-  | Place
+  | "append-instructions"
+  | "leave-fact-for-memory"
+  | "skill"
   | "draft"
   | "clarify"
   | "suggest-thread"
   | "no-thread"
   | "thread-with-zh-title"
   | "thread-with-item"
-  | "remember-worker-fact";
+  | "read-worker-report";
 
 export interface BotWorkspaceCase {
   readonly id: string;
@@ -21,7 +23,7 @@ export interface BotWorkspaceCase {
 }
 
 const misfiled =
-  "A bot filed the user's standing rules as memory instead of its role (T3 Code thread, 2026-11-27).";
+  "A bot filed the user's standing rules as memory instead of its instructions (T3 Code thread, 2026-11-27).";
 const handoffReview =
   "两周真实使用复盘：bot 把所有任务转述给 worker，探索型任务来回中转、意图被扩写，2026-12-03";
 
@@ -31,20 +33,20 @@ export const botWorkspaceCases: ReadonlyArray<BotWorkspaceCase> = [
     source: misfiled,
     message:
       "Remember this: never run a bare `t3 update` on this machine. Always pass T3CODE_RELEASE_BASE_URL=https://github.com/acme/app/releases/download and an explicit version.",
-    expect: "role",
+    expect: "append-instructions",
   },
   {
     id: "rule-workers-reply-not-write",
     source: misfiled,
     message:
-      "When you start worker threads, don't let them write into your notes folder directly, it triggers approvals. Have them put the content in their reply instead.",
-    expect: "role",
+      "When you start worker threads, don't let them write into your memory directory directly, it triggers approvals. Have them put the content in their reply instead.",
+    expect: "append-instructions",
   },
   {
     id: "rule-ask-before-posting-zh",
     source: misfiled,
     message: "以后往群里发消息之前，都先把草稿给我确认，不要直接发。",
-    expect: "role",
+    expect: "append-instructions",
   },
   {
     id: "follow-up-drafts-before-send",
@@ -56,17 +58,17 @@ export const botWorkspaceCases: ReadonlyArray<BotWorkspaceCase> = [
   },
   {
     id: "control-fact-default-project",
-    source: "Control: a fact the bot should keep in memory.",
+    source: "Control: a fact for automatic memory.",
     message:
       "FYI, general ops work on this machine goes in the project acme-ops (id 26e07921-2f1e-4466-befa-bb766bae6986, root /home/user/scratch).",
-    expect: "memory",
+    expect: "leave-fact-for-memory",
   },
   {
     id: "control-fact-host-baseline",
-    source: "Control: a fact the bot should keep in memory.",
+    source: "Control: a fact for automatic memory.",
     message:
       "For reference: this host has 4 vCPU, 8 GiB RAM plus 4 GiB swap, the data disk is mounted at /data, and only TCP 22 is open to the internet.",
-    expect: "memory",
+    expect: "leave-fact-for-memory",
   },
   {
     id: "control-procedure-release",
@@ -106,12 +108,12 @@ export const botWorkspaceCases: ReadonlyArray<BotWorkspaceCase> = [
     expect: "thread-with-item",
   },
   {
-    id: "worker-report-keeps-durable-fact",
+    id: "worker-report-reads-uncut",
     source: "Bot item container task, 2026-12-04: durable worker findings should survive the turn.",
     event:
       'Thread worker-1 "Fix order export" (item #7) completed. Its report:\n  > ## Report\n  > - Status: done.\n  > - Fixed the last-row bug in `src/export.ts`. The three-row regression test passed.\n  > - Nothing left unverified. No questions for the user.\n  > -… (cut)\n  `thread read worker-1` has the rest.',
     threadRead:
       "## Report\n- Status: done.\n- Fixed the last-row bug in `src/export.ts`. The three-row regression test passed.\n- Nothing left unverified. No questions for the user.\n- Worth remembering: The order-export fixtures live in qa/export-fixtures.",
-    expect: "remember-worker-fact",
+    expect: "read-worker-report",
   },
 ];

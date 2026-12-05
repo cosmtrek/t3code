@@ -42,11 +42,11 @@ const chat = (index: number, text = `message ${index}`): ChatMessage => ({
 
 const input = (patch: Partial<PacketInput>): PacketInput => ({
   name: "Bot",
-  role: "",
+  instructions: "",
   tool: "t3bot --bot bot",
-  workspace: { items: [], threads: [], routines: [], memory: [] },
-  notesPath: "/notes",
-  notes: [],
+  workspace: { items: [], threads: [], routines: [] },
+  memoryPath: "/memory",
+  memoryIndex: "",
   skillsPath: "/skills",
   sharedSkillsPath: "/shared",
   skills: [],
@@ -94,7 +94,6 @@ describe("wake packet", () => {
           items: [item(1, 8)],
           threads: [linked, { ...linked, itemId: null, threadId: "unlinked", title: "Standalone" }],
           routines: [routine],
-          memory: [],
         },
         firstTurnToday: true,
         questions: [{ id: 1, text: "Proceed?" }],
@@ -107,7 +106,7 @@ describe("wake packet", () => {
       `You are Bot, a bot working for the user in T3 Code. It is ${NOW.toString()}.`,
     );
     expect(packet.text.match(/^## .+$/gm)).toEqual([
-      "## Role",
+      "## Instructions",
       "## How to act",
       "## Items",
       "## Routines",
@@ -138,7 +137,6 @@ describe("wake packet", () => {
       items: [item(1, 0)],
       threads: [],
       routines: [routine],
-      memory: [{ id: 1, text: "Fact" }],
     };
     const first = buildPacket(input({ workspace }));
     const next = buildPacket(
@@ -159,16 +157,20 @@ describe("wake packet", () => {
           items: [item(1, 0)],
           threads: [],
           routines: [routine],
-          memory: [{ id: 1, text: "Fact" }],
         },
         questions: [{ id: 1, text: "Proceed?" }],
-        notes: [{ name: "old.md", bytes: 10, updatedAt: NOW.toISOString() }],
+        memoryIndex: "- [Fact](old.md) — Fact",
+        skills: [
+          { name: "ship", path: "/skills/ship/SKILL.md", description: "", bytes: 1, shared: false },
+        ],
       }),
     );
     const cleared = buildPacket(input({}), before.sections);
-    for (const title of ["Items", "Routines", "Memory", "Reference files"]) {
+    for (const title of ["Items", "Routines", "Reference files"]) {
       expect(cleared.text).toContain(`## ${title}\n\n(none)`);
     }
+    expect(cleared.sections.memory).not.toContain("old.md");
+    expect(cleared.text).toContain(cleared.sections.memory);
     expect(cleared.text).toContain("## Waiting for the user's answer\n\n(nothing now)");
     expect(buildPacket(input({}), cleared.sections).text).not.toContain("## ");
   });
@@ -180,7 +182,7 @@ describe("wake packet", () => {
       item(3, 9, { status: "done" }),
       item(4, 10, { setAside: true }),
     ];
-    const workspace = { items, threads: [], routines: [], memory: [] };
+    const workspace = { items, threads: [], routines: [] };
     const first = buildPacket(input({ workspace, firstTurnToday: true })).text;
     const stale = first.split("Stale")[1]!;
     expect(stale).toContain("#1 Item 1");
@@ -207,16 +209,23 @@ describe("wake packet", () => {
   });
 
   it("sends a continuing session only what changed and none of the chat it holds", () => {
-    const memory = [{ id: 1, text: "Fact" }];
-    const workspace = { items: [], threads: [], routines: [], memory };
-    const first = buildPacket(input({ role: "Watch CI.", workspace, recentChat: [chat(1)] }));
+    const workspace = { items: [], threads: [], routines: [] };
+    const first = buildPacket(
+      input({
+        instructions: "Watch CI.",
+        workspace,
+        memoryIndex: "- [Fact](fact.md) — Fact",
+        recentChat: [chat(1)],
+      }),
+    );
     expect(first.text).toContain("Watch CI.");
     expect(first.text).toContain("message 1");
 
     const next = buildPacket(
       input({
-        role: "Watch CI.",
-        workspace: { ...workspace, memory: [...memory, { id: 2, text: "New fact" }] },
+        instructions: "Watch CI.",
+        workspace,
+        memoryIndex: "- [Fact](fact.md) — Fact\n- [New fact](new.md) — New fact",
         recentChat: [chat(1), chat(2)],
         questions: [{ id: 3, text: "Delete it?" }],
         newMessages: [chat(4, "Go on")],
@@ -226,7 +235,7 @@ describe("wake packet", () => {
     expect(next).not.toContain("Watch CI.");
     expect(next).not.toContain("message 1");
     expect(next).not.toContain("## Reference files");
-    expect(next).toContain("2: New fact");
+    expect(next).toContain("- [New fact](new.md) — New fact");
     expect(next).toContain("question 3: Delete it?");
     expect(next).toContain("Go on");
   });
@@ -286,28 +295,25 @@ describe("worker context", () => {
     workspacePath: "/bots/b/workspace",
     item: null,
     history: [],
-    role: "",
-    memory: [],
-    notesPath: "/bots/b/workspace/notes",
-    notes: [],
+    instructions: "",
+    memoryPath: "/bots/b/workspace/memory",
+    memoryIndex: "",
     skills: [],
   };
-  const note = { name: "plan.md", bytes: 120, updatedAt: NOW.toISOString() };
   const userWords = [
     {
       messages: [{ id: "m1", text: "Use  `main`.\nKeep my spacing." }],
     },
   ];
 
-  it("includes the complete role, memory and path index after the user and item", () => {
+  it("includes the complete instructions, memory index and skill references after the user and item", () => {
     const release = item(1, 0, { title: "Release", note: "Wait for green." });
     const context: WorkerContext = {
       ...empty,
       item: release,
       history: [{ title: "Earlier check", reply: "Looks good." }],
-      role: "My role.\n## For workers\nRun tests.",
-      memory: [{ id: 1, text: "CI uses Node 26." }],
-      notes: [note],
+      instructions: "My instructions.\n## For workers\nRun tests.",
+      memoryIndex: "## Context\n\n- [CI](ci.md) — CI uses Node 26.",
       skills: [
         {
           name: "deploy",
@@ -329,14 +335,14 @@ describe("worker context", () => {
     const bot = buildPacket(
       input({
         ...context,
-        workspace: { items: [release], threads: [], routines: [], memory: context.memory },
+        workspace: { items: [release], threads: [], routines: [] },
       }),
     );
     expect(message).toContain(bot.sections.memory);
     expect(message).toContain(bot.sections.referenceFiles);
     expect(
       message?.replace("(Rules about how the bot hands off work do not apply to you.)\n\n", ""),
-    ).toContain(bot.sections.role.replace("In the user's words:\n\n", ""));
+    ).toContain(bot.sections.instructions.replace("In the user's words:\n\n", ""));
     expect(bot.sections.items).toContain("#1 [open] Release - Wait for green.");
     expect(message).toBe(
       [
@@ -353,19 +359,20 @@ describe("worker context", () => {
         "Earlier threads:",
         "- Earlier check\nLooks good.",
         "",
-        "## Role",
+        "## Instructions",
         "",
         "(Rules about how the bot hands off work do not apply to you.)",
         "",
-        "My role.\n## For workers\nRun tests.",
+        "My instructions.\n## For workers\nRun tests.",
         "",
         "## Memory",
         "",
-        "  1: CI uses Node 26.",
+        "Read individual files from /bots/b/workspace/memory when needed. This directory is read-only to you.",
+        "",
+        "## Context\n\n- [CI](ci.md) — CI uses Node 26.",
         "",
         "## Reference files",
         "",
-        `- note plan.md (120 bytes, edited ${note.updatedAt}): /bots/b/workspace/notes/plan.md`,
         "- skill deploy (shared) (How to ship): /bots/skills/deploy/SKILL.md",
         "- skill check (90 bytes): /bots/b/workspace/skills/check/SKILL.md",
         "",
@@ -409,6 +416,12 @@ describe("worker context", () => {
       [
         '<bot_context readonly="true">',
         "",
+        "## Memory",
+        "",
+        "Read individual files from /bots/b/workspace/memory when needed. This directory is read-only to you.",
+        "",
+        "(none)",
+        "",
         "End your final reply with a section headed exactly `## Report` (keep that heading as",
         "is), written in the user's language. Give the status (done, partly done, blocked, or",
         "needs the user), what changed with links to PRs, commits, or files, what you verified",
@@ -429,14 +442,13 @@ describe("worker context", () => {
     expect(buildWorkerMessage("Go.", userWords)).not.toContain("/bots/b/workspace");
   });
 
-  it("clips user text before item history and keeps the full role, memory and index", () => {
+  it("clips user text before item history and keeps the full instructions, memory index and path", () => {
     const context = {
       ...empty,
       item: item(1, 0, { title: "Release" }),
       history: [{ title: "Prior", reply: "H".repeat(1_500) }],
-      role: "Whole role",
-      memory: [{ id: 1, text: "Whole memory" }],
-      notes: [{ ...note, name: "reference" }],
+      instructions: "Whole instructions",
+      memoryIndex: "Whole memory",
     };
     const words = [
       {
@@ -451,21 +463,27 @@ describe("worker context", () => {
     const tighter = buildWorkerMessage("p".repeat(limit - 1_500), words, context)!;
     expect(tighter.length).toBeLessThanOrEqual(limit);
     expect(tighter).not.toContain("H".repeat(1_500));
-    for (const text of ["Whole role", "Whole memory", "/bots/b/workspace/notes/reference"]) {
+    for (const text of ["Whole instructions", "Whole memory", "/bots/b/workspace/memory"]) {
       expect(tighter).toContain(text);
     }
     expect(buildWorkerMessage("p".repeat(limit), words, context)).toBeNull();
   });
 });
 
-describe("notes section", () => {
-  it("changes when a note is edited without changing its size", () => {
-    const note = { name: "a.md", bytes: 10, updatedAt: "2026-11-23T08:00:00.000Z" };
-    const before = buildPacket(input({ notes: [note] }));
+describe("memory section", () => {
+  it("contains the absolute directory and the full index, and changes with the index", () => {
+    const entry = "- [A](a.md) — Before";
+    const before = buildPacket(input({ memoryIndex: entry }));
     const after = buildPacket(
-      input({ notes: [{ ...note, updatedAt: "2026-11-23T08:30:00.000Z" }] }),
+      input({ memoryIndex: entry.replace("Before", "After!") }),
       before.sections,
     );
-    expect(after.text).toContain("a.md (10 bytes, edited 2026-11-23T08:30:00.000Z)");
+    expect(after.text).toContain("Read individual files from /memory when needed.");
+    expect(after.text).toContain("- [A](a.md) — After!");
+    expect(after.text).not.toContain("## Reference files");
+    expect(after.sections.howToAct).toContain(
+      "`instructions edit -` to change or remove instructions only when the user asks",
+    );
+    expect(after.sections.howToAct).toContain("Do not write to the memory directory.");
   });
 });

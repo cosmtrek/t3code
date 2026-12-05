@@ -16,12 +16,11 @@ import {
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { describeSchedule } from "./routines.ts";
-import type { NoteFile, Skill } from "./BotFiles.ts";
+import type { Skill } from "./BotFiles.ts";
 import type {
   ChatMessage,
   InboxFollowUp,
   Item,
-  MemoryNote,
   OwnedThread,
   Question,
   Routine,
@@ -35,8 +34,6 @@ const MESSAGE_CHARS = 2_000;
 /** Events past this many are counted, not listed. */
 const EVENT_LIMIT = 30;
 const STALE_AFTER_DAYS = 7;
-/** Note files named in the packet; the bot lists the folder for the rest. */
-const NOTES_LISTED = 20;
 
 /** Share of a thread's context past which it should start on a fresh one. */
 export const FRESH_AT = 0.7;
@@ -76,18 +73,16 @@ export const followUpAssigned = (
 
 export interface PacketInput {
   readonly name: string;
-  readonly role: string;
+  readonly instructions: string;
   /** The tool command, ready to run: the CLI's path and this bot's id. */
   readonly tool: string;
   readonly workspace: {
     readonly items: ReadonlyArray<Item>;
     readonly threads: ReadonlyArray<OwnedThread & { readonly title: string | null }>;
     readonly routines: ReadonlyArray<Routine>;
-    readonly memory: ReadonlyArray<MemoryNote>;
   };
-  /** The bot's notes folder and what is in it, newest first. */
-  readonly notesPath: string;
-  readonly notes: ReadonlyArray<NoteFile>;
+  readonly memoryPath: string;
+  readonly memoryIndex: string;
   /** Where it writes its own skills and shared ones, and those it has. */
   readonly skillsPath: string;
   readonly sharedSkillsPath: string;
@@ -184,45 +179,40 @@ function itemLists(workspace: PacketInput["workspace"]) {
 const routineLine = (routine: Routine) =>
   `  ${routine.id}: ${describeSchedule(routine.schedule)} "${routine.title}"`;
 
-const memoryLines = (memory: ReadonlyArray<Pick<MemoryNote, "id" | "text">>) =>
-  memory.map((note) => `  ${note.id}: ${note.text}`);
+const renderMemory = ({
+  memoryPath,
+  memoryIndex,
+}: Pick<PacketInput, "memoryPath" | "memoryIndex">) =>
+  section("Memory", [
+    `Read individual files from ${memoryPath} when needed. This directory is read-only to you.`,
+    "",
+    memoryIndex || "(none)",
+  ]);
 
-const renderMemory = (memory: ReadonlyArray<Pick<MemoryNote, "id" | "text">>) =>
-  section("Memory", memoryLines(memory));
-
-const renderRole = (role: string, worker = false) =>
+const renderInstructions = (instructions: string, worker = false) =>
   section(
-    "Role",
+    "Instructions",
     worker
-      ? ["(Rules about how the bot hands off work do not apply to you.)", "", role]
-      : ["In the user's words:", "", role],
+      ? ["(Rules about how the bot hands off work do not apply to you.)", "", instructions]
+      : ["In the user's words:", "", instructions],
   );
 
-function renderReferences({
-  notesPath,
-  notes,
-  skills,
-}: Pick<PacketInput, "notesPath" | "notes" | "skills">) {
-  return section("Reference files", [
-    // The edit time refreshes the index even if a note's size stays the same.
-    ...notes.map(
-      (note) =>
-        `- note ${note.name} (${note.bytes} bytes, edited ${note.updatedAt}): ${notesPath}/${note.name}`,
-    ),
-    ...skills.map(
+function renderReferences({ skills }: Pick<PacketInput, "skills">) {
+  return section(
+    "Reference files",
+    skills.map(
       (skill) =>
         `- skill ${skill.name}${skill.shared ? " (shared)" : ""} (${skill.description || `${skill.bytes} bytes`}): ${skill.path}`,
     ),
-  ]);
+  );
 }
 
 /** The open workspace printed by `t3bot workspace`. */
-export function renderWorkspace(workspace: PacketInput["workspace"]): string {
+export function renderWorkspace(workspace: PacketInput["workspace"], memoryIndex: string): string {
   const { items, unlinked } = itemLists(workspace);
   const routines = workspace.routines.map(
     (routine) => `${routineLine(routine)} - ${clip(routine.prompt, 300)}`,
   );
-  const memory = memoryLines(workspace.memory);
   return [
     "Items:",
     ...(items.length === 0 ? ["  (none)"] : items),
@@ -230,7 +220,7 @@ export function renderWorkspace(workspace: PacketInput["workspace"]): string {
     "Routines:",
     ...(routines.length === 0 ? ["  (none)"] : routines),
     "Memory:",
-    ...(memory.length === 0 ? ["  (none)"] : memory),
+    memoryIndex || "  (none)",
   ].join("\n");
 }
 
@@ -240,7 +230,7 @@ export function renderWorkspace(workspace: PacketInput["workspace"]): string {
  */
 export type PacketSections = Readonly<
   Record<
-    "howToAct" | "role" | "items" | "routines" | "memory" | "referenceFiles" | "questions",
+    "howToAct" | "instructions" | "items" | "routines" | "memory" | "referenceFiles" | "questions",
     string
   >
 >;
@@ -272,7 +262,7 @@ export function buildPacket(
       nativeIds.add(attachment.id);
     }
   }
-  const role = input.role.trim();
+  const instructions = input.instructions.trim();
   const recent = input.recentChat
     .slice(-RECENT_CHAT_LIMIT)
     .filter((message) => message.role !== "error");
@@ -288,24 +278,20 @@ export function buildPacket(
   const { items, unlinked } = itemLists(input.workspace);
   const questionsTitle = "Waiting for the user's answer";
   const sections: PacketSections = {
-    role: renderRole(
-      role ||
-        "The user has not written your role yet. Work from the chat and your workspace, and ask when your job is unclear.",
+    instructions: renderInstructions(
+      instructions ||
+        "The user has not given you instructions yet. Work from the chat and your workspace, and ask when your job is unclear.",
     ),
     howToAct: section("How to act", [
       `How to act: only through \`${input.tool}\` from your shell (\`${input.tool} help\` lists commands).`,
       "- This thread is where you think. The user does not read it. Your last message in a turn is",
       "  posted to the user. When nothing is worth telling them, end with exactly NO_REPLY.",
       "  Use `say` only to post something before the turn ends.",
-      "- Your conversation here is reset often. Before you stop, write down what you must remember,",
-      "  each in its one place:",
-      "  - role: what the user wants from you - your job, scope, and rules for how to act",
-      '    ("always...", "never...", "ask me before..."). The user owns it: when they give you',
-      "    a rule, add it with `role add`, never as memory. A rule says what",
-      "    to do or not; steps for how to do a task go in a skill (below), even when the user gave",
-      "    them and wants them followed every time.",
-      "  - memory: facts you found about the world - paths, ids, who owns what, how things are set",
-      "    up. One per line; rewrite one that changed, remove one that no longer holds.",
+      "- Use `instructions add <rule>` to append each rule the user gives you about how to act.",
+      "  Use `instructions edit -` to change or remove instructions only when the user asks.",
+      "  Instructions are explicit directions for your behavior. Treat FYI messages about the",
+      "  current setup, such as an existing default project, project IDs, paths, or host details,",
+      "  as facts. Facts and lessons are recorded automatically. Do not write to the memory directory.",
       "  - items for work in progress, routines for anything periodic. When talking to the user,",
       "    refer to items by their title, never by internal numeric IDs like `Item #7` or `#7`",
       "    (use numeric IDs only in CLI commands like `item edit <id>` or `item done <id>`).",
@@ -315,13 +301,12 @@ export function buildPacket(
       "    Judge done by what the user meant, which may be before release. Ask the user if unsure.",
       "    When marking done, write the result in the note, leaving out the process and original request.",
       "    If an Inbox item's title is pending, use `item edit <id> --title <title>` this turn to name the user's goal in their language.",
-      `  - notes: longer findings, checklists, drafts, as Markdown files in ${input.notesPath},`,
-      "    read when needed; a memory line can point to one. Keep nothing in other memory tools.",
-      "- Skills are how-tos you write for yourself: when you have worked out a procedure you will",
-      `  repeat, write it as ${input.skillsPath}/<name>/SKILL.md, starting with frontmatter`,
+      "- Write repeatable procedures as skills, including step-by-step procedures the user gives",
+      "  you to follow every time. Keep those steps in a skill and use instructions for standing rules.",
+      `  Write skills as ${input.skillsPath}/<name>/SKILL.md, starting with frontmatter`,
       "  (`name:` and a one-line `description:` saying when it applies). Put one useful to every",
       `  bot in ${input.sharedSkillsPath}/<name>/ instead. Fix a skill when it turns out wrong.`,
-      "  `## Reference files` lists your skills every turn, so they need no memory or role line. Read a skill's SKILL.md",
+      "  `## Reference files` lists your skills every turn, so they need no memory or instructions entry. Read a skill's SKILL.md",
       "  before a task it applies to.",
       "What you do yourself, and what goes to a thread:",
       "- Yourself: answer from your workspace and the chat, look things up with a few read-only",
@@ -331,8 +316,8 @@ export function buildPacket(
       "  looks like. When you cannot, ask the user one question first. When the user has to look",
       "  and decide as it goes (design, exploring options), tell them it is better done in a",
       "  thread they drive themselves, and do not start or relay it.",
-      "- Handing off: the user's words and files from this turn, your role, your memory, and an",
-      "  index of your notes and skills reach the thread on their own. Write the goal, what done",
+      "- Handing off: the user's words and files from this turn, your instructions, the memory index,",
+      "  and skill references reach the thread on their own. Write the goal, what done",
       "  looks like. In the brief, only requirements in the user's own words are binding.",
       "  Label anything you add as a suggestion the worker may overrule. Give it a short",
       "  `--title` in the user's language.",
@@ -348,9 +333,7 @@ export function buildPacket(
       "- When a thread reports back, check its Report against what done looks like. Use",
       "  `thread read <id>` if the Report is cut, missing, or you need more evidence. Tell the",
       "  user what the worker left unverified, what you could not check, and which questions",
-      "  they need to answer. Before ending your turn, use the Report's Worth remembering item:",
-      "  put short durable facts in memory, longer findings in notes, and repeatable procedures",
-      "  in skills. Rewrite them in your own words.",
+      "  they need to answer. Use repeatable procedures from the Report to improve your skills.",
       "- Same goal and a full context: `thread send --fresh` (see `thread read` for how full it",
       "  is). A new goal: a new thread.",
       "- Give a prompt or message on stdin with `-` and a quoted heredoc (`<<'EOF'`), or with",
@@ -365,8 +348,8 @@ export function buildPacket(
       ...(unlinked.length > 0 ? ["Threads not tied to an item:", ...unlinked] : []),
     ]),
     routines: section("Routines", input.workspace.routines.map(routineLine)),
-    memory: renderMemory(input.workspace.memory),
-    referenceFiles: renderReferences({ ...input, notes: input.notes.slice(0, NOTES_LISTED) }),
+    memory: renderMemory(input),
+    referenceFiles: renderReferences(input),
     questions:
       input.questions.length === 0
         ? ""
@@ -431,10 +414,9 @@ export interface WorkerContext {
   readonly workspacePath: string;
   readonly item: ItemSummary | null;
   readonly history: ReadonlyArray<{ readonly title: string; readonly reply: string | null }>;
-  readonly role: string;
-  readonly memory: ReadonlyArray<MemoryNote>;
-  readonly notesPath: string;
-  readonly notes: ReadonlyArray<NoteFile>;
+  readonly instructions: string;
+  readonly memoryPath: string;
+  readonly memoryIndex: string;
   readonly skills: PacketInput["skills"];
 }
 
@@ -497,13 +479,11 @@ export function buildWorkerMessage(
                   ]),
             ]),
           ]),
-      ...(context === undefined || context.role.trim() === ""
+      ...(context === undefined || context.instructions.trim() === ""
         ? []
-        : ["", renderRole(context.role.trim(), true)]),
-      ...(context === undefined || context.memory.length === 0
-        ? []
-        : ["", renderMemory(context.memory)]),
-      ...(context === undefined || (context.notes.length === 0 && context.skills.length === 0)
+        : ["", renderInstructions(context.instructions.trim(), true)]),
+      ...(context === undefined ? [] : ["", renderMemory(context)]),
+      ...(context === undefined || context.skills.length === 0
         ? []
         : ["", renderReferences(context)]),
       ...(context === undefined

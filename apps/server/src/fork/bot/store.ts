@@ -189,7 +189,7 @@ export interface Item {
   readonly followUp?: InboxFollowUp;
 }
 
-export interface MemoryNote {
+export interface LegacyMemoryRow {
   readonly id: number;
   readonly text: string;
 }
@@ -710,18 +710,12 @@ export class BotStore extends Context.Service<
     readonly setAsideStale: (
       ...args: Parameters<BotDatabase["setAsideStale"]>
     ) => Effect.Effect<ReturnType<BotDatabase["setAsideStale"]>, BotStoreError>;
-    readonly listMemory: (
-      ...args: Parameters<BotDatabase["listMemory"]>
-    ) => Effect.Effect<ReturnType<BotDatabase["listMemory"]>, BotStoreError>;
-    readonly addMemory: (
-      ...args: Parameters<BotDatabase["addMemory"]>
-    ) => Effect.Effect<ReturnType<BotDatabase["addMemory"]>, BotStoreError>;
-    readonly editMemory: (
-      ...args: Parameters<BotDatabase["editMemory"]>
-    ) => Effect.Effect<ReturnType<BotDatabase["editMemory"]>, BotStoreError>;
-    readonly removeMemory: (
-      ...args: Parameters<BotDatabase["removeMemory"]>
-    ) => Effect.Effect<ReturnType<BotDatabase["removeMemory"]>, BotStoreError>;
+    readonly listLegacyMemory: (
+      ...args: Parameters<BotDatabase["listLegacyMemory"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["listLegacyMemory"]>, BotStoreError>;
+    readonly clearLegacyMemory: (
+      ...args: Parameters<BotDatabase["clearLegacyMemory"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["clearLegacyMemory"]>, BotStoreError>;
     readonly listRoutines: (
       ...args: Parameters<BotDatabase["listRoutines"]>
     ) => Effect.Effect<ReturnType<BotDatabase["listRoutines"]>, BotStoreError>;
@@ -1478,35 +1472,14 @@ class BotDatabase {
     return [...new Set(rows.map((row) => text(row, "bot_id")))];
   }
 
-  listMemory(botId: string): ReadonlyArray<MemoryNote> {
+  listLegacyMemory(botId: string): ReadonlyArray<LegacyMemoryRow> {
     return (
       this.db.prepare("SELECT * FROM memory WHERE bot_id = ? ORDER BY id").all(botId) as Row[]
     ).map((row) => ({ id: Number(row.id), text: text(row, "text") }));
   }
 
-  addMemory(botId: string, value: string): number {
-    return Number(
-      this.db.prepare("INSERT INTO memory (bot_id, text) VALUES (?, ?)").run(botId, value)
-        .lastInsertRowid,
-    );
-  }
-
-  editMemory(botId: string, id: number, value: string): boolean {
-    return (
-      Number(
-        this.db
-          .prepare("UPDATE memory SET text = ? WHERE id = ? AND bot_id = ?")
-          .run(value, id, botId).changes,
-      ) > 0
-    );
-  }
-
-  removeMemory(botId: string, id: number): boolean {
-    return (
-      Number(
-        this.db.prepare("DELETE FROM memory WHERE id = ? AND bot_id = ?").run(id, botId).changes,
-      ) > 0
-    );
+  clearLegacyMemory(botId: string): void {
+    this.db.prepare("DELETE FROM memory WHERE bot_id = ?").run(botId);
   }
 
   // Routines
@@ -2217,29 +2190,20 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
             new BotStoreError({ operation: "setAsideStale", path: filePath, cause }),
         }),
     ),
-    listMemory: Effect.fn("BotStore.listMemory")((...args: Parameters<BotDatabase["listMemory"]>) =>
-      Effect.try({
-        try: () => database.listMemory(...args),
-        catch: (cause) => new BotStoreError({ operation: "listMemory", path: filePath, cause }),
-      }),
-    ),
-    addMemory: Effect.fn("BotStore.addMemory")((...args: Parameters<BotDatabase["addMemory"]>) =>
-      Effect.try({
-        try: () => database.addMemory(...args),
-        catch: (cause) => new BotStoreError({ operation: "addMemory", path: filePath, cause }),
-      }),
-    ),
-    editMemory: Effect.fn("BotStore.editMemory")((...args: Parameters<BotDatabase["editMemory"]>) =>
-      Effect.try({
-        try: () => database.editMemory(...args),
-        catch: (cause) => new BotStoreError({ operation: "editMemory", path: filePath, cause }),
-      }),
-    ),
-    removeMemory: Effect.fn("BotStore.removeMemory")(
-      (...args: Parameters<BotDatabase["removeMemory"]>) =>
+    listLegacyMemory: Effect.fn("BotStore.listLegacyMemory")(
+      (...args: Parameters<BotDatabase["listLegacyMemory"]>) =>
         Effect.try({
-          try: () => database.removeMemory(...args),
-          catch: (cause) => new BotStoreError({ operation: "removeMemory", path: filePath, cause }),
+          try: () => database.listLegacyMemory(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "listLegacyMemory", path: filePath, cause }),
+        }),
+    ),
+    clearLegacyMemory: Effect.fn("BotStore.clearLegacyMemory")(
+      (...args: Parameters<BotDatabase["clearLegacyMemory"]>) =>
+        Effect.try({
+          try: () => database.clearLegacyMemory(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "clearLegacyMemory", path: filePath, cause }),
         }),
     ),
     listRoutines: Effect.fn("BotStore.listRoutines")(

@@ -541,9 +541,9 @@ const routes = (
     ),
     route(
       "POST",
-      `${BOTS}/role`,
+      `${BOTS}/instructions`,
       AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(bot.saveRole)),
+      body.pipe(Effect.flatMap(bot.saveInstructions)),
     ),
     route(
       "POST",
@@ -576,22 +576,10 @@ const routes = (
       body.pipe(Effect.flatMap(bot.reopenItem)),
     ),
     route(
-      "POST",
-      `${BOTS}/memory/forget`,
-      AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(bot.forgetMemory)),
-    ),
-    route(
-      "POST",
-      `${BOTS}/memory/to-role`,
-      AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(bot.moveMemoryToRole)),
-    ),
-    route(
       "GET",
-      `${BOTS}/note`,
+      `${BOTS}/file`,
       AuthOrchestrationReadScope,
-      query.pipe(Effect.flatMap(bot.readNote)),
+      query.pipe(Effect.flatMap(bot.readWorkspaceFile)),
     ),
     route(
       "POST",
