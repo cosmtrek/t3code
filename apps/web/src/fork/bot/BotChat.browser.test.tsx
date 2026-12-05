@@ -252,10 +252,13 @@ it.each([1024, 1440])("toggles Workspace from one spot at %ipx", async (width) =
     .element(page.getByText(`Toggle right panel (${shortcut})`, { exact: true }))
     .toBeVisible();
 
+  // Desktop drag regions ignore z-index, so the toggle only takes clicks inside a header.
+  expect(toggle.element().closest("header")).not.toBeNull();
   await toggle.click();
   await expect.element(workspace).toBeVisible();
   await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   expect(toggle.element().getBoundingClientRect().toJSON()).toEqual(box);
+  expect(toggle.element().closest("header")).not.toBeNull();
 
   await screen.getByRole("tab", { name: "Work" }).click();
   await title.click();
@@ -327,7 +330,8 @@ it("pauses and applies changes in folding Settings", async () => {
   const budget = screen.getByLabelText("turns a day", { exact: true });
   await expect.element(fold).toHaveAttribute("aria-expanded", "false");
   await expect.element(budget).not.toBeInTheDocument();
-  await expect.element(screen.getByRole("heading", { name: "Connectors" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("heading", { name: "Connectors" })).toBeVisible();
+  await expect.element(screen.getByRole("switch", { name: "Pause bot" })).not.toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Delete bot" })).not.toBeInTheDocument();
   await fold.click();
   await expect.element(fold).toHaveAttribute("aria-expanded", "true");
@@ -855,7 +859,6 @@ it("replaces the embedded thread tab and opens the work thread from Profile", as
   await expect.element(screen.getByText("Embedded work-two")).not.toBeInTheDocument();
   await title.click();
   await expect.element(title).toHaveAttribute("aria-expanded", "true");
-  await screen.getByRole("button", { name: "Settings", exact: true }).click();
   const workThread = screen.getByRole("button", { name: "Open work thread" });
   await workThread.click();
   await expect.element(screen.getByText("Embedded work-one")).toBeVisible();
@@ -881,7 +884,6 @@ it("opens the Profile work thread in the main view with a modifier", async () =>
     </div>,
   );
   await screen.getByRole("button", { name: botId, exact: true }).click();
-  await screen.getByRole("button", { name: "Settings", exact: true }).click();
   await screen.getByRole("button", { name: "Open work thread" }).click({
     modifiers: ["ControlOrMeta"],
   });
@@ -1201,7 +1203,6 @@ it("keeps the empty Role, Library, Connectors and Routines sections visible", as
   await expect.element(screen.getByRole("button", { name: "Edit role" })).toBeVisible();
   await expect.element(screen.getByText("Ask in chat to save a file here.")).toBeVisible();
   await expect.element(screen.getByText(/No memory/)).not.toBeInTheDocument();
-  await screen.getByRole("button", { name: "Settings", exact: true }).click();
   await expect.element(screen.getByText("Ask in chat to connect a service.")).toBeVisible();
   await screen.getByRole("button", { name: "Add connector" }).click();
   await expect

@@ -177,6 +177,9 @@ export function BotWorkspacePanel(props: {
   readonly name: string;
   readonly hasThread: boolean;
   readonly overlay: boolean;
+  /** Shown in the header while no thread tab is in front. */
+  readonly workThreadAction: ReactNode;
+  readonly titlebarControls: ReactNode;
   readonly onCloseFile: (id: string) => void;
   readonly children: ReactNode;
 }) {
@@ -342,7 +345,10 @@ export function BotWorkspacePanel(props: {
           >
             <ExternalLinkIcon />
           </IconAction>
-        ) : null}
+        ) : (
+          props.workThreadAction
+        )}
+        {props.titlebarControls}
       </PaneHeader>
       {activeThread ? (
         linked ? (

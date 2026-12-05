@@ -69,6 +69,8 @@ function Harness({ threadId }: { threadId: string | null }) {
           name="Bot"
           hasThread={threadId !== null}
           overlay={false}
+          workThreadAction={null}
+          titlebarControls={null}
           onCloseFile={files.close}
         >
           <p>{files.page === "work" ? "Work content" : "Profile content"}</p>
@@ -199,6 +201,8 @@ function EmbeddedThreadHarness() {
         name="Bot"
         hasThread
         overlay={false}
+        workThreadAction={null}
+        titlebarControls={null}
         onCloseFile={files.close}
       >
         <p>Work content</p>

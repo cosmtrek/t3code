@@ -23,6 +23,7 @@ import {
   ClockIcon,
   QuoteIcon,
   ExternalLinkIcon,
+  MessageSquareIcon,
   FileTextIcon,
   InboxIcon,
   InfoIcon,
@@ -145,7 +146,7 @@ import { DelegateModelPicker } from "../inbox/DelegateDialog";
 import { SIDEBAR_STATUS } from "../inbox/DelegationPane";
 import { IconAction } from "../inbox/IconAction";
 import { Collapsed, useShownRows } from "../ui/disclosure";
-import { CARD, CARD_ROW, INLINE_ACTION, LIST_ROW, PILL, SURFACE } from "../ui/styles";
+import { CARD, CARD_ROW, LIST_ROW, PILL, SURFACE } from "../ui/styles";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { PaneHeader } from "../inbox/PaneHeader";
 import { formatSpan, useFormatTimestamp } from "../presentation";
@@ -834,7 +835,6 @@ export function BotChat({
 
   return (
     <>
-      {openPanelControls}
       <section className="flex min-w-72 flex-1 flex-col">
         <PaneHeader
           edge="list"
@@ -864,6 +864,8 @@ export function BotChat({
               </>
             ) : null}
           </div>
+          {/* Inside the header, never a floating sibling: desktop drag regions ignore z-index. */}
+          {data && workspaceOpen ? null : openPanelControls}
         </PaneHeader>
         <AssistantSelectionToolbar
           viewport={chatViewport}
@@ -1013,6 +1015,17 @@ export function BotChat({
           name={data.bot.name}
           hasThread={workThreadId !== null}
           overlay={!wide}
+          titlebarControls={openPanelControls}
+          workThreadAction={
+            workThreadRef ? (
+              <IconAction
+                label="Open work thread"
+                {...trigger((intent) => openThread(workThreadRef, intent))}
+              >
+                <MessageSquareIcon />
+              </IconAction>
+            ) : null
+          }
           onCloseFile={(id) => {
             if (files.close(id) === 0 && !wide && fileOpenedOverlay && files.threadTab === null) {
               setWorkspaceOpen(false);
@@ -1032,20 +1045,6 @@ export function BotChat({
               onDoneShownChange={files.setDoneShown}
               profileControls={{
                 bot: { ...data.bot, ...profileData.bot },
-                workThreadAction: workThreadRef ? (
-                  <button
-                    type="button"
-                    aria-label="Open work thread"
-                    className={cn(
-                      INLINE_ACTION,
-                      "inline-flex shrink-0 items-center gap-1 rounded-sm text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                    )}
-                    {...trigger((intent) => openThread(workThreadRef, intent))}
-                  >
-                    Open
-                    <ExternalLinkIcon aria-hidden className="size-3" />
-                  </button>
-                ) : null,
                 settingsShown: files.settingsShown,
                 onSettingsShownChange: files.setSettingsShown,
                 onPause: setPaused,
@@ -2361,7 +2360,6 @@ function ProfileSettingRow({
 
 interface BotProfileControls {
   readonly bot: BotChatView["bot"] & BotWorkspace["bot"];
-  readonly workThreadAction: ReactNode;
   readonly settingsShown: boolean;
   readonly onSettingsShownChange: (shown: boolean) => void;
   readonly onPause: (paused: boolean) => Promise<string | null>;
@@ -2380,15 +2378,7 @@ function BotProfile({
   readonly controls: BotProfileControls;
   readonly children: ReactNode;
 }) {
-  const {
-    bot,
-    workThreadAction,
-    settingsShown,
-    onSettingsShownChange,
-    onPause,
-    onDelete,
-    onSaved,
-  } = controls;
+  const { bot, settingsShown, onSettingsShownChange, onPause, onDelete, onSaved } = controls;
   const cancelRename = useRef(false);
   const [saving, setSaving] = useState<{
     name: string;
@@ -2450,6 +2440,7 @@ function BotProfile({
   return (
     <>
       {children}
+      <ConnectorsSection environmentId={environmentId} botId={bot.id} detail={detail} />
       <WorkspaceSection
         title="Settings"
         collapsed={!settingsShown}
@@ -2480,27 +2471,6 @@ function BotProfile({
               </div>
             }
           />
-          <ProfileSettingRow
-            title="Running"
-            {...(bot.paused ? { description: "Paused. It runs nothing until resumed." } : {})}
-            control={
-              <SharedTooltipTrigger label={pauseLabel} render={<span className="flex shrink-0" />}>
-                <Switch
-                  aria-label={pauseLabel}
-                  checked={!bot.paused}
-                  disabled={pausePending}
-                  onCheckedChange={(running) => void pause(!running)}
-                />
-              </SharedTooltipTrigger>
-            }
-          />
-          {workThreadAction ? (
-            <ProfileSettingRow
-              title="Work thread"
-              description="Where it does its own work."
-              control={workThreadAction}
-            />
-          ) : null}
           <ProfileSettingRow
             title="Model"
             description="Its own turns: reading, planning, and replying to you."
@@ -2570,22 +2540,49 @@ function BotProfile({
               />
             }
           />
-          {error || pauseError ? (
+          {error ? (
             <p role="alert" className="text-xs text-destructive-foreground">
-              {error ?? pauseError}
+              {error}
             </p>
           ) : null}
         </fieldset>
       </WorkspaceSection>
       {settingsShown ? (
-        <>
-          <ConnectorsSection environmentId={environmentId} botId={bot.id} detail={detail} />
-          <div className="pl-4.5">
-            <Button size="xs" variant="ghost-destructive" onClick={onDelete}>
-              Delete bot
-            </Button>
-          </div>
-        </>
+        <section aria-label="Running and deletion" className={cn(SURFACE, "mx-3")}>
+          <ProfileSettingRow
+            title="Running"
+            {...(bot.paused ? { description: "Paused. It runs nothing until resumed." } : {})}
+            control={
+              <SharedTooltipTrigger label={pauseLabel} render={<span className="flex shrink-0" />}>
+                <Switch
+                  aria-label={pauseLabel}
+                  checked={!bot.paused}
+                  disabled={pausePending}
+                  onCheckedChange={(running) => void pause(!running)}
+                />
+              </SharedTooltipTrigger>
+            }
+          />
+          <ProfileSettingRow
+            title="Delete bot"
+            description="Removes its chat, workspace and routines."
+            control={
+              <Button
+                size="sm"
+                variant="destructive-outline"
+                aria-label="Delete bot"
+                onClick={onDelete}
+              >
+                Delete
+              </Button>
+            }
+          />
+          {pauseError ? (
+            <p role="alert" className="text-xs text-destructive-foreground">
+              {pauseError}
+            </p>
+          ) : null}
+        </section>
       ) : null}
     </>
   );
