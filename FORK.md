@@ -156,8 +156,8 @@ gh variable set T3CODE_APP_ICON -R cosmtrek/t3code --body nightly
 
 ## Android builds (GitHub Actions)
 
-Workflow: `.github/workflows/fork-android-apk.yml`, manual trigger only. It runs on the Namespace
-profile `namespace-profile-default` (Linux).
+Workflow: `.github/workflows/fork-android-apk.yml`, manual trigger only. It runs on the
+self-hosted `t3-gcp` runner (see [Self-hosted runner](#self-hosted-runner)).
 
 ```bash
 gh workflow run fork-android-apk.yml --ref r/main -f version=1.0.0
@@ -253,6 +253,30 @@ this repository's release URL (`T3CODE_DESKTOP_RELEASE_BASE_URL`) for SSH hosts 
 Release the CLI archive along with the desktop app, or SSH connections fail on hosts that lack it.
 
 ## GitHub Actions in the fork
+
+### Self-hosted runner
+
+The Linux jobs of the fork's release workflows (`cli` and `publish` in `fork-cli-release.yml`, and
+`fork-android-apk.yml`) run on two self-hosted runners labelled `t3-gcp`, on the owner's GCP Spot
+VM. The VM keeps Gradle, Cargo and pnpm caches between runs, so a warm Android build takes about 7
+minutes instead of 18; the first build after its Gradle cache is lost is as slow as a hosted one.
+The VM powers off when idle, so `t3fork release` starts it before dispatching; a job dispatched by
+hand while it is off waits in the queue until it is up. The macOS desktop job stays on Namespace.
+
+The repository is public and the VM is persistent, so the runner must only run the owner's jobs.
+Hosted runners (upstream's Blacksmith, Namespace) can run anyone's pull request because each job gets
+a throwaway VM; this one cannot. Two gates, either of which is enough on its own:
+
+- Only collaborators can open pull requests (`pull_request_creation_policy: collaborators_only`), and
+  fork pull request workflows need approval for every external contributor. A pull request is the
+  only way someone else's workflow file runs in this repository: a fork's own runs stay in the fork,
+  where this repository-level runner does not exist.
+- The runner's job-started hook refuses any job that is not a `workflow_dispatch` of
+  `cosmtrek/t3code` on `refs/heads/r/main` by `cosmtrek`, before its first step. It lives on the VM
+  and is owned by root, so neither a workflow edit nor a settings change bypasses it.
+
+The runners run as an unprivileged user with no sudo and no access to the VM's other users. An `if:`
+on a job is not a gate: a pull request can edit it.
 
 Most upstream workflows run on Blacksmith runners, which a fork does not have, so their jobs stay
 queued (for example `CI` on a push to `main`). Disable the ones you do not need and re-enable them

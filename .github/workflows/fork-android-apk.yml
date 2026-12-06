@@ -1,6 +1,6 @@
 name: Fork Android APK
 
-# Fork-only: builds a sideloadable APK on a GitHub-hosted runner, without EAS.
+# Fork-only: builds a sideloadable APK on the fork's self-hosted runner, without EAS.
 # See FORK.md for the version rules and the secrets this reads.
 on:
   workflow_dispatch:
@@ -38,9 +38,9 @@ jobs:
   apk:
     name: Build ${{ inputs.variant }} ${{ inputs.version }}
     if: github.repository != 'pingdotgg/t3code'
-    # A Linux Namespace profile: more cores than GitHub's ubuntu-24.04, where native modules
-    # and R8 took ~20 minutes.
-    runs-on: namespace-profile-default
+    # The fork's own GCP VM (see FORK.md): its Gradle cache persists across runs, which cuts the
+    # ~18-minute cold build to ~7 minutes. The runner only accepts the owner's dispatches.
+    runs-on: [self-hosted, t3-gcp]
     timeout-minutes: 90
     env:
       APP_VARIANT: ${{ inputs.variant }}
@@ -65,6 +65,7 @@ jobs:
           fi
 
       - name: Free disk space
+        if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
           df -h /

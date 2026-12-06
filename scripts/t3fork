@@ -122,6 +122,9 @@ def cmd_release(a):
         print(f"  android apk once built: {apk}")
     if a.dry_run:
         return
+    # The Linux jobs run on the self-hosted t3-gcp runner, a Spot VM that powers off when idle.
+    if subprocess.run(["sh", "-c", "command -v t3check-gcp >/dev/null && t3check-gcp ensure"]).returncode:
+        print("t3fork: could not start the t3-gcp runner VM; its jobs queue until it is up", file=sys.stderr)
     runs = [(wf, dispatch(wf, f)) for wf, f in plan]
     for wf, r in runs:
         print(f"started {wf}: {r['url']}")

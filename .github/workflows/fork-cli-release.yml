@@ -1,7 +1,7 @@
 name: Fork release
 
-# Fork-only: builds the Linux x64 `t3` CLI archive and the macOS arm64 desktop
-# app on GitHub-hosted runners and publishes both as one GitHub release that
+# Fork-only: builds the Linux x64 `t3` CLI archive on the fork's self-hosted runner and the
+# macOS arm64 desktop app on Namespace, and publishes both as one GitHub release that
 # `t3 update <version>` can install. Upstream's release workflows run on
 # Blacksmith runners the fork cannot use. The desktop identity comes from
 # repository variables; see FORK.md for those and the version rules.
@@ -29,7 +29,7 @@ jobs:
   cli:
     name: Build t3 ${{ inputs.version }} (linux-x64)
     if: github.repository != 'pingdotgg/t3code'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, t3-gcp]
     timeout-minutes: 60
     env:
       VERSION: ${{ inputs.version }}
@@ -205,7 +205,7 @@ jobs:
     name: Publish ${{ inputs.version }}
     needs: [cli, desktop]
     if: ${{ !cancelled() && needs.cli.result == 'success' && (needs.desktop.result == 'success' || needs.desktop.result == 'skipped') }}
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, t3-gcp]
     timeout-minutes: 15
     env:
       VERSION: ${{ inputs.version }}
