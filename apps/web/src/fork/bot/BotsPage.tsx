@@ -2512,23 +2512,30 @@ function BotProfile({
             </p>
           ) : null}
         </fieldset>
-      </WorkspaceSection>
-      {settingsShown ? (
-        <section aria-label="Running and deletion" className={cn(SURFACE, "mx-3")}>
-          <ProfileSettingRow
-            title="Running"
-            {...(bot.paused ? { description: "Paused. It runs nothing until resumed." } : {})}
-            control={
-              <SharedTooltipTrigger label={pauseLabel} render={<span className="flex shrink-0" />}>
-                <Switch
-                  aria-label={pauseLabel}
-                  checked={!bot.paused}
-                  disabled={pausePending}
-                  onCheckedChange={(running) => void pause(!running)}
-                />
-              </SharedTooltipTrigger>
-            }
-          />
+        <ProfileSettingRow
+          title="Running"
+          description={
+            bot.paused
+              ? "Paused. It runs nothing until resumed."
+              : "Replies to you and runs its routines."
+          }
+          control={
+            <SharedTooltipTrigger label={pauseLabel} render={<span className="flex shrink-0" />}>
+              <Switch
+                aria-label={pauseLabel}
+                checked={!bot.paused}
+                disabled={pausePending}
+                onCheckedChange={(running) => void pause(!running)}
+              />
+            </SharedTooltipTrigger>
+          }
+        />
+        {pauseError ? (
+          <p role="alert" className="text-xs text-destructive-foreground">
+            {pauseError}
+          </p>
+        ) : null}
+        <div className="mt-1 border-t border-border/60 pt-3">
           <ProfileSettingRow
             title="Delete bot"
             description="Deletes its chat, workspace, and instructions."
@@ -2543,13 +2550,8 @@ function BotProfile({
               </Button>
             }
           />
-          {pauseError ? (
-            <p role="alert" className="text-xs text-destructive-foreground">
-              {pauseError}
-            </p>
-          ) : null}
-        </section>
-      ) : null}
+        </div>
+      </WorkspaceSection>
     </>
   );
 }
