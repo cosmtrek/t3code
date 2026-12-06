@@ -65,7 +65,7 @@ function prompt(fixture: (typeof botWorkspaceCases)[number]): string {
   } as const;
   const packet = buildPacket({
     name: "Ops",
-    instructions: INSTRUCTIONS,
+    instructions: fixture.expect === "separate-rule-and-facts" ? "" : INSTRUCTIONS,
     tool: "t3bot",
     attachmentsDir: "/home/user/.t3/attachments",
     workspace: {

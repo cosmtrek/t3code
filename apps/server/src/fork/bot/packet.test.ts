@@ -72,6 +72,15 @@ const routine: Routine = {
 };
 
 describe("wake packet", () => {
+  it("sends mixed-message facts to memory and appends only standing rules", () => {
+    const { howToAct } = buildPacket(input({})).sections;
+    expect(howToAct).toContain("Never put facts in");
+    expect(howToAct).toContain("instructions, even as context beside a rule.");
+    expect(howToAct).toContain(
+      "rules with `instructions add` and run `t3bot --bot bot memory flush -` once with the user's entire",
+    );
+    expect(howToAct).toContain("message verbatim on stdin");
+  });
   it("puts stable sections before the inputs on a full wake", () => {
     const linked = {
       threadId: "linked",
@@ -313,7 +322,7 @@ describe("worker context", () => {
       item: release,
       history: [{ title: "Earlier check", reply: "Looks good." }],
       instructions: "My instructions.\n## For workers\nRun tests.",
-      memoryIndex: "## Context\n\n- [CI](ci.md) — CI uses Node 26.",
+      memoryIndex: "## Project\n\n- [CI](ci.md) — CI uses Node 26.",
       skills: [
         {
           name: "deploy",
@@ -369,7 +378,7 @@ describe("worker context", () => {
         "",
         "Read individual files from /bots/b/workspace/memory when needed. This directory is read-only to you.",
         "",
-        "## Context\n\n- [CI](ci.md) — CI uses Node 26.",
+        "## Project\n\n- [CI](ci.md) — CI uses Node 26.",
         "",
         "## Reference files",
         "",

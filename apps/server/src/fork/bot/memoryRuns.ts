@@ -9,12 +9,12 @@ import * as Option from "effect/Option";
 import { ThreadManagementService } from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Intake from "../../orchestration-v2/ThreadMessageIntake.ts";
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
-import { BotRuntime } from "./BotRuntime.ts";
+import { BotRuntime, migrateBotWorkspace } from "./BotRuntime.ts";
 import { BotOperationError, type BotRejection } from "./errors.ts";
 import {
   dropMemorySnapshot,
   emptyMemoryDigest,
-  FORGOTTEN,
+  hasMemorySnapshot,
   memoryDigest,
   MEMORY_SECRET,
   readMemoryInstructions,
@@ -37,8 +37,6 @@ const RUN_TIMEOUT = 20 * 60_000;
 const INITIAL_BACKOFF = 30 * 60_000;
 const MAX_BACKOFF = 6 * 60 * 60_000;
 const TERMINAL = new Set<string>(TERMINAL_RUN_STATUSES);
-const CONFIRMATION =
-  /^(?:o+k(?:ay)?|k|yes|yep|sure|got it|sounds good|go ahead|please continue|continue|thanks?|thank you|好(?:的)?|行|嗯+|是的|可以|收到|继续|谢谢|没问题)[\s.!?。！？👍]*$/iu;
 
 type Runtime = BotRuntime["Service"];
 
@@ -63,33 +61,44 @@ const target = (run: MemoryRun) => ({
 
 type Batch = Effect.Success<ReturnType<import("./store.ts").BotStore["Service"]["memoryBatch"]>>;
 
-function prompt(run: MemoryRun, batch: Batch, forgotten: string) {
+const memoryCriteria = [
+  "Keep a detail only if it would change how this bot does its job, as described in Instructions, in a future turn that cannot see this conversation.",
+  "Do not keep item progress or status, anything retrievable from the repo, threads, or items, one-off questions and answers or results, the bot's paraphrases, credentials or tokens, or explicit standing rules, which belong in Instructions.",
+  "When the user asks to forget something, delete the entry if it is entirely about that detail, or remove the relevant content from a shared entry. Leave no record of the forgotten detail or of the deletion in memory files.",
+  "Learn from user messages and worker reports. Bot replies are context only and never a source to learn from.",
+  "Use user for lasting preferences or facts about the user, feedback for a correction or validated approach (retain what went wrong and why it matters, even when it implies a better way to work), project for durable project facts such as ownership, deadlines, constraints, or decisions, and reference for pointers to external resources.",
+] as const;
+
+export function buildMemoryWritePrompt(
+  run: Pick<MemoryRun, "instructions" | "daily">,
+  batch: Pick<Batch, "chat" | "inputs">,
+  focus: string | undefined,
+) {
   return [
+    ...(focus === undefined ? [] : [focus]),
     "Update this bot's memory. First read MEMORY.md, then read entry files as needed.",
     "Use your editing tools to make minimal changes. Prefer updating existing files and do not rewrite whole files, except during daily maintenance.",
-    "Each new file needs YAML frontmatter with name, description, and type. A file has one type: user, feedback, context, or reference. For feedback, write Why and How to apply. Use absolute dates in context entries.",
-    "Keep a detail only if it would change how this bot does its job, as described in Instructions, in a future turn that cannot see this conversation.",
-    "Do not keep item progress or status, anything retrievable from the repo, threads, or items, one-off questions and answers or results, the bot's paraphrases, credentials or tokens, or rules stated by the user. The bot puts rules in its Instructions.",
-    "When the user asks to forget something, remove the relevant content and record it on one line in _forgotten.md. Never re-record anything listed there.",
+    "Start each entry with this YAML frontmatter shape. Replace the example values and put type under metadata:",
+    "---\nname: Staging ownership\ndescription: Who owns the staging environment\nmetadata:\n  type: project\n---",
+    "A file has one type: user, feedback, project, or reference. For feedback, write Why and How to apply. Use absolute dates in project entries.",
+    "You can link related entries in the body using [[file-stem]], the filename without .md.",
+    ...memoryCriteria,
     "Do not edit MEMORY.md, which the service generates, Instructions, or any file outside this directory. If there is nothing to keep, finish without editing any files.",
     ...(run.daily == null
       ? []
       : [
-          "Daily maintenance: you may merge duplicates and remove stale context or references to things that no longer exist. Keep feedback unless it has been overturned.",
+          "Daily maintenance: you may merge duplicates and remove stale project facts or references to things that no longer exist. Keep feedback unless it has been overturned.",
         ]),
     "Instructions (read-only):",
     run.instructions,
-    "_forgotten.md (existing exclusions):",
-    forgotten,
     "Bot chat (learn from user messages only; bot replies are context, never a source to learn from):",
     ...batch.chat.map(
       ({ role, text }) => `${role === "user" ? "User" : "Bot reply (context only)"}: ${text}`,
     ),
-    "Worker reports and explicit flush requests (source material):",
-    ...batch.inputs.map(
-      ({ kind, text }) =>
-        `${kind === "flush" ? "User's exact words (flush)" : "Worker report"}: ${text}`,
-    ),
+    "Worker reports (source material):",
+    ...batch.inputs
+      .filter(({ kind }) => kind === "worker")
+      .map(({ text }) => `Worker report: ${text}`),
   ].join("\n\n");
 }
 
@@ -131,7 +140,7 @@ export const writeMemoryInstructions = Effect.fn("ForkBot.writeMemoryInstruction
 const finish = Effect.fn("ForkBot.finishMemory")(function* (
   botId: string,
   failed: boolean,
-  providerRunId?: string,
+  recovery?: { providerRunId: string | undefined },
 ) {
   const runtime = yield* BotRuntime;
   yield* runtime.memoryLock.withPermit(
@@ -139,19 +148,24 @@ const finish = Effect.fn("ForkBot.finishMemory")(function* (
       const store = yield* runtime.store;
       const state = (yield* store.getMemoryState(botId))?.state;
       if (!state?.run) return;
+      const providerRunId = recovery?.providerRunId;
       const run = providerRunId === undefined ? state.run : { ...state.run, providerRunId };
       const { base, snapshot } = memoryPaths(runtime, botId);
       const at = DateTime.formatIso(yield* DateTime.now);
+      const snapshotExists = yield* io("check-memory-snapshot", () => hasMemorySnapshot(snapshot));
+      if (!snapshotExists) {
+        yield* Effect.logWarning("The bot memory snapshot is missing.", { botId, runId: run.id });
+      }
       const instructionsPath = NodePath.join(runtime.botsDir, botId, "instructions.md");
       const instructions = yield* io("read-memory-instructions", () =>
         readMemoryInstructions(instructionsPath),
       );
       const restoreInstructions = instructions.invalid || instructions.text !== run.instructions;
-      let validation = run.validation;
+      let validation = snapshotExists ? run.validation : undefined;
       if (validation === undefined) {
-        const changes: Array<MemoryChange> = yield* io("validate-memory", () =>
-          validateMemorySnapshot(snapshot, base),
-        );
+        const changes: Array<MemoryChange> = snapshotExists
+          ? yield* io("validate-memory", () => validateMemorySnapshot(snapshot, base))
+          : [];
         if (restoreInstructions) {
           changes.push({
             file: "../instructions.md",
@@ -167,25 +181,38 @@ const finish = Effect.fn("ForkBot.finishMemory")(function* (
             flagged: false,
           });
         }
-        validation = { failed, changes };
+        validation = { failed: failed || !snapshotExists, changes };
         yield* store.writeMemoryState(botId, { run: { ...run, validation } });
       }
       const { changes, failed: runFailed } = validation;
-      if (runFailed) {
+      if (snapshotExists && runFailed) {
         yield* io("restore-memory", () => restoreMemorySnapshot(snapshot, base));
-      } else {
+      } else if (!runFailed) {
         for (const change of changes) {
-          if (change.restored && change.file !== "../instructions.md")
+          if (change.restored && change.file !== "../instructions.md") {
             yield* io("restore-memory-file", () =>
               restoreMemoryChange(snapshot, base, change.file),
             );
+          } else if (change.normalized && change.after !== null) {
+            yield* runtime.files.memory.writeAtomic(
+              NodePath.join(base, change.file),
+              change.after,
+              NodePath.dirname(base),
+            );
+          }
         }
       }
       if (restoreInstructions) {
         yield* io("restore-instructions-path", () => removeUnsafeInstructions(instructionsPath));
         yield* runtime.files.writeInstructions(runtime.botsDir, botId, run.instructions);
       }
-      yield* runtime.files.memory.writeIndex(runtime.botsDir, botId);
+      if (snapshotExists) {
+        if (recovery === undefined) {
+          yield* runtime.files.memory.writeIndex(runtime.botsDir, botId);
+        } else {
+          yield* migrateBotWorkspace(runtime.files, runtime.botsDir, store, botId);
+        }
+      }
       const patch = {
         run: null,
         lastRun: {
@@ -262,21 +289,32 @@ const stop = Effect.fn("ForkBot.stopMemory")(function* (run: MemoryRun, runId?: 
 
 const recover = Effect.fn("ForkBot.recoverMemory")(function* (botId: string, run: MemoryRun) {
   const threads = yield* ThreadManagementService;
-  const records = yield* threads
-    .getProjectThreadRecords(target(run), ["runs"])
-    .pipe(Effect.orElseSucceed(() => null));
+  const runtime = yield* BotRuntime;
+  // The records reader can report a missing projection row as a load error.
+  const shell = yield* threads.getThreadShell(ThreadId.make(run.threadId));
+  const load = () =>
+    threads
+      .getProjectThreadRecords(target(run), ["runs"])
+      .pipe(Effect.catchTags({ ThreadManagementThreadNotFoundError: () => Effect.succeed(null) }));
+  const records = shell === null ? null : yield* load();
   const last = records?.runs.find((candidate) => candidate.userMessageId === run.messageId);
   if (last !== undefined) {
-    const runtime = yield* BotRuntime;
     yield* (yield* runtime.store).writeMemoryState(botId, {}, run.threadId);
   }
   if (last !== undefined && TERMINAL.has(last.status)) {
-    yield* finish(botId, last.status !== "completed", last.id);
+    yield* finish(botId, last.status !== "completed", { providerRunId: last.id });
     return;
   }
-  if (records !== null) yield* stop(run, last?.id);
-  else (yield* BotRuntime).memoryThreads.delete(run.threadId);
-  yield* finish(botId, true, last?.id);
+  if (records !== null) {
+    yield* stop(run, last?.id);
+    if (last !== undefined) {
+      const stopped = (yield* load())?.runs.find((candidate) => candidate.id === last.id);
+      if (stopped !== undefined && !TERMINAL.has(stopped.status)) return;
+    }
+  } else {
+    runtime.memoryThreads.delete(run.threadId);
+  }
+  yield* finish(botId, true, { providerRunId: last?.id });
 });
 
 const start = Effect.fn("ForkBot.startMemory")(function* (botId: string) {
@@ -298,30 +336,32 @@ const start = Effect.fn("ForkBot.startMemory")(function* (botId: string) {
       const createdDay = localDay(DateTime.makeZonedUnsafe(bot.createdAt, { timeZone: now.zone }));
       const daily =
         createdDay <= dueDay && (state.daily === undefined || state.daily < dueDay) ? dueDay : null;
-      if (done < 3 && daily === null && !flush) return null;
+      if (done < 3 && daily === null && !flush && !state.pending) return null;
       const batch = yield* store.memoryBatch(botId, state.chatSeq ?? 0);
       const watermarks = {
         daily,
         done: done >= 3 ? done : 0,
         chatSeq: batch.chat.at(-1)?.seq ?? state.chatSeq ?? 0,
         inputId: batch.inputs.at(-1)?.id ?? 0,
+        more: batch.more,
       };
       const { base, snapshot } = memoryPaths(runtime, botId);
-      const meaningful = batch.chat.some(
-        ({ role, text, attachments }) =>
-          role === "user" &&
-          (Boolean(attachments?.length) || (text.trim() !== "" && !CONFIRMATION.test(text.trim()))),
-      );
-      if (!meaningful && batch.inputs.length === 0) {
-        const changed =
-          daily !== null &&
-          (yield* io("read-memory-digest", () => memoryDigest(base))) !==
-            (state.dailyDigest ?? emptyMemoryDigest);
-        if (!changed) {
-          yield* store.completeMemoryBatch(botId, watermarks, { failures: 0, retryAt: 0 });
-          return null;
-        }
+      const flushMessages = batch.inputs.filter(({ kind }) => kind === "flush");
+      const dailyChanged =
+        daily !== null &&
+        flushMessages.length === 0 &&
+        (yield* io("read-memory-digest", () => memoryDigest(base))) !==
+          (state.dailyDigest ?? emptyMemoryDigest);
+      const hasInput = batch.chat.length > 0 || batch.inputs.length > 0;
+      if (!dailyChanged && !hasInput) {
+        yield* store.completeMemoryBatch(botId, watermarks, { failures: 0, retryAt: 0 });
+        return null;
       }
+      const instructions = yield* runtime.files.readInstructions(runtime.botsDir, botId);
+      const focus =
+        flushMessages.length > 0
+          ? ["User's exact words (flush):", ...flushMessages.map(({ text }) => text)].join("\n\n")
+          : undefined;
       const projectId =
         state.projectId ?? (yield* (yield* ManagedProjectFolders).ensureScratchProject).projectId;
       const modelSelection = yield* memoryModelFor(bot);
@@ -337,21 +377,21 @@ const start = Effect.fn("ForkBot.startMemory")(function* (botId: string) {
       );
       const commandId = CommandId.make(NodeCrypto.randomUUID());
       const messageId = MessageId.make(NodeCrypto.randomUUID());
+      const startedAt = yield* DateTime.now;
       const run: MemoryRun = {
         ...watermarks,
         id: commandId,
         threadId,
         projectId,
         messageId,
-        startedAt: DateTime.formatIso(now),
-        source: daily !== null ? "daily" : flush ? "flush" : "items",
-        instructions: yield* runtime.files.readInstructions(runtime.botsDir, botId),
+        startedAt: DateTime.formatIso(startedAt),
+        source: daily !== null ? "daily" : flushMessages.length > 0 ? "flush" : "items",
+        instructions,
       };
       yield* io("snapshot-memory", () => takeMemorySnapshot(base, snapshot));
       yield* store.writeMemoryState(botId, { run, projectId });
       runtime.memoryThreads.set(threadId, botId);
-      const forgotten = yield* runtime.files.memory.readFile(base, FORGOTTEN);
-      const text = prompt(run, batch, forgotten ?? "");
+      const text = buildMemoryWritePrompt(run, batch, focus);
       const common = {
         commandId,
         ...target(run),
@@ -390,7 +430,12 @@ const start = Effect.fn("ForkBot.startMemory")(function* (botId: string) {
           ?.id;
       }).pipe(
         Effect.timeoutOption(
-          Math.max(1, nowMs + RUN_TIMEOUT - DateTime.toEpochMillis(yield* DateTime.now)),
+          Math.max(
+            1,
+            DateTime.toEpochMillis(startedAt) +
+              RUN_TIMEOUT -
+              DateTime.toEpochMillis(yield* DateTime.now),
+          ),
         ),
         Effect.catchCause((cause) =>
           Effect.logWarning("A bot could not start its memory run.", { botId, cause }).pipe(
@@ -449,24 +494,26 @@ export const requestMemory = Effect.fn("ForkBot.requestMemory")(function* () {
   yield* runtime.scheduleMemory(
     Effect.gen(function* () {
       const store = yield* runtime.store;
+      const failedBots = new Set<string>();
       let progressed = true;
       while (progressed) {
         progressed = false;
         const bots = yield* store.listBots();
         for (const bot of bots) {
-          const inFlight = (yield* store.getMemoryState(bot.id))?.state.run;
-          if (inFlight) yield* recover(bot.id, inFlight);
-        }
-        for (const bot of bots) {
-          const ran = yield* processMemory(bot).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("A bot could not process its memory queue.", {
+          if (failedBots.has(bot.id)) continue;
+          const ran = yield* Effect.gen(function* () {
+            const inFlight = (yield* store.getMemoryState(bot.id))?.state.run;
+            if (inFlight) yield* recover(bot.id, inFlight);
+            return yield* processMemory(bot);
+          }).pipe(
+            Effect.catchCause((cause) => {
+              failedBots.add(bot.id);
+              return Effect.logWarning("A bot could not process its memory queue.", {
                 botId: bot.id,
                 cause,
-              }).pipe(Effect.as(false)),
-            ),
+              }).pipe(Effect.as(false));
+            }),
           );
-          if ((yield* store.getMemoryState(bot.id))?.state.run) return;
           progressed ||= ran;
         }
       }

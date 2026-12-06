@@ -94,13 +94,25 @@ it.effect("groups memory entries, escapes relative links, and caps the index in 
       fs.writeFileString(NodePath.join(path, name), content);
     yield* put(
       "a (draft).md",
-      '---\nname: "Ada [team]"\ndescription: "Uses CI"\ntype: user\n---\nOnly the file contains this.',
+      '---\nname: "Ada [team]"\ndescription: "Uses CI"\nmetadata:\n  type: user\n---\nOnly the file contains this.',
     );
-    yield* put("feedback.md", "---\nname: Review\ndescription: Uses tests\ntype: feedback\n---\n");
-    yield* put("context.md", "---\nname: CI\ndescription: Build jobs\ntype: context\n---\n");
-    yield* put("reference.md", "---\nname: Manual\ndescription: Read me\ntype: reference\n---\n");
+    yield* put(
+      "feedback.md",
+      "---\nname: Review\ndescription: Uses tests\nmetadata:\n  type: feedback\n---\n",
+    );
+    yield* put(
+      "project.md",
+      "---\nname: CI\ndescription: Build jobs\nmetadata:\n  type: project\n---\n",
+    );
+    yield* put(
+      "reference.md",
+      "---\nname: Manual\ndescription: Read me\nmetadata:\n  type: reference\n---\n",
+    );
     yield* put("missing.md", "No frontmatter");
-    yield* put("invalid.md", "---\nname: Invalid\ndescription: Unknown type\ntype: broken\n---\n");
+    yield* put(
+      "invalid.md",
+      "---\nname: Invalid\ndescription: Unknown type\nmetadata:\n  type: broken\n---\n",
+    );
     yield* put("image.png", "Unindexed");
     const index = () => fs.readFileString(NodePath.join(path, "MEMORY.md"));
     yield* files.memory.writeIndex(root, bot);
@@ -108,7 +120,7 @@ it.effect("groups memory entries, escapes relative links, and caps the index in 
     expect(first.match(/^## .+$/gm)).toEqual([
       "## User",
       "## Feedback",
-      "## Context",
+      "## Project",
       "## Reference",
       "## Other",
     ]);
@@ -117,15 +129,16 @@ it.effect("groups memory entries, escapes relative links, and caps the index in 
     expect(first).toContain("- [Invalid](invalid.md) — Unknown type");
     expect(first).not.toContain("image.png");
     expect(first).not.toContain("Only the file contains this.");
-    for (let index = 0; index < 18; index++) {
+    for (let index = 0; index < 36; index++) {
       yield* put(
         `z-${index}.md`,
-        `---\nname: Item ${index}\ndescription: ${"界".repeat(120)}\ntype: other\n---\n`,
+        `---\nname: Item ${index}\ndescription: ${"界".repeat(120)}\nmetadata:\n  type: other\n---\n`,
       );
     }
     yield* files.memory.writeIndex(root, bot);
     const full = yield* index();
-    expect(Buffer.byteLength(full)).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(full)).toBeGreaterThan(4096);
+    expect(Buffer.byteLength(full)).toBeLessThanOrEqual(12 * 1024);
     expect(full).toContain("- [Item 0](z-0.md)");
     expect(full.trimEnd().split("\n").at(-1)).toBe(
       "More files are available in the memory directory.",

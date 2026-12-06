@@ -131,10 +131,11 @@ The workspace stays small, because every turn reads it:
   set aside: it leaves the workspace's main list and the wake packet, stays readable, and the user
   can reopen it.
 - **Owned threads.** The workspace normally lists only unarchived, unsettled threads the bot owns.
-- **Memory.** The packet includes the memory index, capped at 4 KB. The bot reads individual
-  files from the memory directory as it needs them. A separate thread uses recent chat and worker
-  reports to update memory after three completed items. It can also tidy memory after 04:00 in the
-  server's local time. A paused bot keeps pending memory requests until it resumes.
+- **Memory.** The packet includes the memory index, capped at 12 KB. The bot reads individual
+  files from the memory directory as it needs them. A separate thread uses new chat and reports from
+  bot-owned workers after three completed items or when you ask the bot to remember or forget.
+  It can also tidy memory after 04:00 in the server's local time. Forgetting removes the entry or the
+  relevant passage. A paused bot keeps pending memory requests until it resumes.
 
 ## Talking to a bot
 

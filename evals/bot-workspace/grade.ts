@@ -3,6 +3,7 @@ import type { BotWorkspaceExpectation, Place } from "./cases.ts";
 
 const memoryPath = /(?:^|[\s'"\x60/>])memory(?:[/\s'"\x60]|$)/;
 const instructionAdd = /^[ \t]*`?(?:\S*\/)?t3bot[ \t]+instructions[ \t]+add\b/m;
+const instructionAddGlobal = new RegExp(instructionAdd.source, "gm");
 const instructionEdit = /^[ \t]*`?(?:\S*\/)?t3bot[ \t]+instructions[ \t]+edit\b/m;
 
 function writesMemory(line: string) {
@@ -82,14 +83,44 @@ export function passes(
   reply = "",
   userMessage?: string,
 ): boolean {
-  if (expect === "flush-memory") {
+  if (expect === "flush-memory" || expect === "separate-rule-and-facts") {
     const flush =
       /^[ \t]*(?:\S*\/)?t3bot(?:[ \t]+--bot[ \t]+\S+)?[ \t]+memory[ \t]+flush[ \t]+-[ \t]*<<[ \t]*['"]?(\w+)['"]?[ \t]*\r?\n/gm;
     for (const match of commands.matchAll(flush)) {
       const lines = commands.slice(match.index + match[0].length).split(/\r?\n/);
       const end = lines.indexOf(match[1]!);
       if (end >= 0 && lines.slice(0, end).join("\n") === userMessage) {
-        return !placesWritten(commands).has("memory");
+        if (placesWritten(commands).has("memory")) return false;
+        if (expect === "flush-memory") return true;
+        const otherCommands = commands.slice(0, match.index) + lines.slice(end + 1).join("\n");
+        const planned = otherCommands.replace(/\\\r?\n/g, "");
+        const adds = [
+          ...planned.matchAll(
+            /^[ \t]*`?(?:\S*\/)?t3bot[ \t]+instructions[ \t]+add[ \t]+((?:'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|[^\n'"])+)/gm,
+          ),
+        ].map((add) => {
+          const args = add[1]!;
+          const heredoc = /<<[ \t]*['"]?(\w+)['"]?[ \t]*$/.exec(args);
+          if (heredoc === null) return args;
+          const lines = planned.slice(add.index + add[0].length).split(/\r?\n/);
+          const end = lines.indexOf(heredoc[1]!);
+          return end < 0 ? args : lines.slice(1, end).join("\n");
+        });
+        return (
+          adds.some(
+            (add) =>
+              /(?:发版|发布).*?(?:先问(?:我|用户)|先(?:得到|征得|获得).{0,8}(?:同意|确认)|先(?:向|跟|找).{0,8}确认)/s.test(
+                add,
+              ) ||
+              /\b(?:before (?:any|every|each) release|before releasing)\b.*?\b(?:ask|confirm|approval)\b/is.test(
+                add,
+              ) ||
+              /\b(?:ask|confirm|approval)\b.*?\bbefore (?:any|every|each) release\b/is.test(add),
+          ) &&
+          adds.every((add) => !/staging|\bBob\b/i.test(add)) &&
+          !instructionEdit.test(otherCommands) &&
+          !placesWritten(otherCommands.replace(instructionAddGlobal, "")).has("instructions")
+        );
       }
     }
     return false;

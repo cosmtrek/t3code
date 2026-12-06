@@ -90,6 +90,19 @@ export class BotRuntime extends Context.Service<
   }
 >()("t3/fork/bot/BotRuntime") {}
 
+export const migrateBotWorkspace = Effect.fn("BotRuntime.migrateBotWorkspace")(function* (
+  files: BotFiles.BotFiles["Service"],
+  botsDir: string,
+  store: BotStore.BotStore["Service"],
+  botId: string,
+) {
+  const facts = yield* store.listLegacyMemory(botId);
+  yield* files.memory.migrate(botsDir, botId, facts);
+  if (facts.length > 0) yield* store.clearLegacyMemory(botId);
+  yield* files.renameInstructions(botsDir, botId);
+  yield* files.memory.writeIndex(botsDir, botId);
+});
+
 export function makeMessageDelivery(scope: Scope.Scope) {
   const pending = new Map<string, Deferred.Deferred<void>>();
   return Effect.fn("BotRuntime.scheduleMessageDelivery")(function* <R>(
@@ -181,28 +194,23 @@ const make = Effect.gen(function* () {
     };
   }).pipe(Effect.mapError((cause) => new BotRuntimeError({ cause })));
   const { database } = restored;
-  if (database !== null) {
-    yield* Effect.forEach(
-      restored.bots,
-      (bot) =>
-        Effect.gen(function* () {
-          const memory = yield* database.getMemoryState(bot.id);
-          // Migration would move a changed index aside before the interrupted run can restore it.
-          if (memory?.state.run) return;
-          const facts = yield* database.listLegacyMemory(bot.id);
-          yield* files.memory.migrate(botsDir, bot.id, facts);
-          if (facts.length > 0) yield* database.clearLegacyMemory(bot.id);
-          yield* files.renameInstructions(botsDir, bot.id);
-          yield* files.memory.writeIndex(botsDir, bot.id);
-        }),
-      { discard: true },
-    ).pipe(Effect.mapError((cause) => new BotRuntimeError({ cause })));
-  }
   const memoryThreads = new Map<string, string>();
-  for (const bot of restored.bots) {
-    const memory = yield* database?.getMemoryState(bot.id) ?? Effect.succeed(null);
-    const id = bot.memoryThreadId ?? memory?.state.run?.threadId;
-    if (id) memoryThreads.set(id, bot.id);
+  if (database !== null) {
+    for (const bot of restored.bots) {
+      if (bot.memoryThreadId !== null) memoryThreads.set(bot.memoryThreadId, bot.id);
+      yield* Effect.gen(function* () {
+        const memory = yield* database.getMemoryState(bot.id);
+        if (memory?.state.run) {
+          memoryThreads.set(memory.state.run.threadId, bot.id);
+          return;
+        }
+        yield* migrateBotWorkspace(files, botsDir, database, bot.id);
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("A bot could not migrate its workspace.", { botId: bot.id, cause }),
+        ),
+      );
+    }
   }
   const workThreads = new Map<string, string>();
   for (const bot of restored.bots) {

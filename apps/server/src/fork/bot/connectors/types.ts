@@ -15,6 +15,7 @@ import {
 } from "../../inbox/operations.ts";
 import type { Artifacts } from "../../inbox/artifacts.ts";
 import type { BotRuntime, BotRuntimeError } from "../BotRuntime.ts";
+import type { requestMemory } from "../memoryRuns.ts";
 import type { BotCore, BotOperations } from "../operations.ts";
 import { BotRejection } from "../errors.ts";
 import type { InboxStoreError } from "../../inbox/store.ts";
@@ -163,7 +164,11 @@ export interface Connector {
   readonly start?: Effect.Effect<
     void,
     never,
-    BotServices | BotOperations | Effect.Services<ReturnType<BotCore["notify"]>> | Scope.Scope
+    | BotServices
+    | BotOperations
+    | Effect.Services<ReturnType<BotCore["notify"]>>
+    | Effect.Services<ReturnType<typeof requestMemory>>
+    | Scope.Scope
   >;
 }
 

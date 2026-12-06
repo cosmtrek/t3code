@@ -179,6 +179,7 @@ interface Harness {
   /** Projects `thread start` may name, and whether each worker launch saw its thread owned. */
   readonly projects: Array<{ id: string; title: string; workspaceRoot: string }>;
   readonly ownedAtLaunch: boolean[];
+  readonly unavailableThreadRecords: Set<string>;
   readonly layer: Layer.Layer<HarnessServices>;
 }
 
@@ -305,6 +306,7 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
     const memoryLaunches: Harness["memoryLaunches"] = [];
     const runMessages = new Map<string, string>();
     const usage: Harness["usage"] = new Map();
+    const unavailableThreadRecords = new Set<string>();
     const nextRun = (threadId: string) => {
       const runId = `run-${runs.length + 1}`;
       runs.push({ threadId, runId });
@@ -386,57 +388,67 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
             providerThreads: [{ id: "pt", providerSessionId: "ps" }],
           } as never),
         getProjectThreadRecords: (input, _fields, filter) =>
-          Effect.succeed({
-            thread: { activeProviderThreadId: "pt" },
-            providerTurns: usage.has(input.threadId)
-              ? [
-                  {
-                    providerThreadId: "pt",
-                    tokenUsage: { ...usage.get(input.threadId), updatedAt: "2026-01-01T00:00:00Z" },
-                  },
-                ]
-              : [],
-            runs: (
-              filter?.runIds ??
-              runs.filter((run) => run.threadId === input.threadId).map((run) => run.runId)
-            ).flatMap((id) =>
-              runStatus.has(id)
-                ? [{ id, status: runStatus.get(id), userMessageId: runMessages.get(id) }]
-                : [],
-            ),
-            messages:
-              filter?.messageRoles?.length === 1 && filter.messageRoles[0] === "assistant"
-                ? (
-                    filter.messageRunIds ??
-                    h.runs
-                      .filter(({ threadId }) => threadId === input.threadId)
-                      .map(({ runId }) => runId)
-                  ).flatMap((id, index) =>
-                    replies.has(id)
-                      ? [{ text: replies.get(id), createdAt: DateTime.makeUnsafe(index) }]
-                      : [],
-                  )
-                : (userMessages.get(input.threadId) ?? []),
-            turnItems: (pages.get(filter?.turnItemRunId ?? "") ?? []).map((shown, ordinal) =>
-              typeof shown === "string"
-                ? {
-                    id: `sent-${ordinal}`,
-                    ordinal,
-                    type: "dynamic_tool",
-                    status: "completed",
-                    toolName: "mcp__t3-code__send_to_user",
-                    output: { sentMessage: shown },
-                  }
-                : {
-                    id: `page-${ordinal}`,
-                    ordinal,
-                    type: "dynamic_tool",
-                    status: "completed",
-                    toolName: "mcp__t3-code__html_render",
-                    output: { structuredContent: { htmlRender: shown }, content: [] },
-                  },
-            ),
-          } as never),
+          unavailableThreadRecords.has(input.threadId)
+            ? Effect.fail(
+                new ThreadManagement.ThreadManagementProjectionLoadError({
+                  ...input,
+                  cause: "Temporary database read error",
+                }),
+              )
+            : Effect.succeed({
+                thread: { activeProviderThreadId: "pt" },
+                providerTurns: usage.has(input.threadId)
+                  ? [
+                      {
+                        providerThreadId: "pt",
+                        tokenUsage: {
+                          ...usage.get(input.threadId),
+                          updatedAt: "2026-01-01T00:00:00Z",
+                        },
+                      },
+                    ]
+                  : [],
+                runs: (
+                  filter?.runIds ??
+                  runs.filter((run) => run.threadId === input.threadId).map((run) => run.runId)
+                ).flatMap((id) =>
+                  runStatus.has(id)
+                    ? [{ id, status: runStatus.get(id), userMessageId: runMessages.get(id) }]
+                    : [],
+                ),
+                messages:
+                  filter?.messageRoles?.length === 1 && filter.messageRoles[0] === "assistant"
+                    ? (
+                        filter.messageRunIds ??
+                        h.runs
+                          .filter(({ threadId }) => threadId === input.threadId)
+                          .map(({ runId }) => runId)
+                      ).flatMap((id, index) =>
+                        replies.has(id)
+                          ? [{ text: replies.get(id), createdAt: DateTime.makeUnsafe(index) }]
+                          : [],
+                      )
+                    : (userMessages.get(input.threadId) ?? []),
+                turnItems: (pages.get(filter?.turnItemRunId ?? "") ?? []).map((shown, ordinal) =>
+                  typeof shown === "string"
+                    ? {
+                        id: `sent-${ordinal}`,
+                        ordinal,
+                        type: "dynamic_tool",
+                        status: "completed",
+                        toolName: "mcp__t3-code__send_to_user",
+                        output: { sentMessage: shown },
+                      }
+                    : {
+                        id: `page-${ordinal}`,
+                        ordinal,
+                        type: "dynamic_tool",
+                        status: "completed",
+                        toolName: "mcp__t3-code__html_render",
+                        output: { structuredContent: { htmlRender: shown }, content: [] },
+                      },
+                ),
+              } as never),
       }),
       Layer.mock(ProviderSessions.ProviderSessionManagerV2)({
         get: () =>
@@ -510,6 +522,7 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
       drainDeliveries,
       drainMemory,
       memoryLaunches,
+      unavailableThreadRecords,
       stoppedThreads,
       runMessages,
       packets,
@@ -3072,7 +3085,7 @@ describe("bot turns", () => {
         const memory = files.memory.memoryPath(botsDir, botId);
         yield* fs.writeFileString(
           NodePath.join(memory, "plan.md"),
-          "---\nname: Plan\ndescription: Release plan\ntype: context\n---\ninternal plan content",
+          "---\nname: Plan\ndescription: Release plan\nmetadata:\n  type: project\n---\ninternal plan content",
         );
         yield* files.memory.writeIndex(botsDir, botId);
         const entry = "- [Plan](plan.md) — Release plan";
@@ -3501,8 +3514,10 @@ describe("bot turns", () => {
           h.userMessages.set("t-taken", [{ createdBy: "user", createdAt: DateTime.makeUnsafe(0) }]);
           const run = (status: string) =>
             ({ type: "run.updated", threadId: "t-taken", payload: { id: "r2", status } }) as never;
+          h.replies.set("r2", "This reply belongs to the user");
           yield* followThreads(Stream.make(run("running"), run("failed")));
           expect((yield* store.getThread("t-taken"))?.takenOver).toBe(true);
+          expect((yield* store.memoryBatch(botId, 0)).inputs).toEqual([]);
           expect((yield* store.queued(botId)).map((event) => event.text)).toEqual([
             expect.stringContaining("The user took over thread t-taken"),
           ]);
@@ -4111,7 +4126,7 @@ describe("bot workspace", () => {
         const fs = yield* FileSystem.FileSystem;
         yield* fs.writeFileString(
           NodePath.join(path, "ci.md"),
-          "---\nname: CI\ndescription: Release setup\ntype: context\n---\nFull fact",
+          "---\nname: CI\ndescription: Release setup\nmetadata:\n  type: project\n---\nFull fact",
         );
         yield* files.memory.writeIndex(botsDir, botId);
         const run = (...argv: string[]) => h.bot.runTool({ bot: botId, argv, stdin: "" });
@@ -4184,11 +4199,105 @@ describe("bot workspace", () => {
 describe("bot memory runs", () => {
   const at = "2026-12-05T00:00:00.000Z";
   const entry = (name: string) =>
-    `---\nname: ${name}\ndescription: A durable detail\ntype: context\n---\n\n${name}\n`;
+    `---\nname: ${name}\ndescription: A durable detail\nmetadata:\n  type: project\n---\n\n${name}\n`;
 
   const flush = (h: Harness, botId: string, stdin: string) =>
     h.bot.runTool({ bot: botId, argv: ["memory", "flush", "-"], stdin });
 
+  it.effect(
+    "normalizes legacy memory types before building the index and logs the committed text",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped();
+        const database = NodePath.join(directory, "bots.sqlite");
+        const store = yield* BotStore.make(database);
+        yield* withHarness(
+          (h) =>
+            Effect.gen(function* () {
+              h.memoryEnabled = true;
+              const { botId } = yield* h.bot.createBot({
+                name: "Release bot",
+                modelSelection: MODEL,
+              });
+              const base = h.runtime.files.memory.memoryPath(h.runtime.botsDir, botId);
+              const outside = NodePath.join(h.runtime.botsDir, "outside.md");
+              yield* fs.writeFileString(outside, entry("Private outside content"));
+              const legacy =
+                "---\nname: Staging\ndescription: Current owner\ntype: context\nmetadata:\n  owner: QA\n---\nBob owns staging. See [[rollout]].\r\n";
+              const canonical =
+                "---\nname: Staging\ndescription: Current owner\nmetadata:\n  owner: QA\n  type: project\n---\nBob owns staging. See [[rollout]].\r\n";
+              h.waitMemory = () =>
+                fs.writeFileString(NodePath.join(base, "staging.md"), legacy).pipe(
+                  Effect.andThen(
+                    fs.writeFileString(
+                      NodePath.join(base, "bad.md"),
+                      legacy.replace("type: context", "type: invalid"),
+                    ),
+                  ),
+                  Effect.andThen(
+                    Effect.promise(async () => {
+                      await NodeFSP.link(outside, NodePath.join(base, "hard-link.md"));
+                      await NodeFSP.symlink(outside, NodePath.join(base, "symbolic-link.md"));
+                    }),
+                  ),
+                  Effect.as("completed" as const),
+                  Effect.orDie,
+                );
+              yield* flush(h, botId, "Remember that Bob owns staging.");
+              yield* h.drainMemory;
+              expect(h.packets[0]).toContain(
+                "---\nname: Staging ownership\ndescription: Who owns the staging environment\nmetadata:\n  type: project\n---",
+              );
+              expect(h.packets[0]).toContain("[[file-stem]]");
+              expect(yield* fs.readFileString(NodePath.join(base, "staging.md"))).toBe(canonical);
+              expect(yield* fs.exists(NodePath.join(base, "bad.md"))).toBe(false);
+              expect(yield* fs.readFileString(NodePath.join(base, "MEMORY.md"))).toContain(
+                "## Project\n\n- [Staging](staging.md)",
+              );
+              using raw = new NodeSqlite.DatabaseSync(database, { readOnly: true });
+              expect(
+                raw
+                  .prepare("SELECT after_text, normalized, restored FROM memory_log WHERE file = ?")
+                  .get("staging.md"),
+              ).toEqual({ after_text: canonical, normalized: 1, restored: 0 });
+              expect(
+                raw
+                  .prepare("SELECT normalized, restored FROM memory_log WHERE file = ?")
+                  .get("bad.md"),
+              ).toEqual({ normalized: 0, restored: 1 });
+              expect(
+                raw
+                  .prepare(
+                    "SELECT file, after_text, restored FROM memory_log WHERE file IN ('hard-link.md', 'symbolic-link.md') ORDER BY file",
+                  )
+                  .all(),
+              ).toEqual([
+                { file: "hard-link.md", after_text: "[Hard link]", restored: 1 },
+                { file: "symbolic-link.md", after_text: "[Symbolic link]", restored: 1 },
+              ]);
+              expect(yield* fs.readFileString(outside)).toBe(entry("Private outside content"));
+
+              h.waitMemory = () =>
+                fs
+                  .remove(NodePath.join(base, "staging.md"))
+                  .pipe(Effect.as("completed" as const), Effect.orDie);
+              yield* flush(h, botId, "Forget who owns staging.");
+              yield* h.drainMemory;
+              expect(yield* fs.readDirectory(base)).toEqual(["MEMORY.md"]);
+              expect(yield* fs.readFileString(NodePath.join(base, "MEMORY.md"))).not.toContain(
+                "staging.md",
+              );
+              expect(
+                raw
+                  .prepare("SELECT file, after_text, restored FROM memory_log WHERE operation = ?")
+                  .all("delete"),
+              ).toEqual([{ file: "staging.md", after_text: null, restored: 0 }]);
+            }),
+          store,
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
   const setLocalTime = (day: number, hour: number, minute: number) =>
     TestClock.setTime(
       DateTime.toEpochMillis(
@@ -4199,6 +4308,99 @@ describe("bot memory runs", () => {
       ),
     );
 
+  it.effect("drains byte-bounded prefixes without advancing past excluded input", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        yield* setLocalTime(5, 1, 0);
+        h.memoryEnabled = true;
+        const { botId } = yield* h.bot.createBot({ name: "Batches", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        yield* store.addMemoryInput(botId, "worker", `Oversized report: ${"界".repeat(30_000)}`);
+        yield* store.addMemoryInput(botId, "worker", "Next report");
+        for (const id of ["oldest", "newest"]) {
+          yield* store.addChat({
+            id,
+            botId,
+            role: "user",
+            text: `${id}: ${"界".repeat(11_000)}`,
+            createdAt: at,
+          });
+        }
+        const watermarks: Array<readonly [number, number, number]> = [];
+        h.waitMemory = () =>
+          Effect.gen(function* () {
+            const state = (yield* store.getMemoryState(botId).pipe(Effect.orDie))!.state;
+            watermarks.push([state.chatSeq ?? 0, state.run!.chatSeq, state.run!.inputId]);
+            return "completed" as const;
+          });
+        for (const title of ["First", "Second", "Third"]) {
+          const id = yield* store.addItem(botId, { title, note: "" }, at);
+          yield* h.bot.runTool({ bot: botId, argv: ["item", "done", String(id)], stdin: "" });
+        }
+        yield* h.drainMemory;
+        expect(watermarks).toEqual([
+          [0, 0, 1],
+          [0, 1, 2],
+          [1, 2, 0],
+        ]);
+        expect(h.packets[0]).toContain("[Truncated for memory]");
+        expect(h.packets[0]).not.toContain("Next report");
+        expect(h.packets[1]).toContain("Next report");
+        expect(h.packets[1]).toContain("oldest:");
+        expect(h.packets[1]).not.toContain("newest:");
+        expect(h.packets[2]).toContain("newest:");
+        expect(h.packets.every((packet) => Buffer.byteLength(packet) < 67 * 1024)).toBe(true);
+        expect((yield* store.getMemoryState(botId))?.state.chatSeq).toBe(2);
+        expect((yield* store.memoryBatch(botId, 2)).inputs).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect.each(["completed", "failed"] as const)(
+    "preserves memory files if the snapshot goes missing before a %s run finishes",
+    (status) =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          yield* setLocalTime(5, 1, 0);
+          h.memoryEnabled = true;
+          const { botId } = yield* h.bot.createBot({
+            name: "Missing snapshot",
+            modelSelection: MODEL,
+          });
+          yield* h.bot.saveInstructions({ botId, instructions: "Keep this instruction." });
+          const base = h.runtime.files.memory.memoryPath(h.runtime.botsDir, botId);
+          const snapshot = NodePath.join(h.runtime.botsDir, botId, "memory-snapshot");
+          const instructions = NodePath.join(h.runtime.botsDir, botId, "instructions.md");
+          const file = NodePath.join(base, "keep.md");
+          const index = NodePath.join(base, "MEMORY.md");
+          h.waitMemory = () =>
+            Effect.promise(async () => {
+              await NodeFSP.rm(snapshot, { recursive: true });
+              await NodeFSP.writeFile(file, "Keep even though validation would reject it.");
+              await NodeFSP.writeFile(index, "Keep this index too.");
+              await NodeFSP.writeFile(instructions, "Unauthorized edit");
+              return status;
+            });
+          yield* flush(h, botId, "Remember this.");
+          yield* h.drainMemory;
+          const store = h.runtime.existingStore()!;
+          const state = (yield* store.getMemoryState(botId))?.state;
+          expect(state?.run).toBeUndefined();
+          expect(state?.lastRun).toMatchObject({ failed: true, changed: 0 });
+          expect(yield* Effect.promise(() => NodeFSP.readFile(file, "utf8"))).toBe(
+            "Keep even though validation would reject it.",
+          );
+          expect(yield* Effect.promise(() => NodeFSP.readFile(index, "utf8"))).toBe(
+            "Keep this index too.",
+          );
+          expect(yield* Effect.promise(() => NodeFSP.readFile(instructions, "utf8"))).toBe(
+            "Keep this instruction.",
+          );
+          expect((yield* store.memoryBatch(botId, 0)).inputs).toHaveLength(1);
+        }),
+      ),
+  );
+
   it.effect(
     "starts after three real completions across CLI and Inbox, then rotates on the next run",
     () =>
@@ -4207,11 +4409,6 @@ describe("bot memory runs", () => {
           yield* setLocalTime(5, 1, 0);
           h.memoryEnabled = true;
           const { botId } = yield* h.bot.createBot({ name: "Ledger", modelSelection: MODEL });
-          const forgottenPath = NodePath.join(
-            h.runtime.files.memory.memoryPath(h.runtime.botsDir, botId),
-            "_forgotten.md",
-          );
-          yield* Effect.promise(() => NodeFSP.writeFile(forgottenPath, "Old project name."));
           const store = h.runtime.existingStore()!;
           yield* store.addChat({
             id: "one",
@@ -4272,11 +4469,6 @@ describe("bot memory runs", () => {
             workThreadId: null,
           });
           expect(yield* store.listThreads()).toEqual([]);
-          expect(h.packets[0]).toContain("Old project name.");
-          const generatedIndex = yield* Effect.promise(() =>
-            NodeFSP.readFile(NodePath.join(NodePath.dirname(forgottenPath), "MEMORY.md"), "utf8"),
-          );
-          expect(generatedIndex).not.toContain("_forgotten.md");
           expect(h.packets[0]).toContain("Worth remembering: QA owns Atlas.");
           expect(h.packets[0]).toContain("Bot reply (context only): I wrote it down.");
           expect(h.packets[0]).not.toContain(h.runtime.cliPath);
@@ -4286,7 +4478,9 @@ describe("bot memory runs", () => {
           yield* h.drainMemory;
           expect(h.runs.map((run) => run.threadId)).toEqual([threadId, threadId]);
           expect(h.sends).toEqual([{ mode: "queue", freshContext: true }]);
-          expect(h.packets[1]).toContain("  记住：Atlas 是 QA 的。  ");
+          expect(h.packets[1]).toMatch(
+            /^User's exact words \(flush\):\n\n  记住：Atlas 是 QA 的。  /,
+          );
           expect(h.packets[1]).not.toContain("Worth remembering: QA owns Atlas.");
           expect(h.packets[1]).not.toContain("Our QA fixtures");
           yield* h.bot.saveSettings({ botId, name: "Atlas", settings: { turnsPerDay: 10 } });
@@ -4306,14 +4500,6 @@ describe("bot memory runs", () => {
         h.memoryEnabled = true;
         const { botId } = yield* h.bot.createBot({ name: "Daily", modelSelection: MODEL });
         const store = h.runtime.existingStore()!;
-        yield* store.addChat({
-          id: "ok",
-          botId,
-          role: "user",
-          text: "好！",
-          createdAt: at,
-          turnRunId: "answered",
-        });
         yield* h.bot.fireDueRoutines();
         yield* h.drainMemory;
         expect((yield* store.getMemoryState(botId))?.state.daily).toBeUndefined();
@@ -4323,13 +4509,14 @@ describe("bot memory runs", () => {
         expect(h.runs).toHaveLength(0);
         expect((yield* store.getMemoryState(botId))?.state).toMatchObject({
           daily: "2026-12-05",
-          chatSeq: 1,
+          chatSeq: 0,
         });
         const path = NodePath.join(
           h.runtime.files.memory.memoryPath(h.runtime.botsDir, botId),
           "qa.md",
         );
         yield* Effect.promise(() => NodeFSP.writeFile(path, entry("QA")));
+        yield* store.addMemoryInput(botId, "worker", "Atlas tests passed.");
         yield* h.bot.setPaused({ botId, paused: true });
         yield* setLocalTime(6, 10, 0);
         yield* h.bot.fireDueRoutines();
@@ -4345,6 +4532,12 @@ describe("bot memory runs", () => {
         yield* h.drainMemory;
         expect(h.runs).toHaveLength(1);
         expect((yield* store.getMemoryState(botId))?.state.daily).toBe("2026-12-07");
+        yield* Effect.promise(() => NodeFSP.writeFile(path, entry("New QA")));
+        yield* setLocalTime(8, 10, 0);
+        yield* h.bot.fireDueRoutines();
+        yield* h.drainMemory;
+        expect(h.runs).toHaveLength(2);
+        expect(h.packets[1]).toContain("Daily maintenance");
       }),
     ),
   );
@@ -4488,7 +4681,7 @@ describe("bot memory runs", () => {
         );
         expect(yield* store.queued(botId)).toEqual(before);
         expect(yield* store.recentChat(botId, 10)).toEqual([]);
-        expect(yield* store.memoryBatch(botId, 0)).toEqual({ chat: [], inputs: [] });
+        expect(yield* store.memoryBatch(botId, 0)).toEqual({ chat: [], inputs: [], more: false });
         expect(h.runs).toHaveLength(1);
         yield* h.bot.saveSettings({ botId, settings: { turnsPerDay: 11, memoryModel: null } });
         expect((yield* h.bot.readProfile(query)).bot.settings.memoryModel).toBeNull();
@@ -4518,7 +4711,11 @@ describe("bot memory runs", () => {
           const snapshot = NodePath.join(h.runtime.botsDir, botId, "memory-snapshot");
           const item = NodePath.join(base, "record.md");
           yield* Effect.promise(async () => {
-            await NodeFSP.writeFile(item, entry("Before restart"));
+            await NodeFSP.writeFile(
+              item,
+              entry("Before restart").replace("type: project", "type: context"),
+            );
+            await NodeFSP.writeFile(NodePath.join(base, "_forgotten.md"), "Old exclusion");
             await takeMemorySnapshot(base, snapshot);
             await NodeFSP.writeFile(item, entry("After run"));
           });
@@ -4529,6 +4726,7 @@ describe("bot memory runs", () => {
           h.runs.push({ threadId, runId });
           h.runStatus.set(runId, status);
           h.runMessages.set(runId, "memory-prompt");
+          h.threadModes.set(threadId, "approval-required");
           h.runtime.memoryThreads.set(threadId, botId);
           yield* store.writeMemoryState(
             botId,
@@ -4558,6 +4756,10 @@ describe("bot memory runs", () => {
             status === "running",
           );
           expect(h.stoppedThreads).toEqual(status === "running" ? [threadId] : []);
+          expect(yield* Effect.promise(() => NodeFSP.readdir(base))).toEqual([
+            "MEMORY.md",
+            "record.md",
+          ]);
           expect((yield* store.memoryBatch(botId, 0)).inputs).toHaveLength(
             status === "running" ? 1 : 0,
           );
@@ -4566,6 +4768,105 @@ describe("bot memory runs", () => {
           );
         }),
       ),
+  );
+
+  it.effect("keeps a failed bot state read from blocking another bot's memory queue", () =>
+    Effect.gen(function* () {
+      const database = yield* BotStore.make(":memory:");
+      let unreadable: string | undefined;
+      const store: BotStore.BotStore["Service"] = {
+        ...database,
+        getMemoryState: (botId) =>
+          botId === unreadable
+            ? Effect.fail(
+                new BotStore.BotStoreError({
+                  operation: "getMemoryState",
+                  path: ":memory:",
+                  cause: "Unreadable bot state",
+                }),
+              )
+            : database.getMemoryState(botId),
+      };
+      yield* withHarness(
+        (h) =>
+          Effect.gen(function* () {
+            yield* setLocalTime(5, 1, 0);
+            h.memoryEnabled = true;
+            unreadable = (yield* h.bot.createBot({ name: "Unavailable", modelSelection: MODEL }))
+              .botId;
+            const ready = (yield* h.bot.createBot({ name: "Ready", modelSelection: MODEL })).botId;
+            yield* flush(h, ready, "Handle this request independently.");
+            yield* h.drainMemory;
+            expect(h.packets).toEqual([
+              expect.stringContaining("Handle this request independently."),
+            ]);
+            expect((yield* store.getMemoryState(ready))?.state.lastRun?.failed).toBe(false);
+          }),
+        store,
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("retries failed projection reads while other bots process their queues", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        yield* setLocalTime(5, 1, 0);
+        h.memoryEnabled = true;
+        const first = (yield* h.bot.createBot({ name: "Unavailable", modelSelection: MODEL }))
+          .botId;
+        const second = (yield* h.bot.createBot({ name: "Ready", modelSelection: MODEL })).botId;
+        const store = h.runtime.existingStore()!;
+        const base = h.runtime.files.memory.memoryPath(h.runtime.botsDir, first);
+        const snapshot = NodePath.join(h.runtime.botsDir, first, "memory-snapshot");
+        const file = NodePath.join(base, "record.md");
+        yield* Effect.promise(async () => {
+          await NodeFSP.writeFile(file, entry("Before"));
+          await takeMemorySnapshot(base, snapshot);
+          await NodeFSP.writeFile(file, entry("After"));
+        });
+        const threadId = "memory-unavailable";
+        const runId = "run-unavailable";
+        h.runs.push({ threadId, runId });
+        h.runStatus.set(runId, "completed");
+        h.runMessages.set(runId, "memory-message");
+        h.threadModes.set(threadId, "approval-required");
+        h.runtime.memoryThreads.set(threadId, first);
+        h.unavailableThreadRecords.add(threadId);
+        const run = {
+          threadId,
+          projectId: SCRATCH,
+          messageId: "memory-message",
+          id: "memory-attempt",
+          startedAt: at,
+          source: "items",
+          instructions: "",
+          done: 0,
+          chatSeq: 0,
+          inputId: 0,
+        } as const;
+        yield* store.writeMemoryState(first, { run }, threadId);
+
+        yield* flush(h, second, "The other bot can remember this.");
+        yield* h.drainMemory;
+        expect((yield* store.getMemoryState(first))?.state.run).toEqual(run);
+        expect(yield* Effect.promise(() => NodeFSP.readFile(file, "utf8"))).toBe(entry("After"));
+        expect(
+          yield* Effect.promise(() =>
+            NodeFSP.readFile(NodePath.join(snapshot, "record.md"), "utf8"),
+          ),
+        ).toBe(entry("Before"));
+        expect(h.stoppedThreads).toEqual([]);
+        expect(h.packets[0]).toContain("The other bot can remember this.");
+        expect((yield* store.getMemoryState(second))?.state.lastRun?.failed).toBe(false);
+
+        h.unavailableThreadRecords.delete(threadId);
+        yield* h.bot.fireDueRoutines();
+        yield* h.drainMemory;
+        expect((yield* store.getMemoryState(first))?.state.run).toBeUndefined();
+        expect((yield* store.getMemoryState(first))?.state.lastRun?.failed).toBe(false);
+        expect(yield* Effect.promise(() => NodeFSP.readFile(file, "utf8"))).toBe(entry("After"));
+      }),
+    ),
   );
 
   it.effect("applies only valid changes and always regenerates the service index", () =>
@@ -4608,7 +4909,11 @@ type: unsupported
             await NodeFSP.writeFile(file("MEMORY.md"), "Overwritten index");
             return "completed" as const;
           });
-        yield* flush(h, botId, "Remember what still matters.");
+        yield* flush(
+          h,
+          botId,
+          'Forget the "Delete me" entry and remove the extra detail from Short.',
+        );
         yield* h.drainMemory;
         expect(yield* Effect.promise(() => NodeFSP.readdir(base))).toEqual([
           "02-shorten.md",

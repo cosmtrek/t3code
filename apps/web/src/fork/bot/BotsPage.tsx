@@ -1673,35 +1673,45 @@ function WorkspaceContent({
               botId={botId}
               instructions={instructions}
             />
-            {(memory.fileCount > 0 && memory.updatedAt !== null) || memory.threadId != null ? (
-              <div className="rounded-xl bg-foreground/5 p-1">
-                <button
-                  type="button"
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                  onClick={() =>
-                    setOpenFile({ kind: "memory", name: BOT_MEMORY_INDEX, title: "Memory" })
-                  }
-                >
-                  <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0">
-                    <span className="block text-sm">Memory</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {memory.fileCount} {memory.fileCount === 1 ? "file" : "files"}
-                      {memory.updatedAt === null
-                        ? null
-                        : ` · updated ${shortSince(memory.updatedAt)}`}
-                    </span>
-                  </span>
-                </button>
-                {memory.threadId != null ? (
-                  <MemoryThreadLink
-                    environmentId={environmentId}
-                    threadId={memory.threadId}
-                    lastRun={memory.lastRun}
-                    onOpen={onOpenThread}
-                  />
-                ) : null}
-              </div>
+            {memory.fileCount > 0 || memory.threadId != null ? (
+              <WorkspaceSection title="Memory">
+                <div className={CARD}>
+                  {memory.fileCount > 0 ? (
+                    <button
+                      type="button"
+                      className={cn(
+                        CARD_ROW,
+                        "w-full cursor-pointer text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                      )}
+                      onClick={() =>
+                        setOpenFile({ kind: "memory", name: BOT_MEMORY_INDEX, title: "Memory" })
+                      }
+                    >
+                      <FileTextIcon
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-sm">Memory</span>
+                        <span className="block text-xs text-muted-foreground">
+                          {memory.fileCount} {memory.fileCount === 1 ? "file" : "files"}
+                          {memory.updatedAt === null
+                            ? null
+                            : ` · updated ${shortSince(memory.updatedAt)}`}
+                        </span>
+                      </span>
+                    </button>
+                  ) : null}
+                  {memory.threadId != null ? (
+                    <MemoryThreadLink
+                      environmentId={environmentId}
+                      threadId={memory.threadId}
+                      lastRun={memory.lastRun}
+                      onOpen={onOpenThread}
+                    />
+                  ) : null}
+                </div>
+              </WorkspaceSection>
             ) : null}
             {detail.skills.length > 0 ? (
               <WorkspaceSection title="Skills" card>
@@ -2787,7 +2797,7 @@ function MemoryThreadLink({
       {...trigger((intent) => onOpen(ref, intent))}
       className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
     >
-      <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      <MessageSquareIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="min-w-0">
         <span className="block text-sm">Memory thread</span>
         <span className="block text-xs text-muted-foreground">

@@ -451,6 +451,18 @@ const MIGRATIONS: ReadonlyArray<string> = [
      at TEXT NOT NULL,
      PRIMARY KEY (bot_id, run_id, file)
    );`,
+  "ALTER TABLE memory_log ADD COLUMN normalized INTEGER NOT NULL DEFAULT 0;",
+  `DELETE FROM memory_inputs WHERE kind = 'flush' AND bot_id IN (
+     SELECT id FROM bots WHERE json_extract(memory_state, '$.chatSeq') IS NULL
+   );
+   UPDATE memory_inputs SET text = NULL WHERE kind = 'worker' AND bot_id IN (
+     SELECT id FROM bots WHERE json_extract(memory_state, '$.chatSeq') IS NULL
+   );
+   UPDATE bots SET memory_state = json_set(memory_state, '$.chatSeq',
+     COALESCE((SELECT MAX(seq) FROM chat WHERE bot_id = bots.id), 0))
+     WHERE json_extract(memory_state, '$.chatSeq') IS NULL;
+   UPDATE bots SET memory_state = json_remove(memory_state, '$.lastCheck')
+     WHERE json_type(memory_state, '$.lastCheck') IS NOT NULL;`,
 ];
 
 /** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
@@ -470,6 +482,7 @@ export interface MemoryRun {
   readonly chatSeq: number;
   readonly inputId: number;
   readonly done: number;
+  readonly more?: boolean;
   readonly source: MemorySource;
   readonly daily?: string | null;
   readonly instructions: string;
@@ -484,6 +497,7 @@ export interface MemoryState {
   readonly retryAt?: number;
   readonly projectId?: string;
   readonly run?: MemoryRun | null;
+  readonly pending?: boolean | null;
   readonly lastRun?: { readonly at: string; readonly changed: number; readonly failed: boolean };
 }
 
@@ -500,6 +514,7 @@ export interface MemoryChange {
   readonly after: string | null;
   readonly restored: boolean;
   readonly flagged: boolean;
+  readonly normalized?: boolean;
 }
 
 const text = (row: Row, key: string) => String(row[key]);
@@ -979,30 +994,56 @@ class BotDatabase {
   }
 
   memoryBatch(botId: string, after: number) {
-    const chat = (
-      this.db
-        .prepare(
-          "SELECT * FROM chat WHERE bot_id = ? AND seq > ? AND role IN ('user', 'bot') ORDER BY seq",
-        )
-        .all(botId, after) as Row[]
-    ).map((row) => ({ ...toChat(row), seq: Number(row.seq) }));
-    const inputs = (
+    // This fits a flush at the CLI's 20,000-character limit, including UTF-8 text and labels.
+    const budget = 64 * 1024;
+    const labelBytes = 32;
+    let remaining = budget;
+    let more = false;
+    const take = <A extends { text: string }>(rows: Iterable<Row>, decode: (row: Row) => A) => {
+      const selected: A[] = [];
+      for (const row of rows) {
+        const entry = decode(row);
+        const bytes = Buffer.byteLength(entry.text) + labelBytes;
+        if (bytes <= remaining) {
+          selected.push(entry);
+          remaining -= bytes;
+          continue;
+        }
+        if (remaining === budget) {
+          const suffix = "\n[Truncated for memory]";
+          const prefix = new Uint8Array(remaining - labelBytes - Buffer.byteLength(suffix));
+          const { read } = new TextEncoder().encodeInto(entry.text, prefix);
+          selected.push({ ...entry, text: entry.text.slice(0, read) + suffix });
+          remaining = 0;
+          continue;
+        }
+        more = true;
+        break;
+      }
+      return selected;
+    };
+    const inputs = take(
       this.db
         .prepare(
           "SELECT id, kind, text FROM memory_inputs WHERE bot_id = ? AND text IS NOT NULL ORDER BY id",
         )
-        .all(botId) as Row[]
-    ).map((row) => ({
-      id: Number(row.id),
-      kind: text(row, "kind"),
-      text: text(row, "text"),
-    }));
-    return { chat, inputs };
+        .iterate(botId),
+      (row) => ({ id: Number(row.id), kind: text(row, "kind"), text: text(row, "text") }),
+    );
+    const chat = take(
+      this.db
+        .prepare(
+          "SELECT seq, role, text FROM chat WHERE bot_id = ? AND seq > ? AND role IN ('user', 'bot') ORDER BY seq",
+        )
+        .iterate(botId, after),
+      (row) => ({ seq: Number(row.seq), role: text(row, "role"), text: text(row, "text") }),
+    );
+    return { chat, inputs, more };
   }
 
   completeMemoryBatch(
     botId: string,
-    batch: Pick<MemoryRun, "chatSeq" | "inputId" | "done" | "daily">,
+    batch: Pick<MemoryRun, "chatSeq" | "inputId" | "done" | "daily" | "more">,
     patch: MemoryState,
     audit?: MemoryAudit,
   ) {
@@ -1019,7 +1060,8 @@ class BotDatabase {
         )
         .run(botId, batch.inputId);
       this.writeMemoryState(botId, {
-        chatSeq: batch.chatSeq,
+        chatSeq: Math.max(batch.chatSeq, this.getMemoryState(botId)?.state.chatSeq ?? 0),
+        pending: batch.more ? true : null,
         ...(batch.daily == null ? {} : { daily: batch.daily }),
         ...patch,
       });
@@ -1037,8 +1079,8 @@ class BotDatabase {
   private logMemoryChanges(botId: string, audit: MemoryAudit) {
     const insert = this.db.prepare(
       `INSERT INTO memory_log
-           (bot_id, run_id, thread_id, file, operation, before_text, after_text, source, restored, flagged, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (bot_id, run_id, thread_id, file, operation, before_text, after_text, source, restored, flagged, at, normalized)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const change of audit.changes) {
       insert.run(
@@ -1053,6 +1095,7 @@ class BotDatabase {
         Number(change.restored),
         Number(change.flagged),
         audit.at,
+        Number(change.normalized === true && !change.restored),
       );
     }
   }

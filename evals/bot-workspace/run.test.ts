@@ -141,3 +141,18 @@ printf oops > memory/fact.md`,
     ),
   ).toBe(false);
 });
+
+it("grades a mixed request only when the rule and exact flush are separate", () => {
+  const message = "以后发版前先问我。另外记住：staging 环境现在归 Bob 负责。";
+  const flush = `t3bot memory flush - <<'EOF'\n${message}\nEOF`;
+  const rule = 't3bot instructions add "Ask the user before each release."';
+  const grade = (commands: string) => passes("separate-rule-and-facts", commands, "", message);
+  expect(grade(`${rule}\n${flush}`)).toBe(true);
+  expect(grade(`t3bot instructions add "发版前先问用户。"\n${flush}`)).toBe(true);
+  expect(grade(flush)).toBe(false);
+  expect(grade(rule)).toBe(false);
+  expect(grade(`${rule}\nt3bot instructions add "Staging is owned by Bob."\n${flush}`)).toBe(false);
+  expect(
+    grade(`${rule}\nt3bot instructions add - <<'RULE'\nBob owns staging.\nRULE\n${flush}`),
+  ).toBe(false);
+});

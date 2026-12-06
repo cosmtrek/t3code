@@ -101,6 +101,44 @@ describe("BotStore", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("sets missing memory cursors to the upgrade boundary only", () =>
+    Effect.gen(function* () {
+      const file = yield* filePath;
+      const addChat = (store: BotStore.BotStore["Service"], botId: string, body: string) =>
+        store.addChat({ id: `${botId}-${body}`, botId, role: "user", text: body, createdAt: AT });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* BotStore.make(file);
+          for (const id of ["no-cursor", "has-cursor"]) {
+            yield* store.createBot({ id, name: id, modelSelection: MODEL, createdAt: AT }, "auto");
+            yield* addChat(store, id, "Before upgrade");
+            yield* store.addMemoryInput(id, "worker", "Old report", "worker:old");
+            yield* store.addMemoryInput(id, "flush", "Old flush");
+          }
+          yield* store.writeMemoryState("has-cursor", { chatSeq: 0 });
+        }),
+      );
+      {
+        using db = new NodeSqlite.DatabaseSync(file);
+        db.exec("PRAGMA user_version = 21");
+      }
+      const store = yield* BotStore.make(file);
+      yield* addChat(store, "no-cursor", "After upgrade");
+      yield* store.addMemoryInput("no-cursor", "worker", "Replayed old report", "worker:old");
+      yield* store.addMemoryInput("no-cursor", "flush", "New flush");
+      const upgraded = (yield* store.getMemoryState("no-cursor"))!;
+      expect(upgraded.state.chatSeq).toBe(1);
+      const batch = yield* store.memoryBatch("no-cursor", upgraded.state.chatSeq!);
+      expect(batch.chat.map(({ text }) => text)).toEqual(["After upgrade"]);
+      expect(batch.inputs.map(({ text }) => text)).toEqual(["New flush"]);
+      expect((yield* store.getMemoryState("has-cursor"))?.state.chatSeq).toBe(0);
+      expect((yield* store.memoryBatch("has-cursor", 0)).inputs.map(({ text }) => text)).toEqual([
+        "Old report",
+        "Old flush",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("keeps one open item and one assigned wake per follow-up key", () =>
     Effect.gen(function* () {
       const store = yield* BotStore.make(":memory:");
@@ -502,7 +540,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(19);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(22);
           expect(
             raw.prepare("SELECT attachments FROM chat WHERE id = 'reply'").get()?.attachments,
           ).toBeNull();

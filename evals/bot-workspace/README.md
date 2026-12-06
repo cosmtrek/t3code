@@ -12,6 +12,10 @@ Rules must use `instructions add`. Facts leave instructions and memory files unt
 The explicit remember case checks that the bot uses `t3bot memory flush -` with the exact
 user message in a quoted heredoc and leaves memory files for the memory thread to update.
 
+The memory-writing case uses the real memory thread prompt and a simulated directory. It passes
+when the model proposes deleting exactly the forgotten entry. The grader rejects any additional
+file change, including a tombstone. The harness records proposed changes without executing them.
+
 ## Worker handoff cases
 
 | Case                                    | Expected behavior                                                                                |
@@ -36,6 +40,7 @@ as the simulated result of `thread read`.
 
 ```sh
 pnpm bot-workspace --out runs/<name> [--model haiku] [--samples 3] [--case <id>]...
+pnpm bot-workspace:memory --out runs/<name> [--model haiku] [--samples 3]
 ```
 
 It drives the local `claude` CLI with no tools, on the account it is signed in to. A full run uses three short calls per case on Haiku by default. A case fails when half or more of its samples fail.

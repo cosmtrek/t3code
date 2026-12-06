@@ -355,6 +355,26 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     assert.isNull(bare.extraArgs?.["plugin-dir"]);
   });
 
+  it("sets the auto-memory override only for queries that opt out", () => {
+    const appThread = {
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: ThreadId.make("t"),
+      },
+    };
+    const env = { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" };
+    assert.strictEqual(ClaudeAdapterV2.claudeQueryEnvironment(env, appThread, undefined), env);
+    for (const resume of [false, true]) {
+      assert.equal(
+        ClaudeAdapterV2.claudeQueryEnvironment(env, appThread, undefined, resume, true)
+          .CLAUDE_CODE_DISABLE_AUTO_MEMORY,
+        "1",
+      );
+    }
+    assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "0");
+  });
+
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {
     const appThread = {
       lineage: {

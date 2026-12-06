@@ -176,12 +176,6 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
     runtime.publish(botId, owned.follow === "now" ? undefined : "profile");
     return;
   }
-  const reply = yield* bots
-    .replyOf(owned.projectId, owned.threadId, change.runId, true)
-    .pipe(Effect.orElseSucceed(() => null));
-  if (reply !== null && reply.trim() !== "") {
-    yield* store.addMemoryInput(botId, "worker", reply, `${owned.threadId}:${change.runId}`);
-  }
   if (takenOver) {
     yield* store.updateThread(
       owned.threadId,
@@ -190,6 +184,12 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
     );
     runtime.publish(botId, "profile");
     return;
+  }
+  const reply = yield* bots
+    .replyOf(owned.projectId, owned.threadId, change.runId, true)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (reply !== null && reply.trim() !== "") {
+    yield* store.addMemoryInput(botId, "worker", reply, `${owned.threadId}:${change.runId}`);
   }
   yield* store.updateThread(owned.threadId, { lastRunKey: key }, yield* nowIso);
   yield* touch;

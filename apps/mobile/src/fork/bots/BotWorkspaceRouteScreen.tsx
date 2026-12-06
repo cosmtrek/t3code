@@ -805,21 +805,24 @@ function ProfileTab({
           </WorkspaceRow>
         </SettingsSection>
       )}
-      {(memory.fileCount > 0 && memory.updatedAt !== null) || threadId != null ? (
-        <SettingsSection>
-          <WorkspaceRow>
-            <FileRow
-              title="Memory"
-              detail={`${memory.fileCount} ${memory.fileCount === 1 ? "file" : "files"}${memory.updatedAt === null ? "" : ` · updated ${relativeTime(memory.updatedAt)}`}`}
-              onPress={() =>
-                onOpenFile({ kind: "memory", name: BOT_MEMORY_INDEX, title: "Memory" })
-              }
-            />
-          </WorkspaceRow>
+      {memory.fileCount > 0 || threadId != null ? (
+        <SettingsSection title="Memory">
+          {memory.fileCount > 0 ? (
+            <WorkspaceRow>
+              <FileRow
+                title="Memory"
+                detail={`${memory.fileCount} ${memory.fileCount === 1 ? "file" : "files"}${memory.updatedAt === null ? "" : ` · updated ${relativeTime(memory.updatedAt)}`}`}
+                onPress={() =>
+                  onOpenFile({ kind: "memory", name: BOT_MEMORY_INDEX, title: "Memory" })
+                }
+              />
+            </WorkspaceRow>
+          ) : null}
           {threadId != null ? (
             <WorkspaceRow>
               <FileRow
                 title="Memory thread"
+                icon="bubble.left"
                 detail={
                   lastRun == null
                     ? "First run in progress"
@@ -1048,6 +1051,7 @@ function ClampedNote({ text }: { readonly text: string }) {
 
 function FileRow(props: {
   readonly title: string;
+  readonly icon?: "doc.text" | "bubble.left";
   readonly detail?: string;
   readonly trailing?: ReactNode;
   readonly onPress: () => void;
@@ -1059,7 +1063,11 @@ function FileRow(props: {
       className="gap-1 active:opacity-70"
     >
       <View className="flex-row items-center gap-2">
-        <SymbolView name="doc.text" size={15} tintColorClassName="accent-icon-muted" />
+        <SymbolView
+          name={props.icon ?? "doc.text"}
+          size={15}
+          tintColorClassName="accent-icon-muted"
+        />
         <Text numberOfLines={1} className="min-w-0 flex-1 text-base text-foreground">
           {props.title}
         </Text>

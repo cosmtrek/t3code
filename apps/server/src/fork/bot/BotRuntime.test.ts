@@ -116,6 +116,9 @@ describe("BotRuntime", () => {
       yield* h.fs.makeDirectory(second);
       yield* put(second, "role.md", "Old");
       yield* put(second, "instructions.md", "Already upgraded");
+      const secondNotes = NodePath.join(second, "workspace", "notes");
+      yield* h.fs.makeDirectory(secondNotes, { recursive: true });
+      yield* put(secondNotes, "successful.md", "This bot still migrates.");
       yield* put(
         memory,
         "plan.md",
@@ -130,6 +133,7 @@ describe("BotRuntime", () => {
       const tagged =
         "---\nname: Handbook\ndescription: Team norms\ntype: feedback\n---\nHandbook body";
       yield* put(notes, "handbook.md", tagged);
+      yield* put(memory, "_forgotten.md", "Old exclusion");
       yield* put(notes, "facts.md", "A legacy note with the reserved name");
       yield* put(notes, "MEMORY.md", "A legacy note with the index name");
       yield* h.fs.writeFile(NodePath.join(notes, "raw.bin"), new Uint8Array([0, 255, 128, 13]));
@@ -151,16 +155,23 @@ describe("BotRuntime", () => {
               ),
             ),
       });
-      expect(Exit.isFailure(yield* Effect.exit(h.build(failing)))).toBe(true);
+      const partial = yield* h.build(failing);
+      expect(
+        (yield* partial.files.memory.listEntries(botsDir, "new")).map((entry) => entry.file),
+      ).toEqual(["successful.md"]);
       expect(remainingFacts()).toEqual(["First fact", "Second fact\nwith detail"]);
       expect(yield* h.fs.exists(notes)).toBe(false);
       expect(yield* h.fs.exists(NodePath.join(botDir, "role.md"))).toBe(true);
       const factsPath = NodePath.join(memory, "facts.md");
       const facts = yield* h.fs.readFileString(factsPath);
       expect(facts).toContain(
-        "description: Facts saved before the memory migration.\ntype: context",
+        "description: Facts saved before the memory migration.\nmetadata:\n  type: project",
       );
       expect(facts).toContain("- First fact\n- Second fact\n  with detail\n");
+      yield* h.fs.writeFileString(
+        factsPath,
+        facts.replace("\nmetadata:\n  type: project", "\ntype: context"),
+      );
 
       const runtime = yield* h.build();
       expect(remainingFacts()).toEqual([]);
@@ -171,10 +182,16 @@ describe("BotRuntime", () => {
       expect(yield* h.fs.exists(NodePath.join(botDir, "role.md"))).toBe(false);
       expect(yield* runtime.files.readInstructions(botsDir, "new")).toBe("Already upgraded");
       expect(yield* h.fs.readFileString(NodePath.join(second, "role.md"))).toBe("Old");
-      expect(yield* h.fs.readFileString(NodePath.join(memory, "handbook.md"))).toBe(tagged);
-      expect(yield* h.fs.readFileString(NodePath.join(memory, "facts-3.md"))).toContain(
-        "Keep this file.",
+      expect(yield* h.fs.readFileString(NodePath.join(memory, "handbook.md"))).toBe(
+        tagged.replace("\ntype: feedback", "\nmetadata:\n  type: feedback"),
       );
+      expect(yield* h.fs.readFileString(NodePath.join(memory, "facts-3.md"))).toContain(
+        "metadata:\n  type: project\n---\nKeep this file.",
+      );
+      expect(yield* h.fs.readFileString(NodePath.join(memory, "plan.md"))).toContain(
+        "metadata:\n  type: user\n---\nExisting",
+      );
+      expect(yield* h.fs.exists(NodePath.join(memory, "_forgotten.md"))).toBe(false);
       expect(Array.from(yield* h.fs.readFile(NodePath.join(memory, "raw.bin")))).toEqual([
         0, 255, 128, 13,
       ]);
@@ -196,6 +213,45 @@ describe("BotRuntime", () => {
       expect(yield* h.fs.readDirectory(memory)).toEqual(files);
       expect(yield* h.fs.readFileString(indexPath)).toBe(index);
       expect(remainingFacts()).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps credentials from legacy notes out of descriptions and the generated index", () =>
+    Effect.gen(function* () {
+      const h = yield* setup;
+      const botsDir = NodePath.join(h.root, "userdata", "bots");
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* BotStore.make(NodePath.join(botsDir, "bots.sqlite"));
+          yield* store.createBot(
+            {
+              id: "legacy",
+              name: "Legacy",
+              modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
+              createdAt: "2026-12-05T00:00:00.000Z",
+            },
+            "auto",
+          );
+        }),
+      );
+      const notes = NodePath.join(botsDir, "legacy", "workspace", "notes");
+      const credential = "ghp_abcdefghijklmnopqrstuvwxyz012345";
+      yield* h.fs.makeDirectory(notes, { recursive: true });
+      yield* h.fs.writeFileString(
+        NodePath.join(notes, "legacy.md"),
+        `${credential}\nOriginal body.`,
+      );
+      const runtime = yield* h.build();
+      const memory = runtime.files.memory.memoryPath(botsDir, "legacy");
+      expect(yield* runtime.files.memory.listEntries(botsDir, "legacy")).toMatchObject([
+        { file: "legacy.md", description: "Migrated workspace note." },
+      ]);
+      expect(yield* h.fs.readFileString(NodePath.join(memory, "MEMORY.md"))).not.toContain(
+        credential,
+      );
+      expect(yield* h.fs.readFileString(NodePath.join(memory, "legacy.md"))).toContain(
+        `\n\n${credential}\nOriginal body.`,
+      );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

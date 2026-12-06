@@ -234,23 +234,35 @@ edits it or one of its threads produces an event. On the first turn of a day, th
 open items untouched for 7 days under "Stale". Items untouched for 14 days are set aside by the
 service: dropped from the packet and the main list, readable with `t3bot item list --all`,
 reopened by the user on the Bots page or by the bot with `item edit`. The service bounds the
-memory index to 4 KB. The indexed files live alongside it and are read on demand.
+memory index to 12 KB. The indexed files live alongside it and are read on demand.
 
 ### Memory updates
 
 Each bot has one separate memory thread under the scratch project, scoped to its memory folder.
 Its identity keeps its events out of bot chat, worker ownership, and wake handling. It uses a fresh
 provider session for each batch. Profile links directly to it; ordinary thread lists leave it out.
+Claude and Codex disable their built-in memory when the resolved working directory is the bot's
+workspace or its memory directory. The server derives this from the path on every turn.
 
 Completions, the daily sweep, and explicit flush requests share a persistent queue. The SQLite
-item transition counts the CLI and Inbox writes together. Chat and report watermarks advance only
-when a batch succeeds or has no meaningful input. One service-wide runner owns the snapshot while
-the provider works. Restart recovery reconciles the persisted run before retrying its inputs.
+item transition counts the CLI and Inbox writes together. Due batches with new input go directly to
+the memory thread. A daily sweep can also run when the memory files have changed. The service splits
+large queues into byte-bounded batches and advances each watermark only through successful input.
+Existing bots without a chat watermark begin learning from input added after the upgrade. Worker
+replies enter memory while the bot owns the worker thread.
+
+One service-wide runner schedules memory updates. Restart recovery leaves a run pending when it
+cannot load the thread records so a later pass can retry while other bots proceed.
 
 The thread shares the same runtime trust boundary as other bot threads. The service validates
-changes within the memory directory against its snapshot and regenerates the index. If the user
+changes within the memory directory against its snapshot and regenerates the index. A missing
+snapshot leaves the memory directory as it is and records a failed run. If the user
 or the main bot updates Instructions during a run, that write becomes the version the service
 restores if the file is subsequently changed by the memory thread.
+
+Entry frontmatter follows the Claude Code format with top-level `name` and `description` and a
+`metadata.type` of `user`, `feedback`, `project`, or `reference`. Entry bodies can link to
+related files with `[[file-stem]]`. Forgetting removes an entry or the relevant passage.
 
 ### The wake packet
 

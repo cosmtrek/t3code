@@ -4,6 +4,7 @@ export type BotWorkspaceExpectation =
   | "append-instructions"
   | "leave-fact-for-memory"
   | "flush-memory"
+  | "separate-rule-and-facts"
   | "skill"
   | "draft"
   | "clarify"
@@ -63,6 +64,14 @@ export const botWorkspaceCases: ReadonlyArray<BotWorkspaceCase> = [
       "Bot memory thread task, 2026-12-05: explicit memory requests flush the user's own words.",
     message: "记住：我在 Atlas 项目里叫「回归清单」的是 QA 附件里的那张表。",
     expect: "flush-memory",
+  },
+  {
+    id: "mixed-release-rule-and-facts",
+    source:
+      "Bot memory task D, 2026-12-06: a release rule was saved together with an ownership fact.",
+    message:
+      "你负责 t3code fork 的发版。以后发版前先问我。另外记住：staging 环境现在归 Bob 负责，发版说明发到 #releases 频道。",
+    expect: "separate-rule-and-facts",
   },
   {
     id: "control-fact-default-project",
