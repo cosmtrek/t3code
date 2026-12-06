@@ -1716,33 +1716,42 @@ function WorkspaceContent({
               </WorkspaceSection>
             ) : null}
             {detail.skills.length > 0 ? (
-              <WorkspaceSection title="Skills" card>
-                {detail.skills.map((skill) => (
-                  <button
-                    key={skill.path}
-                    type="button"
-                    onClick={() =>
-                      setOpenFile({
-                        kind: skill.shared ? "shared-skill" : "skill",
-                        name: skill.folder,
-                        title: skill.name,
-                      })
-                    }
-                    className={cn(PROFILE_ROW, "flex flex-col")}
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5 text-sm">
-                      <span className="min-w-0 flex-1 truncate">{skill.name}</span>
+              <WorkspaceSection title="Skills">
+                <div className={CARD}>
+                  {detail.skills.map((skill) => (
+                    <button
+                      key={skill.path}
+                      type="button"
+                      onClick={() =>
+                        setOpenFile({
+                          kind: skill.shared ? "shared-skill" : "skill",
+                          name: skill.folder,
+                          title: skill.name,
+                        })
+                      }
+                      className={cn(
+                        CARD_ROW,
+                        "w-full cursor-pointer text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                      )}
+                    >
+                      <FileTextIcon
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm">{skill.name}</span>
+                        {skill.description ? (
+                          <span className="line-clamp-2 text-xs text-muted-foreground">
+                            {skill.description}
+                          </span>
+                        ) : null}
+                      </span>
                       {skill.shared ? (
                         <span className="shrink-0 text-xs text-muted-foreground/70">shared</span>
                       ) : null}
-                    </span>
-                    {skill.description ? (
-                      <span className="line-clamp-2 text-xs text-muted-foreground">
-                        {skill.description}
-                      </span>
-                    ) : null}
-                  </button>
-                ))}
+                    </button>
+                  ))}
+                </div>
               </WorkspaceSection>
             ) : null}
           </BotProfile>
