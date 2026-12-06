@@ -46,8 +46,8 @@ t3bot lark send <conversation> [--reply-to <message>] -
 - One rule for every kind: `t3bot <instance> <operation>`. A later `exec` instance reads
   `t3bot gh pr view 12`, an `mcp` one `t3bot notion call search -`. The kind never appears in a
   command.
-- Core command names (`help`, `say`, `workspace`, `role`, `item`, `routine`, `memory`, `thread`)
-  are reserved, and so is `chat`. An instance whose id is taken is shown as down with that reason
+- Core command names (`help`, `say`, `workspace`, `instructions`, `item`, `routine`, `memory`,
+  `thread`) are reserved, and so is `chat`. An instance whose id is taken is shown as down with that reason
   and gets no command. `t3bot chat …` answers with the instances to use instead, so a bot with an
   old skill corrects itself.
 - `help` is the core help followed by one block per instance the bot has on. The packet gets one
