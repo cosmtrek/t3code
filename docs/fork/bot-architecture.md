@@ -255,9 +255,10 @@ One service-wide runner schedules memory updates. Restart recovery leaves a run 
 cannot load the thread records so a later pass can retry while other bots proceed.
 
 The thread shares the same runtime trust boundary as other bot threads. The service validates
-changes within the memory directory against its snapshot and regenerates the index. A missing
-snapshot leaves the memory directory as it is and records a failed run. If the user
-or the main bot updates Instructions during a run, that write becomes the version the service
+changes within the memory directory against its snapshot and regenerates the index. A flush whose
+every edit is rejected keeps the user's words queued and retries with backoff a few times before
+giving them up. A missing snapshot leaves the memory directory as it is and records a failed run.
+If the user or the main bot updates Instructions during a run, that write becomes the version the service
 restores if the file is subsequently changed by the memory thread.
 
 Entry frontmatter follows the Claude Code format with top-level `name` and `description` and a

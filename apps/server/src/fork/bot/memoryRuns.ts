@@ -35,6 +35,7 @@ import {
 
 const RUN_TIMEOUT = 20 * 60_000;
 const INITIAL_BACKOFF = 30 * 60_000;
+const FLUSH_RETRIES = 3;
 const MAX_BACKOFF = 6 * 60 * 60_000;
 const TERMINAL = new Set<string>(TERMINAL_RUN_STATUSES);
 
@@ -184,7 +185,14 @@ const finish = Effect.fn("ForkBot.finishMemory")(function* (
         validation = { failed: failed || !snapshotExists, changes };
         yield* store.writeMemoryState(botId, { run: { ...run, validation } });
       }
-      const { changes, failed: runFailed } = validation;
+      const { changes } = validation;
+      // A flush whose every edit was rejected kept none of the user's words; retry it a few times.
+      const flushRejected =
+        run.source === "flush" &&
+        (state.failures ?? 0) < FLUSH_RETRIES &&
+        changes.some((change) => change.restored && change.file !== "../instructions.md") &&
+        changes.every((change) => change.restored);
+      const runFailed = validation.failed || flushRejected;
       if (snapshotExists && runFailed) {
         yield* io("restore-memory", () => restoreMemorySnapshot(snapshot, base));
       } else if (!runFailed) {

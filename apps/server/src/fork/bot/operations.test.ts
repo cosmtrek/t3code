@@ -4672,6 +4672,48 @@ describe("bot memory runs", () => {
     ),
   );
 
+  it.effect("retries a flush whose every edit was rejected, then gives it up", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        yield* setLocalTime(5, 1, 0);
+        h.memoryEnabled = true;
+        const { botId } = yield* h.bot.createBot({ name: "Rejected", modelSelection: MODEL });
+        const file = NodePath.join(
+          h.runtime.files.memory.memoryPath(h.runtime.botsDir, botId),
+          "bad.md",
+        );
+        h.waitMemory = () =>
+          Effect.promise(() => NodeFSP.writeFile(file, "No frontmatter.")).pipe(
+            Effect.as("completed" as const),
+          );
+        yield* flush(h, botId, "Remember that Atlas owns QA.");
+        yield* h.drainMemory;
+        const store = h.runtime.existingStore()!;
+        expect((yield* store.getMemoryState(botId))?.state.lastRun).toMatchObject({ failed: true });
+        expect((yield* store.memoryBatch(botId, 0)).inputs).toHaveLength(1);
+        expect(
+          yield* Effect.promise(() =>
+            NodeFSP.stat(file).then(
+              () => true,
+              () => false,
+            ),
+          ),
+        ).toBe(false);
+        for (const wait of [30, 60, 120]) {
+          yield* TestClock.adjust(wait * 60_000);
+          yield* h.bot.fireDueRoutines();
+          yield* h.drainMemory;
+        }
+        expect(h.runs).toHaveLength(4);
+        expect((yield* store.getMemoryState(botId))?.state.lastRun).toMatchObject({
+          failed: false,
+          changed: 0,
+        });
+        expect((yield* store.memoryBatch(botId, 0)).inputs).toEqual([]);
+      }),
+    ),
+  );
+
   it.effect("ignores memory thread events and tracks the configured model independently", () =>
     withHarness((h) =>
       Effect.gen(function* () {
