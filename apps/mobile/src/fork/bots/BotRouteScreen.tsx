@@ -284,46 +284,20 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
         subtitle={subtitle}
         onBack={layout.usesSplitView ? undefined : returnToList}
         actions={[
+          ...(workThreadId === null
+            ? []
+            : [
+                {
+                  accessibilityLabel: "Work thread",
+                  icon: "arrow.up.right.square" as const,
+                  onPress: () => openThread(workThreadId),
+                },
+              ]),
           {
             accessibilityLabel: "Workspace",
-            icon: "square.grid.2x2",
+            icon: "sidebar.right",
             onPress: () =>
               openWorkspace({ environmentId, botId }, () => setWorkspaceInspector(true)),
-          },
-        ]}
-        menus={[
-          {
-            title: "Bot actions",
-            icon: "ellipsis",
-            items: [
-              ...(workThreadId === null
-                ? []
-                : [
-                    {
-                      id: "work-thread",
-                      title: "Work thread",
-                      icon: "arrow.up.right.square",
-                      onPress: () => openThread(workThreadId),
-                    },
-                  ]),
-              ...(data
-                ? [
-                    data.bot.paused
-                      ? {
-                          id: "resume",
-                          title: "Resume",
-                          icon: "play",
-                          onPress: () => setPaused(false),
-                        }
-                      : {
-                          id: "pause",
-                          title: "Pause",
-                          icon: "pause",
-                          onPress: () => setPaused(true),
-                        },
-                  ]
-                : []),
-            ],
           },
         ]}
       />
