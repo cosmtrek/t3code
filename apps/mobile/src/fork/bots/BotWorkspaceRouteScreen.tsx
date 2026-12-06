@@ -182,9 +182,7 @@ export function BotWorkspaceFileRouteScreen({ route }: StaticScreenProps<BotWork
       {resource.data ? (
         kind !== "memory" || /\.md$/i.test(name) ? (
           <SelectableMarkdownText
-            markdown={
-              kind === "memory" ? maskMarkdownFrontmatter(resource.data.text) : resource.data.text
-            }
+            markdown={maskMarkdownFrontmatter(resource.data.text)}
             textStyle={nativeTextStyle}
             onLinkPress={(href) => {
               if (kind === "memory" && name === BOT_MEMORY_INDEX) {

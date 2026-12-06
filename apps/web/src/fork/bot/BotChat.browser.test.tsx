@@ -362,7 +362,7 @@ it("pauses and applies changes in folding Settings", async () => {
   });
 
   const left = screen.getByText("Name", { exact: true }).element().getBoundingClientRect().left;
-  const role = screen.getByText("Tell this bot its role in chat.");
+  const role = screen.getByText("Give this bot instructions in chat.");
   const title = screen.getByText("Settings", { exact: true });
   const permission = screen.getByText("Permission mode", { exact: true });
   for (const text of [role, title, permission]) {
@@ -1175,7 +1175,10 @@ it("opens the memory index and follows an entry link from the Profile", async ()
       return { name: "MEMORY.md", text: "# Memory\n\n- [Release setup](release.md) — CI facts" };
     }
     if (path === `/bots/file?botId=${botId}&kind=memory&name=release.md`) {
-      return { name: "release.md", text: "Builds run on Node 26." };
+      return {
+        name: "release.md",
+        text: "---\nname: Release setup\ndescription: CI facts\nmetadata:\n  type: project\n---\nBuilds run on Node 26.",
+      };
     }
     return request(environment, path, options);
   });
@@ -1191,11 +1194,11 @@ it("opens the memory index and follows an entry link from the Profile", async ()
   }
   await screen.getByRole("tab", { name: "Profile" }).click();
   await screen.getByRole("button", { name: /Memory 2 files · updated/ }).click();
-  await expect.element(screen.getByRole("dialog", { name: "Memory" })).toBeVisible();
+  await expect.element(page.getByRole("dialog", { name: "Memory" })).toBeVisible();
   await page.getByRole("link").filter({ hasText: "release.md" }).click();
-  await expect
-    .element(screen.getByRole("dialog", { name: "release.md" }))
-    .toHaveTextContent("Builds run on Node 26.");
+  const entry = page.getByRole("dialog", { name: "release.md" });
+  await expect.poll(() => entry.element().textContent).toContain("Builds run on Node 26.");
+  expect(entry.element().textContent).not.toContain("CI facts");
 });
 
 it("shows Instructions, Connectors and Routines and hides empty Memory", async () => {

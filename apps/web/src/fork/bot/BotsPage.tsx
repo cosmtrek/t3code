@@ -1,3 +1,4 @@
+import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -2049,7 +2050,7 @@ function WorkspaceFileDialog({
           {resource.data ? (
             /\.md$/i.test(name) ? (
               <ChatMarkdown
-                text={resource.data.text}
+                text={maskMarkdownFrontmatter(resource.data.text)}
                 cwd={isMemoryIndex ? memoryPath : undefined}
                 onOpenFileInPanel={
                   isMemoryIndex
@@ -2795,7 +2796,10 @@ function MemoryThreadLink({
     <button
       type="button"
       {...trigger((intent) => onOpen(ref, intent))}
-      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      className={cn(
+        CARD_ROW,
+        "w-full cursor-pointer text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+      )}
     >
       <MessageSquareIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="min-w-0">
