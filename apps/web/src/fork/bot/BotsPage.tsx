@@ -179,6 +179,7 @@ import {
   isBotWorkspaceThreadWorking,
   BOT_MEMORY_INDEX,
   botMemoryEntryName,
+  botMemoryIndexBody,
   botWorkspaceFilePath,
   botScheduleLabel,
   enabledBotConnectors,
@@ -2050,7 +2051,11 @@ function WorkspaceFileDialog({
           {resource.data ? (
             /\.md$/i.test(name) ? (
               <ChatMarkdown
-                text={maskMarkdownFrontmatter(resource.data.text)}
+                text={
+                  isMemoryIndex
+                    ? botMemoryIndexBody(resource.data.text)
+                    : maskMarkdownFrontmatter(resource.data.text)
+                }
                 cwd={isMemoryIndex ? memoryPath : undefined}
                 onOpenFileInPanel={
                   isMemoryIndex

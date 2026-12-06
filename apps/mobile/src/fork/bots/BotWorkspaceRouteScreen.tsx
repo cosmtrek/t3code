@@ -11,6 +11,7 @@ import {
   botWorkspaceThreadState,
   BOT_MEMORY_INDEX,
   botMemoryEntryName,
+  botMemoryIndexBody,
   botWorkspaceFilePath,
   canReopenBotItem,
   botScheduleLabel,
@@ -182,7 +183,11 @@ export function BotWorkspaceFileRouteScreen({ route }: StaticScreenProps<BotWork
       {resource.data ? (
         kind !== "memory" || /\.md$/i.test(name) ? (
           <SelectableMarkdownText
-            markdown={maskMarkdownFrontmatter(resource.data.text)}
+            markdown={
+              kind === "memory" && name === BOT_MEMORY_INDEX
+                ? botMemoryIndexBody(resource.data.text)
+                : maskMarkdownFrontmatter(resource.data.text)
+            }
             textStyle={nativeTextStyle}
             onLinkPress={(href) => {
               if (kind === "memory" && name === BOT_MEMORY_INDEX) {

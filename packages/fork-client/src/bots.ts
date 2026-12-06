@@ -482,6 +482,11 @@ export function botScheduleLabel(schedule: BotWorkspace["routines"][number]["sch
 
 export const BOT_MEMORY_INDEX = "MEMORY.md";
 
+/** The index as a viewer shows it: its viewer already titles it, so the leading heading goes. */
+export function botMemoryIndexBody(text: string): string {
+  return text.replace(/^\s*# [^\n]*\n+/, "");
+}
+
 export function botMemoryEntryName(path: string | null) {
   return path !== null && /^[^./\\][^/\\]*\.md$/i.test(path) && path !== BOT_MEMORY_INDEX
     ? path
