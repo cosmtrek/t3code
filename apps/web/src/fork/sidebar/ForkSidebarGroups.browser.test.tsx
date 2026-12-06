@@ -285,6 +285,33 @@ it("narrows bots and inbox to the environments of the chosen projects", async ()
   await expect.element(screen.getByRole("button", { name: /^Inbox/ })).not.toBeInTheDocument();
 });
 
+it("offers no drag while a project scope hides another environment's bots", async () => {
+  setup();
+  vi.mocked(useInboxOverviews).mockReturnValue([]);
+  const other = EnvironmentId.make("other-environment");
+  const listings = [
+    {
+      environmentId,
+      label: "Remote machine",
+      bots: [bot, { ...bot, id: "second", name: "Second watcher" }],
+    },
+    { environmentId: other, label: "Other machine", bots: [{ ...bot, name: "Other watcher" }] },
+  ];
+  await using screen = await render(
+    <ForkSidebarGroups
+      bots={listings}
+      projectScope={[{ memberProjectRefs: [{ environmentId }] }]}
+    />,
+  );
+  await expect.element(screen.getByRole("button", { name: /Second watcher/ })).toBeVisible();
+  expect(
+    screen
+      .getByRole("button", { name: /(Release|Second) watcher/ })
+      .elements()
+      .map((element) => element.getAttribute("aria-roledescription")),
+  ).toEqual([null, null]);
+});
+
 it("opens a clicked bot and optimistically drags bots across environments", async () => {
   setup();
   vi.mocked(useInboxOverviews).mockReturnValue([]);

@@ -151,7 +151,16 @@ export function ForkSidebarGroups({
   const shownBots = bots.filter((listing) => inScope(listing.environmentId));
   return (
     <ul role="presentation" className="mb-2 flex flex-col">
-      {shownBots.length > 0 ? <BotsGroup listings={shownBots} /> : null}
+      {shownBots.length > 0 ? (
+        <BotsGroup
+          listings={shownBots}
+          // Positions are one order across every environment; reordering a subset would
+          // renumber it over the hidden bots' slots.
+          scoped={bots.some(
+            (listing) => listing.bots.length > 0 && !inScope(listing.environmentId),
+          )}
+        />
+      ) : null}
       <InboxGroup inScope={inScope} />
     </ul>
   );
@@ -560,7 +569,13 @@ function BotRow({
   );
 }
 
-function BotsGroup({ listings }: { readonly listings: ReadonlyArray<EnvironmentBots> }) {
+function BotsGroup({
+  listings,
+  scoped,
+}: {
+  readonly listings: ReadonlyArray<EnvironmentBots>;
+  readonly scoped: boolean;
+}) {
   const navigate = useNavigate();
   const closeMobile = useCloseMobileSidebar();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -598,6 +613,7 @@ function BotsGroup({ listings }: { readonly listings: ReadonlyArray<EnvironmentB
   const canReorder =
     rows.length > 1 &&
     pendingOrder === null &&
+    !scoped &&
     listings.every(
       ({ environmentId, bots }) => bots.length === 0 || allowedEnvironments.has(environmentId),
     );
