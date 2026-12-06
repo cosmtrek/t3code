@@ -1,4 +1,5 @@
 import { parseMarkdownFileLink } from "@t3tools/shared/markdownLinks";
+import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -181,7 +182,9 @@ export function BotWorkspaceFileRouteScreen({ route }: StaticScreenProps<BotWork
       {resource.data ? (
         kind !== "memory" || /\.md$/i.test(name) ? (
           <SelectableMarkdownText
-            markdown={resource.data.text}
+            markdown={
+              kind === "memory" ? maskMarkdownFrontmatter(resource.data.text) : resource.data.text
+            }
             textStyle={nativeTextStyle}
             onLinkPress={(href) => {
               if (kind === "memory" && name === BOT_MEMORY_INDEX) {
