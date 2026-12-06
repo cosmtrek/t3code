@@ -58,9 +58,9 @@ function metadata(
 
 function renderIndex(entries: ReadonlyArray<MemoryEntry>) {
   let index = INDEX_HEADER;
-  let bytes = Buffer.byteLength(index);
-  let withRoomForNotice = index;
-  const omissionBytes = Buffer.byteLength(TRUNCATED);
+  // Room for the notice is always kept, so a line that does not fit is skipped, not the rest.
+  let room = INDEX_BYTES - Buffer.byteLength(index) - Buffer.byteLength(TRUNCATED);
+  let omitted = false;
   for (const [type, heading] of GROUPS) {
     let prefix = `\n## ${heading}\n\n`;
     for (const entry of entries) {
@@ -68,18 +68,16 @@ function renderIndex(entries: ReadonlyArray<MemoryEntry>) {
       // oxlint-disable-next-line t3code/no-em-dash-copy -- The memory index format uses this separator.
       const line = `${prefix}- [${markdownText(entry.name)}](${markdownLink(entry.file)}) — ${markdownText(entry.description)}\n`;
       const lineBytes = Buffer.byteLength(line);
-      if (bytes + lineBytes > INDEX_BYTES) {
-        return (bytes + omissionBytes <= INDEX_BYTES ? index : withRoomForNotice) + TRUNCATED;
-      }
-      if (bytes + omissionBytes <= INDEX_BYTES) {
-        withRoomForNotice = index;
+      if (lineBytes > room) {
+        omitted = true;
+        continue;
       }
       index += line;
-      bytes += lineBytes;
+      room -= lineBytes;
       prefix = "";
     }
   }
-  return index;
+  return omitted ? index + TRUNCATED : index;
 }
 
 const memoryDocument = (

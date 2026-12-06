@@ -4151,6 +4151,30 @@ describe("bot workspace", () => {
     ),
   );
 
+  it.effect("keeps later index entries when one description is too long to fit", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const { files, botsDir } = h.runtime;
+        const path = files.memory.memoryPath(botsDir, botId);
+        const fs = yield* FileSystem.FileSystem;
+        const entry = (name: string, description: string) =>
+          `---\nname: ${name}\ndescription: ${description}\nmetadata:\n  type: project\n---\nBody`;
+        yield* fs.writeFileString(
+          NodePath.join(path, "a-long.md"),
+          entry("Long", "x".repeat(13_000)),
+        );
+        yield* fs.writeFileString(NodePath.join(path, "b-short.md"), entry("Short", "Fits"));
+        yield* files.memory.writeIndex(botsDir, botId);
+        const index = yield* fs.readFileString(NodePath.join(path, "MEMORY.md"));
+        expect(index).toContain("[Short](b-short.md)");
+        expect(index).not.toContain("[Long]");
+        expect(index).toContain("More files are available in the memory directory.");
+        expect(Buffer.byteLength(index)).toBeLessThanOrEqual(12 * 1024);
+      }),
+    ),
+  );
+
   it.effect("deletes the bot's work thread when deleting a bot, leaving owned threads intact", () =>
     withHarness((h) =>
       Effect.gen(function* () {
