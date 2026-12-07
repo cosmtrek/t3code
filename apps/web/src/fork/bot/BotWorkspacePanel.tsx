@@ -3,14 +3,20 @@ import { DraftId } from "../../composerDraftStore";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import type { BotWorkspaceTab } from "@t3tools/fork-client/bots";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import {
   ExternalLinkIcon,
   FileTextIcon,
   MessageSquareIcon,
   CircleUserRoundIcon,
   ListTodoIcon,
-  XIcon,
 } from "lucide-react";
 import { isHostPath } from "@t3tools/shared/path";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
@@ -36,16 +42,65 @@ import {
 } from "./botWorkspaceStore";
 import { EmbeddedThreadChat } from "../EmbeddedThreadChat";
 import { useNavigate } from "@tanstack/react-router";
-import { Tooltip, TooltipTrigger, TooltipPopup } from "../../components/ui/tooltip";
+import { PanelTabCloseButton } from "../../components/ui/panel-tab-close-button";
+import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
 import { ScrollArea } from "../../components/ui/scroll-area";
 
-// Matches the chat right panel's tabs so both panels share one header look.
-const TAB_CLASS =
-  "flex h-6 shrink-0 items-center gap-1.5 rounded-md pl-1.5 text-xs transition-colors duration-120";
-const tabStateClass = (active: boolean) =>
-  active
-    ? "bg-foreground/8 text-foreground"
-    : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground";
+// Mirrors RightPanelTab: the icon turns into the close button on hover, middle-click closes.
+function BotTab(props: {
+  readonly active: boolean;
+  readonly icon: ReactNode;
+  readonly title: string;
+  readonly tooltip?: string;
+  readonly closeLabel?: string;
+  readonly onSelect: () => void;
+  readonly onClose?: () => void;
+}) {
+  const { onClose } = props;
+  const preventMiddleButtonDefault = (event: ReactMouseEvent) => {
+    if (onClose && event.button === 1) event.preventDefault();
+  };
+  return (
+    <div
+      onMouseDown={preventMiddleButtonDefault}
+      onMouseUp={preventMiddleButtonDefault}
+      onAuxClick={(event) => {
+        if (!onClose || event.button !== 1) return;
+        event.preventDefault();
+        onClose();
+      }}
+      className={cn(
+        "group/tab relative isolate flex h-6 max-w-36 shrink-0 items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs",
+        props.active
+          ? "bg-accent text-foreground"
+          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+      )}
+    >
+      {onClose ? (
+        <PanelTabCloseButton label={props.closeLabel ?? `Close ${props.title}`} onClick={onClose}>
+          {props.icon}
+        </PanelTabCloseButton>
+      ) : (
+        <span className="flex size-4 shrink-0 items-center justify-center">{props.icon}</span>
+      )}
+      <SharedTooltipTrigger
+        render={
+          <button
+            type="button"
+            role="tab"
+            aria-selected={props.active}
+            tabIndex={props.active ? 0 : -1}
+            onClick={props.onSelect}
+            className="flex min-w-0 cursor-pointer items-center before:absolute before:inset-0 before:-z-10 before:rounded-md"
+          >
+            <span className="truncate">{props.title}</span>
+          </button>
+        }
+        label={props.tooltip ?? props.title}
+      />
+    </div>
+  );
+}
 
 // A vertical mouse wheel scrolls the tab strip sideways; trackpad swipes stay native.
 function attachTabStrip(root: HTMLDivElement | null) {
@@ -266,75 +321,36 @@ export function BotWorkspacePanel(props: {
             }}
             className="flex h-full w-max items-center gap-1 [-webkit-app-region:no-drag]"
           >
-            {PAGES.map(({ id, label, Icon }) => {
-              const active = pageSelected && page === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  tabIndex={active ? 0 : -1}
-                  onClick={() => props.files.showPage(id)}
-                  className={cn(TAB_CLASS, "cursor-pointer pr-2", tabStateClass(active))}
-                >
-                  <Icon aria-hidden className="size-3.5 shrink-0" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
+            {PAGES.map(({ id, label, Icon }) => (
+              <BotTab
+                key={id}
+                active={pageSelected && page === id}
+                icon={<Icon aria-hidden className="size-3" />}
+                title={label}
+                onSelect={() => props.files.showPage(id)}
+              />
+            ))}
             {files.map((file) => (
-              <div
+              <BotTab
                 key={file.id}
-                className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(selected?.id === file.id))}
-              >
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={selected?.id === file.id}
-                        tabIndex={selected?.id === file.id ? 0 : -1}
-                        onClick={() => props.files.select(file.id)}
-                        className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
-                      />
-                    }
-                  >
-                    <FileTextIcon aria-hidden className="size-3.5 shrink-0" />
-                    <span className="truncate">{file.relativePath.split(/[\\/]/).at(-1)}</span>
-                  </TooltipTrigger>
-                  <TooltipPopup>{file.relativePath}</TooltipPopup>
-                </Tooltip>
-                <IconAction
-                  label={`Close ${file.relativePath}`}
-                  onClick={() => props.onCloseFile(file.id)}
-                >
-                  <XIcon />
-                </IconAction>
-              </div>
+                active={selected?.id === file.id}
+                icon={<FileTextIcon aria-hidden className="size-3" />}
+                title={file.relativePath.split(/[\\/]/).at(-1) ?? file.relativePath}
+                tooltip={file.relativePath}
+                closeLabel={`Close ${file.relativePath}`}
+                onSelect={() => props.files.select(file.id)}
+                onClose={() => props.onCloseFile(file.id)}
+              />
             ))}
             {threadTab ? (
-              <div
-                className={cn(TAB_CLASS, "gap-0.5 pr-0.5", tabStateClass(activeThread !== null))}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeThread !== null}
-                  tabIndex={activeThread ? 0 : -1}
-                  onClick={props.files.selectThread}
-                  className="flex max-w-36 cursor-pointer items-center gap-1.5 truncate"
-                >
-                  <MessageSquareIcon aria-hidden className="size-3.5 shrink-0" />
-                  <span className="truncate">
-                    {linked ? linkedThreadTitle(linked, linked.label) : thread?.title || "Thread"}
-                  </span>
-                </button>
-                <IconAction label="Close thread tab" onClick={props.files.closeThread}>
-                  <XIcon />
-                </IconAction>
-              </div>
+              <BotTab
+                active={activeThread !== null}
+                icon={<MessageSquareIcon aria-hidden className="size-3" />}
+                title={linked ? linkedThreadTitle(linked, linked.label) : thread?.title || "Thread"}
+                closeLabel="Close thread tab"
+                onSelect={props.files.selectThread}
+                onClose={props.files.closeThread}
+              />
             ) : null}
           </div>
         </ScrollArea>
