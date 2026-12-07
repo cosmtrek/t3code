@@ -662,12 +662,15 @@ export function shortLink(link: string): string {
 /** One message of a forwarded chat; `card` holds the body of a card the adapter flattened. */
 export interface ForwardEntry {
   readonly author: string;
+  readonly time: string | null;
   readonly text: string;
   readonly card: string | null;
 }
 
 const FORWARD_SUMMARY = /^(?:合并转发|Forwarded)/;
-const FORWARD_SPEAKER = /^([^\s:：][^:：\n]{0,39})[:：](?!\/\/) ?(.*)$/;
+/** `Name: text`, or `Name 16:30: text` when the adapter keeps each message's send time. */
+const FORWARD_SPEAKER =
+  /^([^\s:：][^:：\n]{0,39}?)(?:\s+((?:\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,2})?\s+)?\d{1,2}:\d{2}(?::\d{2})?))?[:：](?!\/\/) ?(.*)$/;
 const FORWARD_INDENT = /^[ \t　]{1,2}/;
 const CARD_MARK = /^\[(?:卡片|Card)\]\s*/;
 /** A card message's summary, as the adapter marks it. */
@@ -683,20 +686,21 @@ const MIN_REPEATED_PREVIEW = 8;
  */
 export function forwardEntries(summary: string, text: string): ReadonlyArray<ForwardEntry> | null {
   if (!FORWARD_SUMMARY.test(summary)) return null;
-  const entries: Array<{ author: string; lines: string[] }> = [];
+  const entries: Array<{ author: string; time: string | null; lines: string[] }> = [];
   for (const line of text.trim().split("\n")) {
     const speaker = FORWARD_INDENT.test(line) ? null : FORWARD_SPEAKER.exec(line);
-    if (speaker) entries.push({ author: speaker[1]!.trim(), lines: [speaker[2]!] });
-    else if (entries.length === 0) return null;
+    if (speaker) {
+      entries.push({ author: speaker[1]!.trim(), time: speaker[2] ?? null, lines: [speaker[3]!] });
+    } else if (entries.length === 0) return null;
     else entries.at(-1)!.lines.push(line.replace(FORWARD_INDENT, ""));
   }
   if (entries.length === 0) return null;
-  return entries.map(({ author, lines }) => {
+  return entries.map(({ author, time, lines }) => {
     const body = lines.join("\n").trim();
     const card = CARD_MARK.exec(body);
     return card
-      ? { author, text: "", card: cardText(body.slice(card[0].length)) }
-      : { author, text: body, card: null };
+      ? { author, time, text: "", card: cardText(body.slice(card[0].length)) }
+      : { author, time, text: body, card: null };
   });
 }
 

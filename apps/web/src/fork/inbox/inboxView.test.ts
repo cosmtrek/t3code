@@ -490,9 +490,22 @@ describe("forwardEntries", () => {
       "  这些不是问题",
     ].join("\n");
     expect(forwardEntries("合并转发 · Review 共3条", text)).toEqual([
-      { author: "黄钟涛", text: "@Mew 过一下代码\nhttps://example.com/review/1", card: null },
-      { author: "Mew", text: "任务已完成", card: null },
-      { author: "黄钟涛", text: "第一行\n\n这些不是问题", card: null },
+      {
+        author: "黄钟涛",
+        time: null,
+        text: "@Mew 过一下代码\nhttps://example.com/review/1",
+        card: null,
+      },
+      { author: "Mew", time: null, text: "任务已完成", card: null },
+      { author: "黄钟涛", time: null, text: "第一行\n\n这些不是问题", card: null },
+    ]);
+  });
+
+  it("keeps each message's send time out of the speaker's name", () => {
+    const text = ["李远方 16:30: [图片]", "董鑫功 12-04 17:03: 你先试下：a.ts:1"].join("\n");
+    expect(forwardEntries("合并转发 · XAgent 共2条", text)).toEqual([
+      { author: "李远方", time: "16:30", text: "[图片]", card: null },
+      { author: "董鑫功", time: "12-04 17:03", text: "你先试下：a.ts:1", card: null },
     ]);
   });
 
@@ -506,10 +519,11 @@ describe("forwardEntries", () => {
     expect(forwardEntries("合并转发 · Review 共2条", text)).toEqual([
       {
         author: "Mew",
+        time: null,
         text: "",
         card: "代码审查 需修改。 MR !2887 审的是 v7。 位置 问题 a.ts:147 不会结束等待。",
       },
-      { author: "Mew", text: "", card: "收到，这几项我不再跟进。" },
+      { author: "Mew", time: null, text: "", card: "收到，这几项我不再跟进。" },
     ]);
   });
 

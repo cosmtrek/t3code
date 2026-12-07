@@ -366,6 +366,9 @@ function ForwardedMessages({
         // oxlint-disable-next-line react/no-array-index-key -- entries are positional and never reorder
         <li key={index} className="min-w-0 whitespace-pre-wrap wrap-anywhere">
           <span className="font-medium text-foreground">{entry.author}</span>
+          {entry.time ? (
+            <span className="ms-1.5 text-xs text-muted-foreground tabular-nums">{entry.time}</span>
+          ) : null}
           {entry.card === null ? (
             <span className="text-muted-foreground">
               {": "}
