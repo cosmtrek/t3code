@@ -39,7 +39,7 @@ flowchart TB
   web -->|media ticket| routes
   inbox -->|"1: launchThread"| svc
   svc -->|"2: thread events, shells"| inbox
-  cli -->|"3: draft.md"| state
+  cli -->|"3: t3inbox"| routes
   inbox <-->|HTTP + SSE| adapter <--> im
 ```
 
@@ -49,8 +49,8 @@ flowchart TB
 - **The core does not know the inbox exists.** There are three touchpoints:
   1. The inbox starts an ordinary thread with `ThreadMessageIntake.launchThread`.
   2. It follows `streamDomainEvents` for run, archive, and delete events, and reads
-     `getThreadShell` and `getThreadRecords` when it fetches.
-  3. The agent reports back through files in the thread's context folder.
+     `getThreadShell` when it fetches.
+  3. The agent reads new chat messages and sends through the delegation-scoped Inbox CLI.
 - **No WebSocket RPC, no contracts.** Plain HTTP routes keep upstream syncs cheap. Because of
   this, the inbox has no shared client types and no MCP tools, and only web and desktop have a
   UI. Mobile could use the same routes and the same media ticket.
@@ -136,14 +136,16 @@ one of them:
 - **Delegations** are T3 Code's. A delegation is a set of messages handed to a thread: a message
   and its replies (`chain`), or a message through a later one (`range`, fixed when delegated).
   Its id hashes the channel, conversation, and first message, so delegating the same messages
-  again is the same delegation with a new thread. Threads, drafts, and whether the
+  again is the same delegation with a new thread. Threads, send previews, and whether the
   user saw the latest run belong to the delegation.
 
 Each new Agent thread gets a `t3inbox` command in its context folder. Its token scopes the command
 to that delegation and becomes invalid when the current thread is replaced. The command can read
-new conversation messages and preview a draft. The agent uses its provider's question tool to get
-approval, then sends the version it previewed. The server refuses a replaced draft or a draft
-that predates a message the user wrote in the conversation.
+new conversation messages and preview a reply received on stdin. Inbox stores the latest preview
+for the delegation. The agent copies the preview into its provider's question tool and sends the
+approved version. If the user wrote in the conversation after the preview, the send is refused.
+Inbox claims the preview before contacting the adapter. A claimed version stays unavailable
+for another send even when the adapter response or subsequent archive is incomplete.
 Open delegations get refreshed wrappers when the server starts. A delegation keeps its original
 conversation identity and reply rules even after the channel stops listing the conversation.
 
@@ -171,10 +173,9 @@ last looked. Each mark moves forward only and compares with one kind of time:
 
 The client reports reads; fetching never does, since polls and background tabs fetch too. A
 message that arrives while a conversation is open stays unread until the user acts on it again.
-The overview count includes unmuted unread DMs, unread mentions, and unsettled drafts, once per
-conversation. It also sends candidate conversations and their open follow-ups in `attention`.
-The sidebar applies the Inbox Needs you rule to those candidates and adds blocked Agent threads
-using live client state. It shows the first three, follow-ups first, then DMs, then mentions.
+The overview count includes unmuted unread DMs and unread mentions, once per conversation.
+It also sends those conversations in `attention`. The sidebar shows the first three, unread
+DMs first and then mentions, each newest first.
 
 The Unread view follows the chat app instead: a muted conversation shows there only when it
 mentions me, and the tab counts unread messages, using the adapter's `unreadCount` and 1 when it

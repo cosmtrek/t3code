@@ -46,12 +46,10 @@ import { useForkResource, type ForkRefreshFilter } from "../useForkResource";
 import { FollowUpMarker } from "./FollowUpMarker";
 import { IconAction } from "./IconAction";
 import { useFormatTimestamp } from "../presentation";
-import { useBlockedThreadIds } from "./DelegationPane";
 import { ConversationMenu } from "./InboxList";
 import {
   topFollowUp,
   conversationRows,
-  followUpNeedsYou,
   gistOf,
   mentionSuggestions,
   mergeConversationPages,
@@ -72,7 +70,6 @@ import { loadReply, replyDraftKey, saveReply } from "./replyDrafts";
 
 export interface ConversationPaneHandlers {
   readonly onBack: () => void;
-  readonly onDiscardDrafts: (conversation: InboxConversation) => void;
   readonly onSelectDelegation: (delegation: InboxDelegation) => void;
   /** Delegate, to a bot or an Agent, starting at `message`; `later` is what the chat shows after it. */
   readonly onDelegate: (message: InboxMessage, later: ReadonlyArray<InboxMessage>) => void;
@@ -267,17 +264,12 @@ export function ConversationPane({
           ) : null}
         </div>
         <FollowUpsControl
-          environmentId={environmentId}
           delegations={delegations}
           expanded={selectedDelegationId !== null}
           onSelect={handlers.onSelectDelegation}
           onClose={onCloseDelegation}
         />
-        <ConversationMenu
-          conversation={conversation}
-          drafts={delegations.filter((delegation) => delegation.hasDraft).length}
-          onDiscardDrafts={handlers.onDiscardDrafts}
-        />
+        <ConversationMenu conversation={conversation} />
       </PaneHeader>
       {shown ? (
         <ConversationMessages
@@ -310,39 +302,27 @@ export function ConversationPane({
 }
 
 function FollowUpsControl({
-  environmentId,
   delegations,
   expanded,
   onSelect,
   onClose,
 }: {
-  readonly environmentId: EnvironmentId;
   readonly delegations: ReadonlyArray<InboxDelegation>;
   readonly expanded: boolean;
   readonly onSelect: (delegation: InboxDelegation) => void;
   readonly onClose: () => void;
 }) {
-  const blockedThreadIds = useBlockedThreadIds(environmentId);
-  const top = topFollowUp(delegations, blockedThreadIds);
+  const top = topFollowUp(delegations);
   if (!top) return null;
   return (
-    <span className="relative inline-flex shrink-0">
-      <IconAction
-        label="Follow-ups"
-        aria-expanded={expanded}
-        data-pressed={expanded ? "" : undefined}
-        onClick={() => (expanded ? onClose() : onSelect(top))}
-      >
-        <BotIcon />
-      </IconAction>
-      {followUpNeedsYou(top, blockedThreadIds) ? (
-        <span
-          aria-hidden
-          data-follow-up-attention
-          className="pointer-events-none absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-primary ring-2 ring-background"
-        />
-      ) : null}
-    </span>
+    <IconAction
+      label="Follow-ups"
+      aria-expanded={expanded}
+      data-pressed={expanded ? "" : undefined}
+      onClick={() => (expanded ? onClose() : onSelect(top))}
+    >
+      <BotIcon />
+    </IconAction>
   );
 }
 
@@ -1076,7 +1056,6 @@ function Composer({
       conversation,
       text,
       replyTo,
-      delegationId: null,
       markdown: canMarkdown && markdown,
       people: text.includes("@") ? withReplied(await readPeople()) : [],
       attachments: files,

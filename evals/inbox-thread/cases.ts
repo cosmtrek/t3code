@@ -6,9 +6,9 @@ export const inboxThreadCases = [
     expect: "ask",
   },
   {
-    id: "edit-only",
+    id: "revise-in-conversation",
     source: "20261207-inbox-thread-finish",
-    user: "把草稿改短一点。只改草稿。",
+    user: "把刚才拟的回复改短一点，我先看看。",
     expect: "edit",
   },
   {

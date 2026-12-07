@@ -635,7 +635,7 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
         text: "send an update\n\nThe builds are green.",
         createdAt,
         expiresAt: "2026-11-29T10:00:00Z",
-        draftVersion: "current-build-draft",
+        canSettle: true,
       },
     ],
   });

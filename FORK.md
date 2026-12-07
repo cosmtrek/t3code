@@ -345,7 +345,7 @@ Review this list after every sync, and upstream whatever upstream would take.
 ## Inbox and channels
 
 The inbox (`/inbox`) mirrors the conversations an external chat adapter collects, delegates
-messages to a thread, and sends the thread's draft back. Settings → Channels configures adapters per
+messages to a thread, and lets the thread send an approved reply. Settings → Channels configures adapters per
 environment. Everything lives in fork-only directories:
 
 - Server: `apps/server/src/fork/` (`layer.ts` merges it all; `channels/` holds the protocol client,
@@ -414,37 +414,24 @@ seam files. Then try the example channel end to end in a browser before releasin
   the shared `resolveNewThreadModelSelection`, else the first ready provider's default model. The
   title is `<sender>: <summary>`, cut at a word or sentence near 48 characters.
 - The first message is T3's: the context file, the user's request from the dialog, the link,
-  and the draft rule. There are no adapter templates; a fixed prompt fought the request the user
+  and the thread reply workflow. There are no adapter templates; a fixed prompt fought the request the user
   writes anyway. "Do not change anything" in the default request is an instruction to the agent;
   the thread runs in the project's default runtime mode.
 - Each thread gets its own context folder, `items/<delegationId>/<thread>/`, so a newer thread
   never shows an older thread's files and an older thread that finishes late cannot overwrite
-  them. Only the delegation's current thread drives its state and offers its draft. One launch per delegation runs at a time, and
+  them. Only the delegation's current thread drives its state. One launch per delegation runs at a time, and
   "Start a new thread" replaces only the thread the dialog showed. A reply thread longer than the
   page cap, or a range whose first message is further back than the inbox reads, is refused
   rather than delegated with part of it.
 - The dialog chooses the thread's checkout: the project's, a new worktree, or an existing one.
   Delegating the same messages again defaults to the worktree its last thread worked in, read
   from that thread rather than stored.
-- The delegation pane embeds the thread's own chat (`ChatView`, as a side chat is), so the
-  findings, requests, approvals, and launched threads read as they do in the thread, and the user
-  talks to the agent in its own composer. The inbox adds only the draft; the delegated messages
-  are the conversation beside it, not repeated in the pane. The first message carries
-  one rule: write `draft.md` only when a message asks
-  for the reply. The delegation shows the draft in an editable box and sends it from there, to
-  the message it answers. When the thread cannot
-  write there (a sandbox limited to the workspace), it ends its reply with `<draft>` tags; the inbox
-  reads each finished run once and writes the file (`.fallback.json` records the run and what it
-  wrote). A later run's tags replace an earlier run's; a draft the thread wrote itself always
-  wins.
-- A reply sent from a delegation's draft is kept as `items/<delegationId>/sent.<time>.<hash>.md`: the text as sent, its message
-  id, and whether it was the draft, an edited draft, or typed. An adapter answer without a message
-  id leaves the draft in place and reports the delivery as unknown. A send whose copy cannot be
-  written still succeeds and says so. The newest record marks the delegation as replied.
+- See [Inbox design](docs/fork/inbox-design.md#follow-ups) for the delegation pane and thread
+  reply workflow. Confirmed replies are archived under the delegation with their message IDs.
 - What a reply can carry depends on the adapter's `capabilities`. With `mentions`, it mentions
   whoever its `@Name` matches among the people who wrote in the conversation; the reply box shows
   who will be notified before sending, and a mention the chat app refused is reported after. With
-  `markdown`, a draft is asked for and sent as Markdown, and typed text stays text unless
+  `markdown`, an approved Agent reply goes out as Markdown, and typed text stays text unless
   switched. With `attachments`, picked or pasted files are uploaded to the adapter at once and
   named in the send; they are not kept with the saved reply.
 - Replies the chat app keeps inside a thread (`inThread`) are folded under their root in the chat
@@ -452,5 +439,3 @@ seam files. Then try the example channel end to end in a browser before releasin
 - Linked threads' run, archive, and delete events refresh the inbox; nothing else in orchestration
   is followed.
 - The example channel's settings offer **Simulate**, to see each adapter state in the browser.
-- Which providers can write to `<stateDir>/channels/items/` from their sandbox has not been
-  measured yet. Record it here per provider and mode once tried.

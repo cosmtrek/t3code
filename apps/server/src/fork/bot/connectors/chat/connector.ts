@@ -20,7 +20,7 @@ import { InboxRuntime } from "../../../inbox/InboxRuntime.ts";
 import { requestMemory } from "../../memoryRuns.ts";
 import { BotRuntime } from "../../BotRuntime.ts";
 import { decode } from "../../operations.ts";
-import { connectorSettings, followUpKey } from "../../store.ts";
+import { connectorSettings } from "../../store.ts";
 import { textOf, toolError, type Action, type Connector, type Instance } from "../types.ts";
 import {
   channelName,
@@ -70,12 +70,10 @@ const help = (instance: Instance) => {
     `${pad(`${id} list [--query <name>]`)}recent conversations; each line starts with its id`,
     `  ${id} read <conversation> [--limit n] [--before <cursor>] [--root <message>]`,
     `${pad("")}newest messages, oldest first; --root reads one reply thread`,
-    `  ${id} draft <item> [--reply-to <message>] <text> | -`,
-    `${pad("")}writes an Inbox follow-up draft and asks before sending it`,
     `  ${id} send <conversation> [--reply-to <message>] <text> | -`,
     `${pad("")}sends as the user, in that message's thread with --reply-to;`,
     `${pad("")}@Name of someone in the conversation notifies them`,
-    `${pad("")}<conversation> is an id or an exact name`,
+    `${pad("")}<conversation> is an id or an exact name; open follow-ups always require approval`,
   ].join("\n");
 };
 
@@ -85,15 +83,15 @@ const brief: Connector["brief"] = (instance, settings) => {
   return [
     `- \`${id}\` is the user's chat app ${instance.name}: read it with \`${id} unread\`, \`${id} list\` and`,
     `  \`${id} read\`. Nobody there knows you exist: what you send with \`${id} send\` goes out as the`,
-    `  user, so send only what they would. Sending ${settings.permissions.send === "allow" ? "goes out at once" : "asks the user first"}.`,
+    `  user, so send only what they would. Outside follow-ups, sending ${settings.permissions.send === "allow" ? "goes out at once" : "asks the user first"}.`,
     "  A `followup.assigned` event gives you an item and its channel, conversation, anchor and scope. Read that context.",
-    `  For follow-ups use \`${id} draft <item>\`, never send directly. A draft always asks for approval.`,
-    "  When the user asks you to reply to the chat conversation, submit the reply with draft even if you also acknowledge them here.",
+    `  Use \`${id} send <conversation>\` for follow-up replies. Sends to a conversation with an open follow-up always ask for approval.`,
+    "  When the user asks you to reply to the chat conversation, submit the reply with send even if you also acknowledge them here.",
     "  Read linked Agent threads with `thread read`; attach new workers with `thread start --item`.",
     ...(config.mentions
       ? [
           `  You handle the user's @-mentions in ${instance.name}. When one wakes you, read around it,`,
-          "  then tell the user what needs them, draft a reply, or start a thread for real work. A",
+          "  then tell the user what needs them, send a reply for approval, or start a thread for real work. A",
           "  mention that needs nothing ends with NO_REPLY.",
         ]
       : []),
@@ -135,120 +133,94 @@ const resolve: Connector["resolve"] = Effect.fn("ForkBot.chat.resolve")(function
         }),
       } satisfies Action;
     }
-    case "draft":
     case "send": {
       const runtime = yield* BotRuntime;
       const store = yield* runtime.store;
       const inbox = yield* InboxOperations;
-      const isDraft = call.operation === "draft";
       const items = yield* store.listItems(call.bot.id);
-      const item = isDraft
-        ? items.find(
-            ({ id, status }) => id === Number(call.args[0]?.replace(/^#/, "")) && status !== "done",
-          )
-        : undefined;
-      const followUp = item?.followUp;
-      if (isDraft && followUp?.channelId !== id) {
-        return yield* toolError("Name one of your open follow-up items for this channel.");
-      }
-      const target = yield* resolveConversation(channel, followUp?.conversationId ?? call.args[0]);
+      const target =
+        call.approvedConversationId === undefined
+          ? yield* resolveConversation(channel, call.args[0])
+          : {
+              channel,
+              conversationId: call.approvedConversationId,
+              name: call.approvedConversationId,
+            };
       const text = textOf(call.args.slice(1), call.stdin);
       if (text === "" || text.length > SEND_CHARS) {
         return yield* toolError(`Write 1 to ${SEND_CHARS} characters.`);
       }
-      const replyToId = call.flags.get("reply-to") ?? followUp?.anchorMessageId;
+      const replyToId = call.flags.get("reply-to");
       if (replyToId === "") return yield* toolError("Name the message to reply to.");
       const what = `send as you to "${target.name}"${
-        replyToId === undefined ? "" : `, replying to ${yield* describeReply(target, replyToId)}`
+        replyToId === undefined || call.approvedConversationId !== undefined
+          ? ""
+          : `, replying to ${yield* describeReply(target, replyToId)}`
       }`;
-      if (isDraft && followUp && replyToId !== undefined) {
-        const ref = { ...followUp, botId: call.bot.id };
-        return {
-          effect: "draft",
-          what,
-          detail: text,
-          argv: [id, "send", target.conversationId, "--reply-to", replyToId, "-"],
-          stdin: text,
-          delegationId: ref.delegationId,
-          isCurrent: ({ version }) =>
-            inbox.readHandlerDraft(ref).pipe(Effect.map((current) => current?.version === version)),
-          prepare: inbox
-            .writeHandlerDraft({ ...ref, text, replyToId })
-            .pipe(Effect.map(({ version }) => ({ key: followUpKey(followUp), version }))),
-        } satisfies Action;
-      }
-      const matching = items.flatMap((candidate) => {
-        const ref = candidate.followUp;
-        return ref?.channelId === id && ref.conversationId === target.conversationId
-          ? [{ ref: { ...ref, botId: call.bot.id }, open: candidate.status !== "done" }]
-          : [];
-      });
+      const matching = items.flatMap(({ followUp, status }) =>
+        status !== "done" &&
+        followUp?.channelId === id &&
+        followUp.conversationId === target.conversationId
+          ? [followUp]
+          : [],
+      );
       return {
         effect: "write",
         operation: "send",
-        forceApproval: matching.some(({ open }) => open),
+        forceApproval: matching.length > 0,
+        chatSend: {
+          conversationId: target.conversationId,
+          argv: [
+            id,
+            "send",
+            ...(replyToId === undefined ? [] : [`--reply-to=${replyToId}`]),
+            "--",
+            target.conversationId,
+            "-",
+          ],
+        },
         what,
         detail: text,
-        run: Effect.fn("ForkBot.chat.send")(function* ({ askedAt, draft, settle, onSentReceipt }) {
-          const receipt = onSentReceipt === undefined ? {} : { onSentReceipt };
-          const sent = yield* Effect.gen(function* () {
-            if (draft !== undefined) {
-              const match = matching.find(({ ref }) => followUpKey(ref) === draft.key);
-              if (match === undefined)
-                return yield* toolError("Not sent: the Inbox draft was replaced or cleared.");
-              return yield* inbox.sendBotDraft({
-                ...match.ref,
-                version: draft.version,
-                ...(askedAt === undefined ? {} : { askedAt }),
-                ...(settle ? { settle: true } : {}),
-                ...(onSentReceipt === undefined ? {} : { onReceipt: onSentReceipt }),
-              });
-            }
-            if (
-              askedAt !== undefined &&
-              (yield* inbox.userWroteSince(
-                id,
-                target.conversationId,
-                target.raw?.lastSelfMessageAt,
-                askedAt,
-              ))
-            ) {
-              return yield* toolError(
-                `Not sent: the user wrote in "${target.name}" after you drafted this. Read it again and draft anew if it still needs saying. Your draft: ${text}`,
-              );
-            }
-            const versions = new Map<
-              string,
-              { ref: (typeof matching)[number]["ref"]; version: string }
-            >();
-            for (const { ref } of matching) {
-              const key = followUpKey(ref);
-              if (versions.has(key)) continue;
-              const current = yield* inbox.readHandlerDraft(ref);
-              if (current) versions.set(key, { ref, version: current.version });
-            }
-            const result = yield* sendAsUser({
-              botId: call.bot.id,
-              target,
-              text,
-              ...receipt,
-              ...(replyToId === undefined ? {} : { replyToId }),
-            });
-            for (const { ref, version } of versions.values()) {
-              yield* inbox
-                .clearHandlerDraft({ ...ref, version })
-                .pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning("The sent follow-up draft could not be cleared.", { cause }),
-                  ),
-                );
-            }
-            return result;
+        run: Effect.fn("ForkBot.chat.send")(function* ({ askedAt, settle, onSentReceipt }) {
+          if (
+            askedAt !== undefined &&
+            (yield* inbox.userWroteSince(id, target.conversationId, askedAt))
+          ) {
+            return yield* toolError(
+              `Not sent: the user wrote in "${target.name}" after approval was requested. Read the conversation again before requesting another send.`,
+            );
+          }
+          const sent = yield* sendAsUser({
+            botId: call.bot.id,
+            target,
+            text,
+            ...(onSentReceipt === undefined ? {} : { onSentReceipt }),
+            ...(replyToId === undefined ? {} : { replyToId }),
           });
+          const recorded = yield* Effect.forEach(matching, (ref) =>
+            inbox
+              .recordBotFollowUpSend(
+                ref,
+                call.bot.id,
+                { text, messageId: sent.messageId },
+                settle === true,
+              )
+              .pipe(
+                Effect.as(true),
+                Effect.catch((cause) =>
+                  Effect.logWarning("Could not record the delivered Inbox follow-up.", {
+                    cause,
+                  }).pipe(Effect.as(false)),
+                ),
+              ),
+          );
           return [
             `Sent as the user to "${target.name}" (message ${sent.messageId}).`,
-            ...(sent.settlement === "failed"
+            ...(settle && recorded.includes(false)
               ? ["The follow-up could not be settled. Use Settle in Inbox to retry settlement."]
+              : []),
+            ...(!settle && recorded.includes(false)
+              ? ["The message was sent, but the follow-up could not be updated."]
               : []),
             ...(sent.unresolvedMentions.length > 0
               ? [
@@ -260,7 +232,7 @@ const resolve: Connector["resolve"] = Effect.fn("ForkBot.chat.resolve")(function
       } satisfies Action;
     }
     default:
-      return yield* toolError(`${id} unread | list | read | draft | send`);
+      return yield* toolError(`${id} unread | list | read | send`);
   }
 });
 
@@ -325,7 +297,6 @@ export const reconcileFollowUps = Effect.fn("ForkBot.reconcileFollowUps")(functi
   const store = runtime.existingStore();
   if (!store) return;
   const { store: inboxStore } = yield* InboxRuntime;
-  const inbox = yield* InboxOperations;
   const at = DateTime.formatIso(yield* DateTime.now);
   for (const { item, botId } of yield* store.listFollowUps(channelId)) {
     const ref = item.followUp;
@@ -338,17 +309,6 @@ export const reconcileFollowUps = Effect.fn("ForkBot.reconcileFollowUps")(functi
         if (yield* store.reconcileFollowUp(item.id, settledAt, at)) {
           runtime.publish(botId, "profile");
           if (settledAt !== null) yield* requestMemory();
-        }
-        const questions = yield* store.openDraftQuestions(followUpKey(ref));
-        if (questions.length === 0) return;
-        const draft = settledAt === null ? yield* inbox.readHandlerDraft({ ...ref, botId }) : null;
-        for (const question of questions) {
-          if (
-            question.draftVersion !== draft?.version &&
-            (yield* store.supersedeQuestion(question.id))
-          ) {
-            runtime.publish(botId, "chat");
-          }
         }
       }),
     );
@@ -422,7 +382,6 @@ export const chatConnector: Connector = {
     list: { values: ["query"] },
     read: { values: ["limit", "before", "root"] },
     send: { values: ["reply-to"] },
-    draft: { values: ["reply-to"] },
   },
   help,
   brief,

@@ -251,8 +251,8 @@ export interface Question {
   readonly createdAt: string;
   readonly expiresAt: string;
   readonly result: string | null;
-  readonly followUpKey: string | null;
-  readonly draftVersion: string | null;
+  readonly canSettle: boolean;
+  readonly conversationId?: string;
 }
 
 /** Something that happened, waiting for the bot's next turn. */
@@ -461,6 +461,12 @@ const MIGRATIONS: ReadonlyArray<string> = [
      WHERE json_extract(memory_state, '$.chatSeq') IS NULL;
    UPDATE bots SET memory_state = json_remove(memory_state, '$.lastCheck')
      WHERE json_type(memory_state, '$.lastCheck') IS NOT NULL;`,
+  `ALTER TABLE questions ADD COLUMN can_settle INTEGER NOT NULL DEFAULT 0;
+   UPDATE questions SET can_settle = 1 WHERE draft_version IS NOT NULL;
+   UPDATE questions SET action = json_set(action, '$.conversationId', json_extract(action, '$.argv[2]'))
+     WHERE draft_version IS NOT NULL;
+   ALTER TABLE questions DROP COLUMN draft_version;
+   ALTER TABLE questions DROP COLUMN follow_up_key;`,
 ];
 
 /** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
@@ -608,7 +614,11 @@ const toThread = (row: Row): OwnedThread => ({
 });
 
 const toQuestion = (row: Row): Question => {
-  const action = JSON.parse(text(row, "action")) as { argv: string[]; stdin: string };
+  const action = JSON.parse(text(row, "action")) as {
+    argv: string[];
+    stdin: string;
+    conversationId?: string;
+  };
   return {
     id: Number(row.id),
     botId: text(row, "bot_id"),
@@ -619,8 +629,8 @@ const toQuestion = (row: Row): Question => {
     createdAt: text(row, "created_at"),
     expiresAt: text(row, "expires_at"),
     result: nullableText(row, "result"),
-    followUpKey: nullableText(row, "follow_up_key"),
-    draftVersion: nullableText(row, "draft_version"),
+    canSettle: Number(row.can_settle) === 1,
+    ...(action.conversationId === undefined ? {} : { conversationId: action.conversationId }),
   };
 };
 
@@ -801,12 +811,6 @@ export class BotStore extends Context.Service<
     readonly reconcileFollowUp: (
       ...args: Parameters<BotDatabase["reconcileFollowUp"]>
     ) => Effect.Effect<ReturnType<BotDatabase["reconcileFollowUp"]>, BotStoreError>;
-    readonly openDraftQuestions: (
-      ...args: Parameters<BotDatabase["openDraftQuestions"]>
-    ) => Effect.Effect<ReturnType<BotDatabase["openDraftQuestions"]>, BotStoreError>;
-    readonly supersedeQuestion: (
-      ...args: Parameters<BotDatabase["supersedeQuestion"]>
-    ) => Effect.Effect<ReturnType<BotDatabase["supersedeQuestion"]>, BotStoreError>;
     readonly listItems: (
       ...args: Parameters<BotDatabase["listItems"]>
     ) => Effect.Effect<ReturnType<BotDatabase["listItems"]>, BotStoreError>;
@@ -1653,26 +1657,6 @@ class BotDatabase {
     );
   }
 
-  openDraftQuestions(key: string): ReadonlyArray<Question> {
-    return (
-      this.db
-        .prepare("SELECT * FROM questions WHERE follow_up_key = ? AND status = 'open'")
-        .all(key) as Row[]
-    ).map(toQuestion);
-  }
-
-  supersedeQuestion(id: number) {
-    return (
-      Number(
-        this.db
-          .prepare(
-            "UPDATE questions SET status = 'expired', result = 'The draft was replaced or cleared.' WHERE id = ? AND status = 'open'",
-          )
-          .run(id).changes,
-      ) !== 0
-    );
-  }
-
   listItems(botId: string): ReadonlyArray<Item> {
     return (
       this.db.prepare("SELECT * FROM items WHERE bot_id = ? ORDER BY id").all(botId) as Row[]
@@ -1974,32 +1958,31 @@ class BotDatabase {
   // Questions
 
   addQuestion(
-    question: Pick<Question, "botId" | "text" | "argv" | "stdin" | "createdAt" | "expiresAt"> &
-      Partial<Pick<Question, "followUpKey" | "draftVersion">>,
+    question: Pick<
+      Question,
+      "botId" | "text" | "argv" | "stdin" | "createdAt" | "expiresAt" | "conversationId"
+    > &
+      Partial<Pick<Question, "canSettle">>,
   ): number {
-    return this.transaction(() => {
-      if (question.followUpKey) {
-        for (const older of this.openDraftQuestions(question.followUpKey)) {
-          this.supersedeQuestion(older.id);
-        }
-      }
-      return Number(
-        this.db
-          .prepare(
-            `INSERT INTO questions (bot_id, text, action, status, created_at, expires_at, follow_up_key, draft_version)
-         VALUES (?, ?, ?, 'open', ?, ?, ?, ?)`,
-          )
-          .run(
-            question.botId,
-            question.text,
-            JSON.stringify({ argv: question.argv, stdin: question.stdin }),
-            question.createdAt,
-            question.expiresAt,
-            question.followUpKey ?? null,
-            question.draftVersion ?? null,
-          ).lastInsertRowid,
-      );
-    });
+    return Number(
+      this.db
+        .prepare(
+          `INSERT INTO questions (bot_id, text, action, status, created_at, expires_at, can_settle)
+           VALUES (?, ?, ?, 'open', ?, ?, ?)`,
+        )
+        .run(
+          question.botId,
+          question.text,
+          JSON.stringify({
+            argv: question.argv,
+            stdin: question.stdin,
+            conversationId: question.conversationId,
+          }),
+          question.createdAt,
+          question.expiresAt,
+          question.canSettle ? 1 : 0,
+        ).lastInsertRowid,
+    );
   }
 
   openQuestions(botId: string): ReadonlyArray<Question> {
@@ -2454,22 +2437,6 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
           try: () => database.reconcileFollowUp(...args),
           catch: (cause) =>
             new BotStoreError({ operation: "reconcileFollowUp", path: filePath, cause }),
-        }),
-    ),
-    openDraftQuestions: Effect.fn("BotStore.openDraftQuestions")(
-      (...args: Parameters<BotDatabase["openDraftQuestions"]>) =>
-        Effect.try({
-          try: () => database.openDraftQuestions(...args),
-          catch: (cause) =>
-            new BotStoreError({ operation: "openDraftQuestions", path: filePath, cause }),
-        }),
-    ),
-    supersedeQuestion: Effect.fn("BotStore.supersedeQuestion")(
-      (...args: Parameters<BotDatabase["supersedeQuestion"]>) =>
-        Effect.try({
-          try: () => database.supersedeQuestion(...args),
-          catch: (cause) =>
-            new BotStoreError({ operation: "supersedeQuestion", path: filePath, cause }),
         }),
     ),
     listItems: Effect.fn("BotStore.listItems")((...args: Parameters<BotDatabase["listItems"]>) =>

@@ -27,10 +27,6 @@ export interface ReplyToSend {
   readonly conversation: ConversationRef;
   readonly text: string;
   readonly replyTo: { readonly messageId: string; readonly inThread: boolean | null } | null;
-  /** The delegation whose draft this is, edited or not. */
-  readonly delegationId: string | null;
-  readonly draftVersion?: string | null;
-  readonly settle?: boolean;
   readonly markdown: boolean;
   /** Whom `@name` in the text may mention. */
   readonly people: ReadonlyArray<Mention>;
@@ -50,9 +46,6 @@ export async function sendReply(
       conversationId: reply.conversation.id,
       ...(reply.replyTo ? { replyToId: reply.replyTo.messageId } : {}),
       ...(reply.replyTo?.inThread != null ? { inThread: reply.replyTo.inThread } : {}),
-      ...(reply.delegationId !== null ? { delegationId: reply.delegationId } : {}),
-      ...(reply.draftVersion ? { draftVersion: reply.draftVersion } : {}),
-      ...(reply.settle ? { settle: true } : {}),
       text: reply.text,
       ...(mentioned.length > 0 ? { mentions: mentioned } : {}),
       ...(reply.markdown ? { format: "markdown" } : {}),
@@ -71,13 +64,6 @@ export async function sendReply(
           : String(cause),
   }));
   if ("failure" in result) return result;
-  if (result.settlement === "failed") {
-    toastManager.add({
-      type: "warning",
-      title: `Message ${result.messageId} was sent, but the follow-up could not be settled.`,
-      description: "Use Settle to retry.",
-    });
-  }
   if (result.failedAttachments.length > 0) {
     toastManager.add({
       type: "warning",
@@ -88,12 +74,6 @@ export async function sendReply(
     toastManager.add({
       type: "warning",
       title: `Sent, but not everyone was notified: ${result.unresolvedMentions.join(", ")}.`,
-    });
-  }
-  if (result.archived === false) {
-    toastManager.add({
-      type: "warning",
-      title: "Sent, but the copy in the delegation's folder could not be saved.",
     });
   }
   return result;

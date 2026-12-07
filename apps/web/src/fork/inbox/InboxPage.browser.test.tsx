@@ -73,7 +73,6 @@ const followUp = {
   handler: bot,
   handlerStatus: "open",
   agentUnseen: false,
-  hasDraft: false,
   lastSentAt: null,
   settledAt: null,
 } satisfies InboxDelegation;
@@ -145,8 +144,6 @@ function setup(testId: string, initial: ReadonlyArray<InboxDelegation>) {
           rootMissing: false,
           stale: false,
           skipped: 0,
-          canSend: true,
-          draft: delegation.hasDraft ? "The second build." : null,
           previousThreads: [],
         } satisfies DelegationDetail;
       }
@@ -200,24 +197,25 @@ describe("Inbox follow-up drawer", () => {
     await header.click();
     await expect.element(drawer).not.toBeInTheDocument();
 
-    await act(() => setDelegations([{ ...followUp, hasDraft: true }]));
-    expect(dot()).toBeVisible();
+    await act(() => setDelegations([followUp]));
+    expect(dot()).not.toBeInTheDocument();
     await expect.element(drawer).not.toBeInTheDocument();
-    await screen.getByRole("button", { name: "Ops: Draft" }).click();
+    await screen.getByRole("button", { name: "Ops: Working" }).click();
     await drawer.getByRole("button", { name: "Show source message" }).click();
     await vi.waitFor(() =>
       expect(screen.container.querySelector('[data-message-id="m1"]')).toHaveClass("bg-primary/6"),
     );
   });
 
-  it("auto-opens on wide conversation selection and closes only after Settle succeeds", async () => {
+  it("opens when requested on wide layouts and closes only after Settle succeeds", async () => {
     await page.viewport(1280, 800);
-    const ready = { ...followUp, hasDraft: true };
-    const setDelegations = setup("inbox-settle", [ready]);
+    const setDelegations = setup("inbox-settle", [followUp]);
     await using screen = await render(<InboxPage />, { container: inboxContainer(1150) });
     const list = screen.getByRole("region", { name: "Conversations" });
     await list.getByRole("button", { name: /\bTeam\b/ }).click();
     const drawer = screen.getByRole("region", { name: "Delegation", exact: true });
+    await expect.element(drawer).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Follow-ups" }).click();
     const settle = drawer.getByRole("button", { name: "Settle", exact: true });
     await expect.element(settle).toBeVisible();
     const result = Promise.withResolvers<object>();
@@ -226,12 +224,12 @@ describe("Inbox follow-up drawer", () => {
     await expect.element(settle).toBeVisible();
     expect(forkRequest).toHaveBeenCalledWith(EnvironmentId.make("inbox-settle"), "/inbox/settle", {
       method: "POST",
-      body: { channelId: conversation.channelId, delegationId: ready.id, settled: true },
+      body: { channelId: conversation.channelId, delegationId: followUp.id, settled: true },
     });
     result.reject(new Error("Failed to settle"));
     await expect.element(settle).toBeVisible();
     vi.mocked(forkRequest).mockImplementationOnce(async () => {
-      setDelegations([{ ...ready, hasDraft: false, settledAt: when }]);
+      setDelegations([{ ...followUp, settledAt: when }]);
       return {} as never;
     });
     await settle.click();
@@ -247,7 +245,7 @@ describe("Inbox follow-up drawer", () => {
 
   it("leaves the conversation visible on narrow selection and handoff", async () => {
     await page.viewport(700, 800);
-    const setDelegations = setup("inbox-narrow", [{ ...followUp, hasDraft: true }]);
+    const setDelegations = setup("inbox-narrow", [followUp]);
     await using screen = await render(<InboxPage />, { container: inboxContainer(650) });
     const list = screen.getByRole("region", { name: "Conversations" });
     await list.getByRole("button", { name: /\bTeam\b/ }).click();

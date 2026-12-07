@@ -176,11 +176,11 @@ Bots and the inbox connect so each signal still has one place:
   a bot. It gets a work item and a wake with the messages to read. When the user transfers an
   Agent follow-up, the bot can read the linked Agent threads. It attaches new workers with
   `thread start --item`.
-- **Drafts and approval.** Use the channel's `draft <item>` command to offer a reply in Inbox and
-  in Bot chat. Sending into a conversation where this bot has an open follow-up always requires
-  approval. Other sends follow the channel's settings. A newer draft supersedes the earlier card,
-  and a successful send clears the draft. **Approve and settle** closes the follow-up after delivery.
-  Approval checks whether the user spoke since the draft was created.
+- **Sending and approval.** Reply with the channel's `send <conversation>` command. Sending
+  into a conversation where this bot has an open follow-up always requires approval. Other sends
+  follow the channel's settings. The approval card holds the exact text. **Approve and settle**
+  also closes this bot's open follow-ups in the conversation after delivery. Approval checks for
+  messages the user wrote since the request.
 - **Settle.** Inbox Settle closes the work item and Un-settle reopens it. Neither wakes the bot.
   When the bot marks a follow-up item done, its Inbox follow-up settles too.
 
@@ -221,11 +221,11 @@ still 09:00.
 
 **Act.** The bot acts only through the `t3bot` tools, which call the bot service:
 
-| Area      | Tools                                                                                                     |
-| --------- | --------------------------------------------------------------------------------------------------------- |
-| Workspace | read the memory index and read or edit instructions, routines, and items                                  |
-| Threads   | read threads in scope; start a thread; message, interrupt, or settle a thread it owns                     |
-| Chat      | reply to or ask the user; list and read any conversation; send to one (the approval card shows the draft) |
+| Area      | Tools                                                                                                       |
+| --------- | ----------------------------------------------------------------------------------------------------------- |
+| Workspace | read the memory index and read or edit instructions, routines, and items                                    |
+| Threads   | read threads in scope; start a thread; message, interrupt, or settle a thread it owns                       |
+| Chat      | reply to or ask the user; list and read any conversation; send to one (the approval card shows the message) |
 
 ## Context length
 
@@ -309,8 +309,8 @@ bot, and nothing a bot sends names it.
   in that window, or while it runs, join one wake.
 - **No loops.** Messages sent as the user never wake a bot, so bots cannot answer themselves or
   each other.
-- **Stale drafts.** When the user approves a send but has written in that conversation since the
-  bot drafted it, it is not sent; the bot hears why and drafts anew if it still needs saying.
+- **Stale approvals.** If the user wrote in the conversation after the bot requested approval,
+  the send is refused. The bot hears why and can read the conversation again before proposing a reply.
 - The inbox still shows every mention; a bot handling one does not hide it. When no bot handles
   mentions, or that bot is paused or out of budget, mentions stay in the inbox only.
 

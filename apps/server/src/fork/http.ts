@@ -153,12 +153,12 @@ const forkErrorHandlers = {
     Effect.succeed(inboxErrorResponse(error)),
   InboxRejection: (error: Inbox.InboxRejection) => Effect.succeed(inboxErrorResponse(error)),
   InboxContextError: (error: Inbox.InboxContextError) =>
-    error.stage === "handler-draft"
+    error.stage === "thread-tool"
       ? Effect.succeed(
           errorResponse({
             status: 500,
             code: "internal",
-            detail: "The inbox draft could not be saved.",
+            detail: "The Inbox thread tool could not read its context.",
           }),
         )
       : Effect.fail(error),
@@ -466,12 +466,6 @@ const routes = (
       `${INBOX}/send`,
       AuthOrchestrationOperateScope,
       body.pipe(Effect.flatMap(inbox.send)),
-    ),
-    route(
-      "POST",
-      `${INBOX}/discard-draft`,
-      AuthOrchestrationOperateScope,
-      body.pipe(Effect.flatMap(inbox.discardDraft)),
     ),
     route(
       "POST",

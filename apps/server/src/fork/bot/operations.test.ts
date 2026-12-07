@@ -69,6 +69,7 @@ import {
 } from "./BotRuntime.ts";
 import { takeMemorySnapshot } from "./memorySnapshot.ts";
 import { followThreads, reconcileThreads } from "./events.ts";
+import { shellQuote } from "./shellQuote.ts";
 import * as Bots from "./operations.ts";
 import { parseArgs } from "./tools.ts";
 import { BotRejection, BotOperationError } from "./errors.ts";
@@ -2578,7 +2579,7 @@ describe("bot turns", () => {
           yield* h.bot.setPaused({ botId, paused: false });
           expect(h.runs).toHaveLength(1);
           expect(h.packets[0]).toContain("agent-thread");
-          expect(h.packets[0]).toContain("draft <item>");
+          expect(h.packets[0]).toContain("send --reply-to m-10 -- c-platform");
           const { itemId } = attempts[0]!;
           expect(h.packets[0]).toContain(`item edit ${itemId} --title <title>`);
           yield* h.bot.runTool({
@@ -2693,7 +2694,7 @@ describe("bot turns", () => {
   );
 
   it.effect(
-    "forces approval for follow-up sends and keeps draft cards tied to the current draft",
+    "forces approval for follow-up sends, delivers the stored text, and settles the follow-up",
     () =>
       withChat((h) =>
         Effect.gen(function* () {
@@ -2723,7 +2724,6 @@ describe("bot turns", () => {
             anchorMessageId: "m-1",
             scope: "chain",
           });
-          const ref = { channelId, delegationId, botId };
           const tool = (...argv: string[]) =>
             h.bot.runTool({ bot: botId, argv: [channelId, ...argv], stdin: "" });
           expect(yield* tool("send", "c-random", "Unrelated")).toContain("Sent as the user");
@@ -2734,71 +2734,35 @@ describe("bot turns", () => {
           const [direct] = yield* store.openQuestions(botId);
           yield* h.bot.answerQuestion({ botId, questionId: direct!.id, approve: false });
 
-          expect(yield* tool("draft", String(itemId), "First draft")).toContain(
+          expect(yield* tool("send", conversationId, "--reply-to", "m-1", "Stale reply")).toContain(
             "the user must approve",
           );
-          const [older] = yield* store.openQuestions(botId);
-          expect(yield* tool("draft", String(itemId), "--reply-to", "m-2", "New draft")).toContain(
-            "the user must approve",
-          );
-          const [current] = yield* store.openQuestions(botId);
-          expect(older?.id).not.toBe(current?.id);
-          expect(current).toMatchObject({
-            argv: [channelId, "send", conversationId, "--reply-to", "m-2", "-"],
-            stdin: "New draft",
-            text: expect.stringContaining("New draft"),
-          });
-          expect(yield* inbox.readHandlerDraft(ref)).toMatchObject({
-            text: "New draft",
-            replyToId: "m-2",
-          });
-          expect(
-            (yield* httpFailure(
-              h.bot.answerQuestion({ botId, questionId: older!.id, approve: true }),
-            )).code,
-          ).toBe("question_closed");
-
-          const version = (yield* inbox.readHandlerDraft(ref))!.version;
+          const [stale] = yield* store.openQuestions(botId);
           yield* inbox.send({
             channelId,
             conversationId,
-            delegationId,
-            draftVersion: version,
-            replyToId: "m-2",
-            text: "Inbox send",
+            text: "The user replied during approval.",
           });
-          expect(yield* inbox.readHandlerDraft(ref)).toBeNull();
           expect(
-            (yield* store.recentChat(botId, 10)).filter((line) => line.event?.kind === "sent"),
-          ).toMatchObject([
-            { text: "Inbox send", event: { kind: "sent", channelId, conversationId } },
-          ]);
-          yield* reconcileFollowUps(channelId);
-          expect(yield* store.openQuestions(botId)).toEqual([]);
-          expect(
-            (yield* httpFailure(
-              h.bot.answerQuestion({ botId, questionId: current!.id, approve: true }),
-            )).code,
-          ).toBe("question_closed");
-
-          yield* tool("draft", String(itemId), "Stale reply");
-          const [stale] = yield* store.openQuestions(botId);
-          const rejected = yield* h.bot.answerQuestion({
-            botId,
-            questionId: stale!.id,
-            approve: true,
-          });
-          expect(rejected).toMatchObject({
+            yield* h.bot.answerQuestion({
+              botId,
+              questionId: stale!.id,
+              approve: true,
+            }),
+          ).toMatchObject({
             ok: false,
             output: expect.stringContaining("the user wrote"),
           });
-          expect(yield* inbox.readHandlerDraft(ref)).toMatchObject({
-            text: "Stale reply",
-          });
+          expect(yield* tool("read", conversationId)).not.toContain("Stale reply");
 
           yield* TestClock.adjust(1_795_824_000_001);
-          yield* tool("draft", String(itemId), "Approved reply");
+          yield* tool("send", conversationId, "--reply-to", "m-1", "Approved reply");
           const [approved] = yield* store.openQuestions(botId);
+          expect(approved).toMatchObject({
+            canSettle: true,
+            text: expect.stringContaining("Approved reply"),
+            stdin: "Approved reply",
+          });
           expect(
             yield* h.bot.answerQuestion({
               botId,
@@ -2807,22 +2771,11 @@ describe("bot turns", () => {
               settle: true,
             }),
           ).toMatchObject({ ok: true });
-          expect(yield* inbox.readHandlerDraft(ref)).toBeNull();
           expect(yield* tool("read", conversationId, "--root", "m-1")).toContain("Approved reply");
           const receipts = (yield* store.recentChat(botId, 10)).filter(
             (line) => line.event?.kind === "sent",
           );
           expect(receipts).toMatchObject([
-            {
-              text: "Inbox send",
-              event: {
-                kind: "sent",
-                channelId,
-                channelName: expect.any(String),
-                conversationId,
-                messageId: expect.any(String),
-              },
-            },
             {
               text: "Approved reply",
               event: {
@@ -4055,11 +4008,11 @@ describe("t3bot arguments", () => {
   });
 
   it("quotes the tool's path for the shell", () => {
-    expect(Bots.shellQuote("/home/me/.t3/bots/bin/t3bot")).toBe("/home/me/.t3/bots/bin/t3bot");
-    expect(Bots.shellQuote("/Users/me/Library/Application Support/t3")).toBe(
+    expect(shellQuote("/home/me/.t3/bots/bin/t3bot")).toBe("/home/me/.t3/bots/bin/t3bot");
+    expect(shellQuote("/Users/me/Library/Application Support/t3")).toBe(
       "'/Users/me/Library/Application Support/t3'",
     );
-    expect(Bots.shellQuote("it's")).toBe("'it'\\''s'");
+    expect(shellQuote("it's")).toBe("'it'\\''s'");
   });
 });
 

@@ -4,7 +4,7 @@ export async function runInboxTool(
   stateDir: string,
   delegationId: string,
   argv: ReadonlyArray<string>,
-  readFileSync: (path: string, encoding: "utf8") => string,
+  readFileSync: (path: string | number, encoding: "utf8") => string,
 ): Promise<void> {
   const fail = (message: string): never => {
     process.stderr.write(`t3inbox: ${message}\n`);
@@ -13,10 +13,14 @@ export async function runInboxTool(
   try {
     const token = readFileSync(`${contextDir}/inbox-token`, "utf8").trim();
     const origin = JSON.parse(readFileSync(`${stateDir}/server-runtime.json`, "utf8")).origin;
+    const stdin =
+      argv.length === 3 && argv[0] === "send" && argv[1] === "--preview" && argv[2] === "-"
+        ? readFileSync(0, "utf8")
+        : undefined;
     const response = await fetch(new URL("/api/fork/inbox/tool", origin), {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ delegationId, argv }),
+      body: JSON.stringify({ delegationId, argv, stdin }),
     });
     const body = (await response.json().catch(() => ({}))) as {
       readonly message?: string;

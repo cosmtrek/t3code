@@ -43,12 +43,12 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Project from "../../project/ProjectService.ts";
 import { InboxRuntime } from "../inbox/InboxRuntime.ts";
-import { delegationLock, describeInboxError, settleFromDelegate } from "../inbox/operations.ts";
+import { describeInboxError, settleFromDelegate } from "../inbox/operations.ts";
 import { BotOperationError, BotRejection, describeBotError } from "./errors.ts";
 import { requestMemory, writeMemoryInstructions } from "./memoryRuns.ts";
 import { BotRuntime } from "./BotRuntime.ts";
 import { enabledFor, helpFor, listInstances, RESERVED_COMMANDS } from "./connectors/registry.ts";
-import { textOf, toolError, type DraftApproval, type FlagSpec } from "./connectors/types.ts";
+import { textOf, toolError, type FlagSpec } from "./connectors/types.ts";
 import { decide, QUESTION_TTL_MS } from "./gate.ts";
 import {
   decode,
@@ -417,7 +417,7 @@ export interface ToolCall {
   readonly approved?: boolean;
   /** When the approved question was asked. */
   readonly askedAt?: string;
-  readonly draft?: DraftApproval;
+  readonly approvedConversationId?: string;
   readonly settle?: boolean;
   readonly onSentReceipt?: () => void;
 }
@@ -426,6 +426,7 @@ const askForApproval = Effect.fn("ForkBot.askForApproval")(function* (
   call: ToolCall,
   what: string,
   detail: string,
+  chat?: { readonly conversationId: string; readonly canSettle: boolean },
 ) {
   const runtime = yield* BotRuntime;
   const store = yield* runtime.store;
@@ -437,7 +438,7 @@ const askForApproval = Effect.fn("ForkBot.askForApproval")(function* (
     stdin: call.stdin,
     createdAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
     expiresAt: DateTime.formatIso(DateTime.makeUnsafe(now + QUESTION_TTL_MS)),
-    ...(call.draft ? { followUpKey: call.draft.key, draftVersion: call.draft.version } : {}),
+    ...chat,
   });
   runtime.publish(call.bot, "chat");
   return `Not done yet: the user must approve this (question ${id}). Approving runs exactly this command; you hear the answer on a later turn, and the question lapses after 24 hours. Say why you need it in your reply, then end your turn.`;
@@ -453,15 +454,15 @@ const gate = Effect.fn("ForkBot.gate")(function* (
   overBudget: boolean,
   what: string,
   detail: string,
-  forceApproval = false,
+  chat?: { readonly conversationId: string; readonly canSettle: boolean },
 ) {
   if (
     call.approved === true ||
-    (!forceApproval && decide({ permission, overBudget }) === "allow")
+    (!chat?.canSettle && decide({ permission, overBudget }) === "allow")
   ) {
     return null;
   }
-  return yield* askForApproval(call, what, detail);
+  return yield* askForApproval(call, what, detail, chat);
 });
 
 const routineCommand = Effect.fn("ForkBot.routineCommand")(function* (
@@ -619,7 +620,7 @@ const connectorCommand = Effect.fn("ForkBot.connectorCommand")(function* (call: 
       `${instance.name} is off for you; the user can turn it on in your settings.`,
     );
   }
-  if (instance.status === "down") {
+  if (instance.status === "down" && call.approvedConversationId === undefined) {
     return yield* fail(`${instance.name} cannot be used now: ${instance.reason ?? "it is down"}.`);
   }
   const { positional, flags } = parseArgs(
@@ -634,34 +635,28 @@ const connectorCommand = Effect.fn("ForkBot.connectorCommand")(function* (call: 
     args: positional.slice(2),
     flags,
     stdin: call.stdin,
+    ...(call.approvedConversationId === undefined
+      ? {}
+      : { approvedConversationId: call.approvedConversationId }),
   });
   if (action.effect === "read") return yield* action.run;
-  if (action.effect === "draft") {
-    const draft = yield* action.prepare;
-    return yield* delegationLock(action.delegationId).withPermit(
-      Effect.gen(function* () {
-        if (!(yield* action.isCurrent(draft)))
-          return yield* fail("The Inbox draft was replaced or cleared.");
-        return yield* askForApproval(
-          { bot: call.bot, argv: action.argv, stdin: action.stdin, draft },
-          `${instance.name}: ${action.what}`,
-          action.detail,
-        );
-      }),
-    );
-  }
+  const chatSend = action.chatSend;
   const asked = yield* gate(
-    call,
+    chatSend === undefined ? call : { ...call, argv: chatSend.argv, stdin: action.detail },
     settings.permissions[action.operation] ?? "ask",
     false,
     `${instance.name}: ${action.what}`,
     action.detail,
-    action.forceApproval,
+    chatSend === undefined
+      ? undefined
+      : {
+          conversationId: chatSend.conversationId,
+          canSettle: action.forceApproval === true,
+        },
   );
   if (asked !== null) return asked;
   return yield* action.run({
     ...(call.askedAt === undefined ? {} : { askedAt: call.askedAt }),
-    ...(call.draft ? { draft: call.draft } : {}),
     ...(call.settle ? { settle: true } : {}),
     ...(call.onSentReceipt === undefined ? {} : { onSentReceipt: call.onSentReceipt }),
   });
@@ -1308,12 +1303,10 @@ export const makeToolOperations = ({
       stdin: question.stdin,
       approved: true,
       askedAt: question.createdAt,
-      ...(question.followUpKey === null || question.draftVersion === null
+      ...(question.conversationId === undefined
         ? {}
-        : {
-            draft: { key: question.followUpKey, version: question.draftVersion },
-            ...(decoded.settle ? { settle: true } : {}),
-          }),
+        : { approvedConversationId: question.conversationId }),
+      ...(decoded.settle && question.canSettle ? { settle: true } : {}),
     }).pipe(
       Effect.map((output) => ({ ok: true, output })),
       Effect.catchTags({
@@ -1323,8 +1316,9 @@ export const makeToolOperations = ({
         InboxOperationError: (error) =>
           Effect.succeed({ ok: false, output: describeInboxError(error) }),
         InboxRejection: (error) => Effect.succeed({ ok: false, output: error.message }),
+        InboxStoreError: (error) => Effect.succeed({ ok: false, output: error.message }),
         InboxContextError: () =>
-          Effect.succeed({ ok: false, output: "The inbox draft could not be read or saved." }),
+          Effect.succeed({ ok: false, output: "The Inbox operation could not be completed." }),
       }),
     );
     yield* store!.setQuestionResult(question.id, outcome.output);

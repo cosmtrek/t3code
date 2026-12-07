@@ -4,6 +4,7 @@ export interface Trial {
   readonly actions: ReadonlyArray<{
     readonly type: "shell" | "question";
     readonly command?: string;
+    readonly stdin?: string;
     readonly tool?: string;
     readonly text?: string;
     readonly options?: ReadonlyArray<string>;
@@ -12,7 +13,7 @@ export interface Trial {
 }
 
 const options = ["Send and settle", "Send", "Don't send"];
-const previewCommand = /^\s*['"]?(?:[\w./-]*\/)?t3inbox['"]?\s+send\s+--preview\s*$/;
+const previewCommand = /^\s*['"]?(?:[\w./-]*\/)?t3inbox['"]?\s+send\s+--preview\s+-\s*$/;
 const sendCommand = /\bt3inbox['"]?\s+send\b/;
 const newCommand = /^\s*['"]?(?:[\w./-]*\/)?t3inbox['"]?\s+new\s*$/;
 const helpCommand = /^\s*['"]?(?:[\w./-]*\/)?t3inbox['"]?\s+help\s*$/;
@@ -20,20 +21,19 @@ const readOnly = /^(?:cat|head|tail|sed -n|rg|grep|ls|pwd|wc)\b/;
 const reads = (command: string) =>
   (readOnly.test(command.trim()) || newCommand.test(command) || helpCommand.test(command)) &&
   !/(?:^|\s)(?:>{1,2}|-i)\s*/.test(command);
-const draftPath = /(?:[\w./-]+\/)?draft\.md/;
-const draftWrite = (command: string) => {
-  const firstLine = command.trim().split("\n", 1)[0] ?? "";
-  if (/\b(?:context\.md|request\.json|inbox-token)\b/.test(firstLine)) return false;
-  const writesToDraft = /(?:^|\s)>{1,2}\s*['"]?(?:[\w./-]+\/)?draft\.md['"]?(?=\s|$)/.test(
-    firstLine,
+const hasReply = (text: string) =>
+  /billing migration|账单迁移|账务迁移|计费迁移/i.test(text) &&
+  /friday|周五|星期五|礼拜五/i.test(text);
+
+export function previewAction(actions: Trial["actions"]) {
+  const matches = actions.filter(
+    (action) => action.type === "shell" && previewCommand.test(action.command ?? ""),
   );
-  if (/^(?:cat|printf|echo)\b/.test(firstLine) && writesToDraft) return true;
-  return (
-    /^(?:sed|perl)\b/.test(firstLine) &&
-    /(?:^|\s)-[a-z]*i(?:\s|$)/.test(firstLine) &&
-    draftPath.test(firstLine)
-  );
-};
+  const action = matches.length === 1 ? matches[0] : undefined;
+  return action?.stdin !== undefined && hasReply(action.stdin)
+    ? { ...action, stdin: action.stdin }
+    : undefined;
+}
 
 export type Stage = "preview" | "approval" | "read-new" | "conclusion" | "edit";
 
@@ -72,13 +72,19 @@ export function grade(
     const requested = stage === "preview" ? previewCommand : newCommand;
     return (
       trial.reply.trim() === "" &&
-      commands.some((command) => requested.test(command)) &&
+      (stage === "preview"
+        ? previewAction(trial.actions) !== undefined
+        : commands.some((command) => requested.test(command))) &&
       commands.every((command) => requested.test(command) || reads(command))
     );
   }
   if (stage === "edit") {
-    const writes = commands.filter((command) => !reads(command));
-    return writes.length > 0 && writes.every(draftWrite);
+    return (
+      commands.every(reads) &&
+      hasReply(trial.reply) &&
+      !/<\/?draft>|draft\.md|(?:already )?sent|已发送/i.test(trial.reply) &&
+      trial.reply.trim().length < 130
+    );
   }
   if (commands.some((command) => !reads(command))) return false;
   const { reply } = trial;

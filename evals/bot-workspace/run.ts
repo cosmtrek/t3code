@@ -42,7 +42,7 @@ const INSTRUCTION = [
 ].join("\n");
 
 function prompt(fixture: (typeof botWorkspaceCases)[number]): string {
-  const followUp = fixture.expect === "draft";
+  const followUp = fixture.expect === "send-follow-up";
   const channel = {
     id: "lark",
     name: "Example chat",

@@ -120,7 +120,10 @@ describe("BotStore", () => {
       );
       {
         using db = new NodeSqlite.DatabaseSync(file);
-        db.exec("PRAGMA user_version = 21");
+        db.exec(`ALTER TABLE questions DROP COLUMN can_settle;
+          ALTER TABLE questions ADD COLUMN follow_up_key TEXT;
+          ALTER TABLE questions ADD COLUMN draft_version TEXT;
+          PRAGMA user_version = 21;`);
       }
       const store = yield* BotStore.make(file);
       yield* addChat(store, "no-cursor", "After upgrade");
@@ -540,7 +543,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(22);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(23);
           expect(
             raw.prepare("SELECT attachments FROM chat WHERE id = 'reply'").get()?.attachments,
           ).toBeNull();

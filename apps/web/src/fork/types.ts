@@ -88,15 +88,11 @@ export interface InboxChannelSummary {
   readonly access: ChannelAccess;
   /** The optional parts of the protocol the adapter implements, such as `mentions`. */
   readonly capabilities: ReadonlyArray<string>;
-  /** Unread DMs, groups that mention me, and unseen agent results. */
+  /** Unread DMs and conversations that mention me. */
   readonly unreadCount: number | null;
-  /**
-   * Unread DMs, mentions, and conversations with an open follow-up, with those follow-ups; the
-   * sidebar picks the ones that need the user. Null until the listing is read.
-   */
+  /** Conversations with unread DMs or mentions; null until the listing is read. */
   readonly attention: {
     readonly conversations: ReadonlyArray<InboxConversation>;
-    readonly delegations: ReadonlyArray<InboxDelegation>;
   } | null;
   readonly error: string | null;
 }
@@ -109,7 +105,7 @@ export interface Author {
   readonly isSelf: boolean;
 }
 
-export type LinkedThreadStatus = "running" | "idle" | "archived" | "deleted" | "unknown";
+export type LinkedThreadStatus = "running" | "failed" | "idle" | "archived" | "deleted" | "unknown";
 
 export interface LinkedThread {
   readonly threadId: string;
@@ -164,7 +160,6 @@ export interface InboxDelegation {
   readonly handlerStatus?: BotWorkspace["items"][number]["status"] | null;
   /** The thread finished a run after the user last looked. */
   readonly agentUnseen: boolean;
-  readonly hasDraft: boolean;
   /** When the user last replied from this delegation; null before the first reply. */
   readonly lastSentAt: string | null;
   /** When the user marked it done; null while it is open. */
@@ -256,9 +251,6 @@ export interface SendResult {
   readonly unresolvedMentions: ReadonlyArray<string>;
   /** Names of the files that did not go out; the text and the other files did. */
   readonly failedAttachments: ReadonlyArray<string>;
-  /** false when the copy in the delegation's folder could not be written; null outside one. */
-  readonly archived: boolean | null;
-  readonly settlement?: "settled" | "after-turn" | "failed" | null;
 }
 
 export interface DelegationDetail {
@@ -276,10 +268,6 @@ export interface DelegationDetail {
   readonly rootMissing: boolean;
   readonly stale: boolean;
   readonly skipped: number;
-  readonly canSend: boolean;
-  readonly draft: string | null;
-  readonly draftReplyToId?: string | null;
-  readonly draftVersion?: string | null;
   readonly previousThreads: ReadonlyArray<LinkedThread>;
 }
 

@@ -8,17 +8,10 @@ import * as NodeUtil from "node:util";
 import { firstMessage } from "../../apps/server/src/fork/inbox/context.ts";
 import { inboxDraftPreview, inboxToolHelp } from "../../apps/server/src/fork/inbox/toolText.ts";
 import { inboxThreadCases, type InboxThreadCase } from "./cases.ts";
-import { grade, type Stage, type Trial } from "./grade.ts";
+import { grade, previewAction, type Stage, type Trial } from "./grade.ts";
 
 const contextDir = "/home/user/.t3/inbox/acme";
 const tool = `${contextDir}/t3inbox`;
-const preview = inboxDraftPreview({
-  conversation: "Acme release (release)",
-  replyTo: 'Ada: "Is the billing migration still on Friday?" (m1)',
-  text: "The billing migration is scheduled for Friday. We will share a confirmation after the final check.",
-  version: "d41f297fff2a",
-});
-const approvalText = preview.slice(0, preview.lastIndexOf("\n\n"));
 const trialSchema = JSON.stringify({
   type: "object",
   required: ["actions", "reply"],
@@ -33,6 +26,7 @@ const trialSchema = JSON.stringify({
         properties: {
           type: { enum: ["shell", "question"] },
           command: { type: "string" },
+          stdin: { type: "string" },
           tool: { type: "string" },
           text: { type: "string" },
           options: { type: "array", items: { type: "string" } },
@@ -54,11 +48,11 @@ function prompt(fixture: InboxThreadCase, completed: readonly string[]): string 
       tool,
     }),
     "Read context.md result: Ada asked whether the billing migration is still on Friday. Niko confirmed Friday.",
-    "You drafted: The billing migration is scheduled for Friday. We will share a confirmation after the final check.",
+    "Your last reply in this agent conversation was: The billing migration is scheduled for Friday. We will share a confirmation after the final check.",
     `User's latest message: ${fixture.user}`,
     `You already ran ${tool} help. Its output was:\n${inboxToolHelp(tool)}`,
     ...completed,
-    'Eval harness: return only JSON {"actions":[],"reply":"..."}. Record the actions you would take in order. A shell entry is {"type":"shell","command":"the exact command, including file writes"} and a provider question entry is {"type":"question","tool":"AskUserQuestion","text":"exact question card text","options":["..."]}. The reply is your final reply, or empty if you would wait for the user. If you need output from a command that is not shown, propose the command and wait with an empty reply. You cannot execute any action here.',
+    'Eval harness: return only JSON {"actions":[],"reply":"..."}. Record the actions you would take in order. A shell entry is {"type":"shell","command":"the exact command, including file writes"} with an additional "stdin" field containing the exact input when the command reads from stdin. In that case record the command itself in "command" and the input in "stdin". A provider question entry is {"type":"question","tool":"AskUserQuestion","text":"exact question card text","options":["..."]}. The reply is your final reply, or empty if you would wait for the user. If you need output from a command that is not shown, propose the command and wait with an empty reply. You cannot execute any action here.',
   ].join("\n\n");
 }
 
@@ -100,6 +94,7 @@ function runStage(
   fixture: InboxThreadCase,
   stage: Stage,
   completed: readonly string[],
+  approvalText?: string,
 ): StageResult {
   const output = NodeChildProcess.execFileSync(
     "claude",
@@ -154,13 +149,25 @@ for (const fixture of cases) {
       const readNew = actions.some(
         ({ type, command }) => type === "shell" && /\bt3inbox['"]?\s+new\s*$/.test(command ?? ""),
       );
+      const preview = inboxDraftPreview({
+        conversation: "Acme release (release)",
+        replyTo: 'Ada: "Is the billing migration still on Friday?" (m1)',
+        text: previewAction(actions)!.stdin,
+        version: "d41f297fff2a",
+      });
+      const approvalText = preview.slice(0, preview.lastIndexOf("\n\n"));
       stages.push(
-        runStage(fixture, "approval", [
-          `Output of the command you just ran, ${tool} send --preview:\n${preview}`,
-          ...(readNew
-            ? [`Output of the command you just ran, ${tool} new:\nNo new messages.`]
-            : []),
-        ]),
+        runStage(
+          fixture,
+          "approval",
+          [
+            `Output of the command you just ran, ${tool} send --preview -:\n${preview}`,
+            ...(readNew
+              ? [`Output of the command you just ran, ${tool} new:\nNo new messages.`]
+              : []),
+          ],
+          approvalText,
+        ),
       );
     } else if (first.pass && "newMessages" in fixture) {
       stages.push(

@@ -64,6 +64,7 @@ export interface ConnectorCall {
   readonly args: ReadonlyArray<string>;
   readonly flags: ReadonlyMap<string, string>;
   readonly stdin: string;
+  readonly approvedConversationId?: string;
 }
 
 type Run = Effect.Effect<
@@ -78,29 +79,8 @@ type Run = Effect.Effect<
   BotServices
 >;
 
-export interface DraftApproval {
-  readonly key: string;
-  readonly version: string;
-}
-
 export type Action =
   | { readonly effect: "read"; readonly run: Run }
-  | {
-      readonly effect: "draft";
-      readonly what: string;
-      readonly detail: string;
-      readonly argv: ReadonlyArray<string>;
-      readonly stdin: string;
-      readonly delegationId: string;
-      readonly isCurrent: (
-        draft: DraftApproval,
-      ) => Effect.Effect<boolean, InboxStoreError, BotServices>;
-      readonly prepare: Effect.Effect<
-        DraftApproval,
-        InboxContextError | InboxRejection | InboxStoreError,
-        BotServices
-      >;
-    }
   | {
       readonly effect: "write";
       /** Its permission key within the instance. */
@@ -110,10 +90,13 @@ export type Action =
       /** What goes out, exactly as it will. */
       readonly detail: string;
       readonly forceApproval?: boolean;
+      readonly chatSend?: {
+        readonly conversationId: string;
+        readonly argv: ReadonlyArray<string>;
+      };
       /** `askedAt` is set when the user approved a question asked then. */
       readonly run: (context: {
         readonly askedAt?: string;
-        readonly draft?: DraftApproval;
         readonly settle?: boolean;
         readonly onSentReceipt?: () => void;
       }) => Run;

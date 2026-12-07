@@ -64,6 +64,19 @@ export interface Link extends ConversationKey {
   readonly detachedReason: string | null;
 }
 
+const SendSnapshot = Schema.Struct({
+  version: Schema.String,
+  threadId: Schema.String,
+  text: Schema.String,
+  conversationName: Schema.String,
+  replyTo: Schema.NullOr(Schema.String),
+  replyToId: Schema.NullOr(Schema.String),
+  inThread: Schema.NullOr(Schema.Boolean),
+  mentions: Schema.Array(Schema.Struct({ name: Schema.String, userId: Schema.String })),
+  createdAt: Schema.String,
+});
+const decodeSnapshot = Schema.decodeUnknownSync(Schema.fromJsonString(SendSnapshot));
+
 /** Forward-only; each entry moves `user_version` up by one. */
 const MIGRATIONS: ReadonlyArray<string> = [
   `CREATE TABLE marks (
@@ -142,6 +155,12 @@ const MIGRATIONS: ReadonlyArray<string> = [
   `ALTER TABLE delegations ADD COLUMN handler TEXT;`,
   `ALTER TABLE delegations ADD COLUMN conversation_name TEXT;
    ALTER TABLE delegations ADD COLUMN conversation_kind TEXT CHECK (conversation_kind IN ('dm', 'group', 'topic_group'));`,
+  `CREATE TABLE send_snapshots (
+     delegation_id TEXT PRIMARY KEY REFERENCES delegations(id) ON DELETE CASCADE,
+     version TEXT NOT NULL,
+     payload TEXT NOT NULL
+   );`,
+  "ALTER TABLE send_snapshots ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0;",
 ];
 
 type Row = Record<string, NodeSqlite.SQLOutputValue>;
@@ -241,6 +260,18 @@ export class InboxStore extends Context.Service<
     readonly markAgentSeen: (
       ...args: Parameters<InboxDatabase["markAgentSeen"]>
     ) => Effect.Effect<ReturnType<InboxDatabase["markAgentSeen"]>, InboxStoreError>;
+    readonly getSnapshot: (
+      ...args: Parameters<InboxDatabase["getSnapshot"]>
+    ) => Effect.Effect<ReturnType<InboxDatabase["getSnapshot"]>, InboxStoreError>;
+    readonly saveSnapshot: (
+      ...args: Parameters<InboxDatabase["saveSnapshot"]>
+    ) => Effect.Effect<ReturnType<InboxDatabase["saveSnapshot"]>, InboxStoreError>;
+    readonly claimSnapshot: (
+      ...args: Parameters<InboxDatabase["claimSnapshot"]>
+    ) => Effect.Effect<ReturnType<InboxDatabase["claimSnapshot"]>, InboxStoreError>;
+    readonly clearSnapshot: (
+      ...args: Parameters<InboxDatabase["clearSnapshot"]>
+    ) => Effect.Effect<ReturnType<InboxDatabase["clearSnapshot"]>, InboxStoreError>;
     readonly setSettled: (
       ...args: Parameters<InboxDatabase["setSettled"]>
     ) => Effect.Effect<ReturnType<InboxDatabase["setSettled"]>, InboxStoreError>;
@@ -445,6 +476,38 @@ class InboxDatabase {
       .run(later(current.agentSeenAt, at), id);
   }
 
+  getSnapshot(id: string) {
+    const row = this.db
+      .prepare("SELECT payload, claimed FROM send_snapshots WHERE delegation_id = ?")
+      .get(id);
+    return row ? { ...decodeSnapshot(row.payload), claimed: Number(row.claimed) === 1 } : null;
+  }
+
+  saveSnapshot(id: string, snapshot: typeof SendSnapshot.Type) {
+    this.db
+      .prepare(
+        `INSERT INTO send_snapshots (delegation_id, version, payload) VALUES (?, ?, ?)
+       ON CONFLICT(delegation_id) DO UPDATE SET version = excluded.version, payload = excluded.payload, claimed = 0`,
+      )
+      .run(id, snapshot.version, JSON.stringify(snapshot));
+  }
+
+  claimSnapshot(id: string, version: string) {
+    return (
+      this.db
+        .prepare(
+          "UPDATE send_snapshots SET claimed = 1 WHERE delegation_id = ? AND version = ? AND claimed = 0",
+        )
+        .run(id, version).changes === 1
+    );
+  }
+
+  clearSnapshot(id: string, version: string) {
+    this.db
+      .prepare("DELETE FROM send_snapshots WHERE delegation_id = ? AND version = ?")
+      .run(id, version);
+  }
+
   setSettled(id: string, at: string | null) {
     this.db.prepare("UPDATE delegations SET settled_at = ? WHERE id = ?").run(at, id);
   }
@@ -632,6 +695,38 @@ export const make = Effect.fn("InboxStore.make")(function* (filePath: string) {
           try: () => database.markAgentSeen(...args),
           catch: (cause) =>
             new InboxStoreError({ operation: "markAgentSeen", path: filePath, cause }),
+        }),
+    ),
+    getSnapshot: Effect.fn("InboxStore.getSnapshot")(
+      (...args: Parameters<InboxDatabase["getSnapshot"]>) =>
+        Effect.try({
+          try: () => database.getSnapshot(...args),
+          catch: (cause) =>
+            new InboxStoreError({ operation: "getSnapshot", path: filePath, cause }),
+        }),
+    ),
+    saveSnapshot: Effect.fn("InboxStore.saveSnapshot")(
+      (...args: Parameters<InboxDatabase["saveSnapshot"]>) =>
+        Effect.try({
+          try: () => database.saveSnapshot(...args),
+          catch: (cause) =>
+            new InboxStoreError({ operation: "saveSnapshot", path: filePath, cause }),
+        }),
+    ),
+    claimSnapshot: Effect.fn("InboxStore.claimSnapshot")(
+      (...args: Parameters<InboxDatabase["claimSnapshot"]>) =>
+        Effect.try({
+          try: () => database.claimSnapshot(...args),
+          catch: (cause) =>
+            new InboxStoreError({ operation: "claimSnapshot", path: filePath, cause }),
+        }),
+    ),
+    clearSnapshot: Effect.fn("InboxStore.clearSnapshot")(
+      (...args: Parameters<InboxDatabase["clearSnapshot"]>) =>
+        Effect.try({
+          try: () => database.clearSnapshot(...args),
+          catch: (cause) =>
+            new InboxStoreError({ operation: "clearSnapshot", path: filePath, cause }),
         }),
     ),
     setSettled: Effect.fn("InboxStore.setSettled")(

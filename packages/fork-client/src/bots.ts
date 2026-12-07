@@ -81,6 +81,10 @@ export interface BotConnectorInstance {
   readonly info: Readonly<Record<string, unknown>>;
 }
 
+export type BotQuestionAnswer =
+  | { readonly ok: boolean; readonly output: string }
+  | { readonly ok?: undefined };
+
 /** An action the bot asked to take; approving runs exactly it. */
 export interface BotQuestion {
   readonly id: number;
@@ -88,7 +92,7 @@ export interface BotQuestion {
   readonly text: string;
   readonly createdAt: string;
   readonly expiresAt: string;
-  readonly draftVersion?: string | null;
+  readonly canSettle?: boolean;
 }
 
 interface BotChatSource {

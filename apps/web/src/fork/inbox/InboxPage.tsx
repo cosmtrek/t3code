@@ -1,5 +1,4 @@
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { agentDraftReply } from "@t3tools/fork-client/inbox-draft";
 import { invalidatesInbox } from "@t3tools/fork-client/sse";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
@@ -55,34 +54,23 @@ import { BotAvatar } from "../bot/BotAvatar";
 import { CHANNEL_STATUS_LABELS, ChannelStatusDot, formatSince } from "../presentation";
 import type { DelegationDetail, InboxConversation, InboxDelegation, InboxResponse } from "../types";
 import { useForkResource } from "../useForkResource";
-import {
-  ConversationPane,
-  forgetPlace,
-  type FocusRequest,
-  type ReplyTarget,
-} from "./ConversationPane";
+import { ConversationPane, forgetPlace, type FocusRequest } from "./ConversationPane";
 import { DelegateDialog, type BotHandlers, type DelegateTarget } from "./DelegateDialog";
-import { DelegationPane, useBlockedThreadIds } from "./DelegationPane";
+import { DelegationPane } from "./DelegationPane";
 import { IconAction } from "./IconAction";
 import { PaneHeader } from "./PaneHeader";
 import { ConversationList, type ConversationListItem } from "./InboxList";
-import { readMentionable, sendReply } from "./sendReply";
 import {
   INBOX_FILTERS,
-  quoteOfMessage,
   channelBanner,
-  delegationForConversationSelect,
   emptyListTitle,
   matchesFilter,
   needsYou,
-  topFollowUp,
   skippedNotice,
   type InboxFilter,
 } from "./inboxView";
 import {
   delegationPath,
-  discardDraft,
-  discardDrafts,
   markDelegationSeen,
   setConversationRead,
   settleDelegation,
@@ -113,7 +101,6 @@ interface RememberedView {
   readonly conversationId: string | null;
   readonly opened: { readonly id: string; readonly newSince: string | null };
   readonly heldId: string | null;
-  readonly delegationByConversation: Readonly<Record<string, string>>;
 }
 
 // Leaving the page unmounts it; coming back opens it where it was left, per environment.
@@ -276,10 +263,6 @@ function EnvironmentInboxView({
   // Opened from Needs you, it stays there while open, so reading it does not move it under the pointer.
   const [heldId, setHeldId] = remember("heldId", null);
   const [delegationId, setDelegationId] = useState<string | null>(null);
-  const [delegationByConversation, setDelegationByConversation] = remember(
-    "delegationByConversation",
-    {},
-  );
   const [delegating, setDelegating] = useState<DelegateTarget | null>(null);
   const [focus, setFocus] = useState<FocusRequest | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -305,15 +288,6 @@ function EnvironmentInboxView({
   const conversationDelegations = delegations.filter(
     (candidate) => candidate.conversationId === conversationId,
   );
-  const openFollowUps = new Map<string, InboxDelegation[]>();
-  for (const candidate of delegations) {
-    if (candidate.settledAt !== null) continue;
-    const list = openFollowUps.get(candidate.conversationId) ?? [];
-    list.push(candidate);
-    openFollowUps.set(candidate.conversationId, list);
-  }
-  const followUpsOf = (id: string) => openFollowUps.get(id) ?? [];
-  const blockedThreadIds = useBlockedThreadIds(environmentId);
   const delegation = delegations.find((candidate) => candidate.id === delegationId) ?? null;
   const conversation = conversations.find((candidate) => candidate.id === conversationId) ?? null;
   const detail = useForkResource<DelegationDetail>(
@@ -324,14 +298,9 @@ function EnvironmentInboxView({
   const visibleConversations = conversations.filter((candidate) =>
     matchesFilter(filter, candidate.kind),
   );
-  const listItems = listItemsFor(visibleConversations, followUpsOf, heldId, blockedThreadIds);
+  const listItems = listItemsFor(visibleConversations, heldId);
   const readOnly = listing.data?.access.stale ?? !channel.access.send;
   const currentDetail = detail.data?.delegation.id === delegation?.id ? detail.data : null;
-  const [deliveredDraftVersion, setDeliveredDraftVersion] = useState<string | null>(null);
-  const draftReply =
-    currentDetail?.draftVersion === deliveredDraftVersion
-      ? null
-      : draftReplyOf(currentDetail, delegation, channel.capabilities);
   const banner = channelBanner(channel);
   const syncedLabel = `${channel.selfName ? `${channel.selfName} · ` : ""}synced ${formatSince(channel.lastSyncAt)}`;
 
@@ -353,41 +322,14 @@ function EnvironmentInboxView({
       await listing.refresh();
     }
   };
-  const rememberConversationDelegation = (target: InboxDelegation, remember: boolean) => {
-    const key = JSON.stringify([target.channelId, target.conversationId]);
-    setDelegationByConversation((current) => {
-      if (remember && target.settledAt === null) {
-        return current[key] === target.id ? current : { ...current, [key]: target.id };
-      }
-      if (current[key] !== target.id) return current;
-      return Object.fromEntries(Object.entries(current).filter(([entry]) => entry !== key));
-    });
-  };
-  const closeDelegation = () => {
-    if (delegation !== null) rememberConversationDelegation(delegation, false);
-    setDelegationId(null);
-  };
+  const closeDelegation = () => setDelegationId(null);
   const selectConversation = (target: InboxConversation, messageId?: string) => {
     setConversationId(target.id);
     setOpened({ id: target.id, newSince: target.unread ? target.readThroughAt : null });
     forgetPlace(environmentId, target);
     setFocus(messageId ? { messageId } : null);
-    // Without room for both, the chat comes first; the follow-up opens from its header.
-    const wide = (containerRef.current?.clientWidth ?? 0) >= WIDE_INBOX_PX;
-    const nextDelegation = wide
-      ? delegationForConversationSelect(
-          delegations,
-          target.id,
-          delegationByConversation[JSON.stringify([target.channelId, target.id])],
-          blockedThreadIds,
-        )
-      : null;
-    setDelegationId(nextDelegation?.id ?? null);
-    if (nextDelegation) {
-      rememberConversationDelegation(nextDelegation, true);
-      void seeDelegation(nextDelegation);
-    }
-    setHeldId(needsYou(target, followUpsOf(target.id), blockedThreadIds) ? target.id : null);
+    setDelegationId(null);
+    setHeldId(needsYou(target) ? target.id : null);
     void readConversation(target);
   };
   const openRequested = useEffectEvent(() => {
@@ -405,7 +347,6 @@ function EnvironmentInboxView({
   }, [requestReady]);
   const selectDelegation = (target: InboxDelegation) => {
     setDelegationId(target.id);
-    rememberConversationDelegation(target, true);
     void seeDelegation(target);
   };
   const showMessage = (target: InboxDelegation) => {
@@ -414,7 +355,6 @@ function EnvironmentInboxView({
     if ((containerRef.current?.clientWidth ?? Infinity) < WIDE_INBOX_PX) setDelegationId(null);
   };
   const closeSettled = (target: InboxDelegation) => {
-    rememberConversationDelegation(target, false);
     setDelegationId((current) => (current === target.id ? null : current));
   };
   const onSettle = async (target: InboxDelegation, settled: boolean) => {
@@ -422,13 +362,6 @@ function EnvironmentInboxView({
     if (settled) closeSettled(target);
     await listing.refresh();
   };
-  const onDiscardDrafts = async (target: InboxConversation) => {
-    const drafted = delegations.filter(
-      (candidate) => candidate.conversationId === target.id && candidate.hasDraft,
-    );
-    if (await discardDrafts(environmentId, drafted)) await listing.refresh();
-  };
-
   let list: ReactNode;
   if (!channel.access.read) {
     list = <InboxEmpty icon={<UnplugIcon />} title="Channel unavailable" settingsLink />;
@@ -449,7 +382,6 @@ function EnvironmentInboxView({
   } else {
     list = (
       <ConversationList
-        environmentId={environmentId}
         items={listItems}
         selectedId={conversationId}
         handlers={{ onSelect: selectConversation }}
@@ -486,57 +418,7 @@ function EnvironmentInboxView({
         <DelegationPane
           environmentId={environmentId}
           detail={currentDetail}
-          draftReply={
-            draftReply === null
-              ? null
-              : {
-                  text: draftReply.text,
-                  target: draftReply.replyTo
-                    ? `${!delegation.handler && draftReply.replyTo.inThread === true ? "In thread to" : "Replying to"} ${draftReply.replyTo.quote}`
-                    : null,
-                }
-          }
           onShowMessage={conversation ? () => showMessage(delegation) : undefined}
-          sendingOff={readOnly}
-          onDiscardDraft={() =>
-            void discardDraft(environmentId, delegation, currentDetail.draft!.trim()).then(
-              async (ok) => {
-                if (ok) await Promise.all([detail.refresh(), listing.refresh()]);
-              },
-            )
-          }
-          onSendDraft={async (text, settle) => {
-            const replyTo = draftReply?.replyTo ?? null;
-            const conversation = {
-              channelId: delegation.channelId,
-              id: delegation.conversationId,
-            };
-            const people =
-              channel.capabilities.includes("mentions") && text.includes("@")
-                ? [
-                    ...((await readMentionable(environmentId, conversation)) ?? []),
-                    ...(replyTo?.mention ? [replyTo.mention] : []),
-                  ]
-                : [];
-            const result = await sendReply(environmentId, {
-              conversation,
-              text,
-              replyTo,
-              // An edited draft still answers for its delegation; the copy records the edit.
-              delegationId: delegation.id,
-              draftVersion: currentDetail.draftVersion ?? null,
-              settle,
-              markdown: channel.capabilities.includes("markdown"),
-              people,
-              attachments: [],
-            });
-            if ("failure" in result) return result.failure;
-            setDeliveredDraftVersion(currentDetail.draftVersion ?? null);
-            if (result.settlement === "settled" || result.settlement === "after-turn")
-              closeSettled(delegation);
-            await Promise.all([detail.refresh(), listing.refresh()]);
-            return null;
-          }}
         />
       ) : detail.error ? (
         <ReadError message={detail.error.message} onRetry={() => void detail.refresh()} />
@@ -667,7 +549,6 @@ function EnvironmentInboxView({
                 setHeldId(null);
                 closeDelegation();
               },
-              onDiscardDrafts: (target) => void onDiscardDrafts(target),
               onSelectDelegation: selectDelegation,
               onDelegate: (message, later) =>
                 setDelegating({
@@ -717,20 +598,13 @@ const WIDE_INBOX_PX = 1024;
  */
 function listItemsFor(
   conversations: ReadonlyArray<InboxConversation>,
-  followUpsOf: (conversationId: string) => ReadonlyArray<InboxDelegation>,
   heldId: string | null,
-  blockedThreadIds: ReadonlySet<string>,
 ): ReadonlyArray<ConversationListItem> {
   const top: ConversationListItem[] = [];
   const rest: ConversationListItem[] = [];
   for (const conversation of conversations) {
-    const followUps = followUpsOf(conversation.id);
-    const item = {
-      type: "conversation" as const,
-      conversation,
-      followUp: topFollowUp(followUps, blockedThreadIds),
-    };
-    if (conversation.id === heldId || needsYou(conversation, followUps, blockedThreadIds)) {
+    const item = { type: "conversation" as const, conversation };
+    if (conversation.id === heldId || needsYou(conversation)) {
       top.push(item);
     } else rest.push(item);
   }
@@ -741,60 +615,6 @@ function listItemsFor(
     { type: "section", label: "Others" },
     ...rest,
   ];
-}
-
-/** The delegation's draft as it would go out, and the message it answers. */
-function draftReplyOf(
-  detail: DelegationDetail | null | undefined,
-  delegation: InboxDelegation | null,
-  capabilities: ReadonlyArray<string>,
-): { readonly text: string; readonly replyTo: ReplyTarget | null } | null {
-  const draft = detail?.draft?.trim() ?? "";
-  if (detail == null || delegation === null || detail.delegation.id !== delegation.id) return null;
-  if (draft.length === 0) return null;
-  if (delegation.handler && detail.draftReplyToId) {
-    const target = detail.messages.find((message) => message.id === detail.draftReplyToId);
-    return {
-      text: draft,
-      replyTo: {
-        messageId: detail.draftReplyToId,
-        quote: target ? quoteOfMessage(target) : `message ${detail.draftReplyToId}`,
-        inThread: null,
-        canSwitch: false,
-        mention:
-          target && !target.author.isSelf
-            ? { userId: target.author.id, name: target.author.name }
-            : null,
-      },
-    };
-  }
-  const anchor =
-    delegation.scope === "range"
-      ? undefined
-      : detail.messages.find((message) => message.id === delegation.anchorMessageId);
-  const reply = agentDraftReply(
-    draft,
-    detail.conversation.kind,
-    anchor,
-    detail.messages,
-    capabilities,
-  );
-  const target = reply.target;
-  return {
-    text: reply.text,
-    replyTo:
-      target === null
-        ? null
-        : {
-            messageId: target.anchor.id,
-            quote: quoteOfMessage(target.anchor),
-            inThread: target.inThread,
-            canSwitch: false,
-            mention: target.anchor.author.isSelf
-              ? null
-              : { userId: target.anchor.author.id, name: target.anchor.author.name },
-          },
-  };
 }
 
 export function DelegationHeader({

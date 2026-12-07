@@ -61,7 +61,6 @@ vi.mock(import("../forkApiAccess"), async (original) => ({
 }));
 vi.mock(import("./DelegationPane"), async (original) => ({
   ...(await original()),
-  useBlockedThreadIds: () => new Set<string>(),
 }));
 
 const conversation: InboxConversation = {
@@ -95,7 +94,7 @@ const pane = (
     capabilities={["mentions", "quotes"]}
     handlers={{
       onBack: () => {},
-      onDiscardDrafts: () => {},
+
       onSelectDelegation,
       onDelegate,
       onEngage: () => {},
@@ -233,7 +232,7 @@ describe("ConversationPane follow-ups", () => {
     thread: null,
     handler: { id: primary.id, kind: "bot", name: primary.name },
     agentUnseen: false,
-    hasDraft: false,
+
     lastSentAt: null,
     settledAt: null,
   } satisfies InboxDelegation;
@@ -273,7 +272,7 @@ describe("ConversationPane follow-ups", () => {
       ...handoff,
       id: "agent-follow-up",
       handler: null,
-      hasDraft: true,
+
       createdAt: "2026-11-30T10:01:00.000Z",
     } satisfies InboxDelegation;
     pages.current = { ...page, messages: [reacted] };
@@ -281,16 +280,16 @@ describe("ConversationPane follow-ups", () => {
     try {
       await using screen = await render(pane(conversation, [handoff, agent], undefined, onSelect));
       const bot = screen.getByRole("button", { name: "Ops: Working" });
-      const draft = screen.getByRole("button", { name: "Delegation: Draft" });
+      const agentMarker = screen.getByRole("button", { name: "Delegation: Delegated" });
       const reactions = screen.getByRole("list", { name: "Reactions" });
       await expect.element(bot).toBeVisible();
       await expect.element(reactions).toHaveTextContent("👍Bo, Cy");
       const row = bot.element().parentElement!;
-      expect([...row.children].indexOf(draft.element())).toBeGreaterThan(0);
+      expect([...row.children].indexOf(agentMarker.element())).toBeGreaterThan(0);
       expect(row.lastElementChild).toBe(reactions.element());
       // Reactions sit in their own row below the message text.
       expect(row.contains(screen.getByText("Which one?").element())).toBe(false);
-      await draft.click();
+      await agentMarker.click();
       expect(onSelect).toHaveBeenCalledWith(agent);
     } finally {
       pages.current = page;

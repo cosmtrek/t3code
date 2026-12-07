@@ -15,6 +15,7 @@ import {
 } from "@t3tools/shared/assistantCitations";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { shellQuote } from "./shellQuote.ts";
 import { describeSchedule } from "./routines.ts";
 import type { Skill } from "./BotFiles.ts";
 import type {
@@ -65,7 +66,7 @@ export const followUpAssigned = (
 ) => {
   const assignment = `followup.assigned item #${itemId} ${JSON.stringify(followUp)}`;
   const title = `Its title is pending. This turn, run \`${tool} item edit ${itemId} --title <title>\` with one line naming the user's goal in their language.`;
-  const direction = `For a reply, run \`${tool} ${followUp.channelId} draft ${itemId} <text>\` to ask for approval.`;
+  const direction = `For a reply, run \`${tool} ${shellQuote(followUp.channelId)} send --reply-to ${shellQuote(followUp.anchorMessageId)} -- ${shellQuote(followUp.conversationId)} <text>\` to ask for approval.`;
   return [assignment, title, ...(note ? [`Note: ${JSON.stringify(note)}.`] : []), direction].join(
     " ",
   );

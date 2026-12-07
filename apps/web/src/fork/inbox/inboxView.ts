@@ -44,93 +44,51 @@ const FILTER_KINDS: Readonly<Record<Exclude<InboxFilter, "all">, ConversationKin
 export const matchesFilter = (filter: InboxFilter, kind: ConversationKind | undefined) =>
   filter === "all" || kind === FILTER_KINDS[filter];
 
-type DelegationAttention = Pick<InboxDelegation, "hasDraft" | "thread" | "handler" | "settledAt">;
+const attentionThreadStatuses = ["approval", "input", "request", "limited", "failed"] as const;
 
-export const NEEDS_YOU_STATUSES: ReadonlySet<ForkThreadStatus> = new Set([
-  "approval",
-  "input",
-  "request",
-  "limited",
-  "failed",
-]);
-
-export function followUpNeedsYou(
-  delegation: DelegationAttention,
-  blockedThreads: ReadonlySet<string> | ForkThreadStatus | null = null,
-): boolean {
-  if (delegation.settledAt !== null) return false;
-  if (delegation.hasDraft) return true;
-  const { thread, handler } = delegation;
-  if (handler || thread === null || thread.detachedAt !== null || thread.status === "deleted") {
-    return false;
-  }
-  return typeof blockedThreads === "string"
-    ? NEEDS_YOU_STATUSES.has(blockedThreads)
-    : (blockedThreads?.has(thread.threadId) ?? false);
-}
+export const NEEDS_YOU_STATUSES: ReadonlySet<ForkThreadStatus> = new Set(attentionThreadStatuses);
 
 /** The one word a follow-up's marker on its message says. */
-export type FollowUpMarkerState = "needs-you" | "working" | "done" | "delegated";
+export type FollowUpMarkerState =
+  | "working"
+  | "done"
+  | "delegated"
+  | (typeof attentionThreadStatuses)[number];
 
 export function followUpMarkerState(
   delegation: Pick<
     InboxDelegation,
-    "hasDraft" | "thread" | "handler" | "handlerStatus" | "lastSentAt" | "settledAt"
+    "thread" | "handler" | "handlerStatus" | "lastSentAt" | "settledAt"
   >,
   status: ForkThreadStatus | null,
 ): FollowUpMarkerState {
+  const live = delegation.thread?.detachedAt === null && delegation.thread.status !== "deleted";
+  if (live && !delegation.handler) {
+    const attention = attentionThreadStatuses.find((candidate) => candidate === status);
+    if (attention) return attention;
+  }
   if (delegation.settledAt !== null) return "done";
-  if (followUpNeedsYou(delegation, status)) return "needs-you";
   if (delegation.handler) {
     if (delegation.handlerStatus === "done") return "done";
     return delegation.handlerStatus === "waiting" ? "delegated" : "working";
   }
-  const live = delegation.thread?.detachedAt === null;
   if (live && (status === "working" || status === "preparing")) return "working";
   return delegation.lastSentAt !== null || (live && delegation.thread.runCompletedAt !== null)
     ? "done"
     : "delegated";
 }
 
-/** The follow-up a conversation shows: one that needs you, else the newest open one. */
-export function topFollowUp(
-  delegations: ReadonlyArray<InboxDelegation>,
-  blockedThreadIds?: ReadonlySet<string>,
-): InboxDelegation | undefined {
-  const open = delegations.filter((delegation) => delegation.settledAt === null);
-  return open.find((delegation) => followUpNeedsYou(delegation, blockedThreadIds)) ?? open[0];
+/** The newest open follow-up for the conversation header. */
+export function topFollowUp(delegations: ReadonlyArray<InboxDelegation>) {
+  return delegations.find((delegation) => delegation.settledAt === null);
 }
 
-/**
- * The delegation to show beside a conversation when selecting it on a wide layout:
- * a follow-up waiting on the user, preferring the remembered selection when it still qualifies.
- */
-export function delegationForConversationSelect(
-  delegations: ReadonlyArray<InboxDelegation>,
-  conversationId: string,
-  rememberedDelegationId: string | undefined,
-  blockedThreadIds?: ReadonlySet<string>,
-): InboxDelegation | null {
-  const waiting = delegations.filter(
-    (candidate) =>
-      candidate.conversationId === conversationId && followUpNeedsYou(candidate, blockedThreadIds),
-  );
-  return waiting.find((candidate) => candidate.id === rememberedDelegationId) ?? waiting[0] ?? null;
-}
-
-/**
- * The list puts what waits on you on top: an unmuted unread DM, a mention of you, or a delegation
- * that waits on you. Everything else follows in the chat app's order.
- */
 export function needsYou(
   conversation: Pick<InboxConversation, "kind" | "unread" | "mentioned" | "muted">,
-  openDelegations: ReadonlyArray<DelegationAttention>,
-  blockedThreadIds?: ReadonlySet<string>,
 ): boolean {
   return (
     (conversation.kind === "dm" && conversation.unread && conversation.muted !== true) ||
-    conversation.mentioned ||
-    openDelegations.some((delegation) => followUpNeedsYou(delegation, blockedThreadIds))
+    conversation.mentioned
   );
 }
 

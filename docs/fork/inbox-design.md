@@ -13,7 +13,7 @@ should feel familiar on both counts:
 
 This follows the [two layers](./inbox-architecture.md#two-layers): conversations and messages are
 the chat app's, so their interaction follows the chat app. Delegations are T3 Code's, so agent
-state (thread status, drafts, the agent conversation) reuses T3 Code's own components
+state (thread status and results) reuses T3 Code's own components
 and wording.
 
 ## Design the whole, not the patch
@@ -47,27 +47,23 @@ leaving the instructions blank keeps it to one keystroke. The dialog starts on t
 last, or the channel's first running bot. Each creates a marker under the first message. The marker and the message's Bot icon open its
 follow-up in the same drawer.
 
-- **Settle** closes the follow-up and its drawer. The Draft card offers **Send and settle**, with
-  **Send** in its more menu to keep the follow-up open. Edit lets you send your own wording.
-  Refresh if the draft changed or was already sent. If delivery succeeds but settling fails, use
-  **Settle** to retry closing the follow-up.
+- **Settle** closes the follow-up and its drawer. If a reply goes out and settlement fails, use
+  **Settle** to finish closing the follow-up.
 - An Agent follow-up mirrors its current thread: settling either one settles the other, including
   automatic thread settlement, and un-settling the thread reopens the follow-up. Reopening the
   follow-up in Inbox leaves the thread alone, since writing to it wakes it anyway. **Send and
   settle** from the running Agent thread schedules its thread settlement for the end of the turn.
-- A settled follow-up leaves every signal and the listing's thread reads, and stays as history in
-  its conversation.
+- A settled follow-up stays in its conversation history with a **Done** marker.
 
 ### Bot follow-ups
 
 Choose the bot in the Delegate dialog; the instructions become its note. Once the message has a
 follow-up, the same icon opens its drawer. **Open in Bot** leads to the Bot chat and its worker threads.
 
-The bot's draft appears both in the Inbox reply box and as a send approval in the Bot chat. A new
-draft replaces the previous approval. You can edit and send from Inbox or approve the stored
-draft from Bot chat with **Approve** or **Approve and settle**. Sending clears the draft and
-invalidates the pending approval. A bot approval is refused if you wrote in the conversation
-after it was drafted.
+The bot requests approval in Bot chat when sending to a conversation with an open follow-up.
+**Decline** skips the send. **Approve** sends the text shown on the card. **Approve and settle**
+also closes this bot's open follow-ups in that conversation after delivery. Approval checks
+whether you wrote there after the request.
 
 Settle and Un-settle also close and reopen the Bot work item. When the bot marks that item done,
 its Inbox follow-up settles.
@@ -76,41 +72,36 @@ its Inbox follow-up settles.
 
 The inbox is one list with no view tabs. It has two groups, each in the chat app's order:
 
-- **Needs you** is an unmuted unread DM, an unread mention, or a conversation with an unsettled
-  follow-up that needs the user. Bot follow-ups qualify with a Draft. Agent follow-ups qualify
-  with a Draft or the linked thread's Approval, Input, Request, Limited, or Failed state.
-- **Others** includes Working and Done follow-ups without a draft.
+- **Needs you** includes unmuted unread DMs and unread mentions of you.
+- **Others** includes the rest of the conversations.
 
 A heading names each group when both have rows. A conversation opened from Needs you keeps its
 place while open. The sidebar counts qualifying conversations once each. The filter menu narrows
 the list by kind (DMs, groups, topic groups).
 
-A list row shows one word for a follow-up that needs the user. The message preview takes the whole
-second line. Opening a conversation reads it. The message marker shows a short state and includes
-the handler in its accessible label. A Bot icon next to the conversation menu toggles the drawer
-when there are unsettled follow-ups. Its corner dot signals that at least one follow-up needs the
-user.
+The message preview takes the whole second line. Opening a conversation reads it. A
+follow-up's message marker shows **Delegated**, **Working**, **Done**, or the linked thread
+status when work is blocked or has failed. Its accessible label includes the handler. A Bot icon next to the conversation menu opens the newest unsettled
+follow-up.
 
 ### Where things open
 
 - A conversation opens at its usual reading position, with a marker under each follow-up's
-  first message. The drawer opens automatically when the user selects a conversation with a
-  follow-up that needs them and there is room to show both.
+  first message. Open the drawer from a marker or the conversation's follow-up button.
 - The drawer header aligns with the conversation header. It shows the handler's avatar or icon and
   name, with icon actions for **Open in Bot** or **Open thread**, **Settle** (or **Reopen** for
   history), and **Close**.
-- Drafts and other actionable cards come first. Drafts can be sent, edited, or discarded there.
-  Agent approvals and input open the linked thread for a response. The source card shows the
-  sender, time, and a two-line preview. Below it, the follow-up card shows the time and status,
-  with the result when it is done: the Bot's note, or the Agent thread's last reply.
+- The source card shows the sender, time, and a two-line preview. The follow-up card below shows
+  status and, when work is done, the Bot's result note or the Agent thread's last reply.
+  Approvals and requests for input are handled in the linked thread or Bot chat.
 - Selecting the source card scrolls to the original message and highlights it. On narrower
   layouts it returns to the conversation first. Handing off or delegating keeps the user in the
-  conversation. A successful **Settle** clears the remembered follow-up selection.
+  conversation. A successful **Settle** closes the drawer.
 
-Every reply the user edits, typed or drafted by the agent, goes through one reply box
-(`ReplyBox`), shaped like T3 Code's composer. Enter sends, as in the chat app, unless the user's
-**Send shortcut** setting asks for Cmd/Ctrl+Enter. In a follow-up draft editor, the shortcut
-runs **Send and settle**.
+For direct replies, the conversation's reply box sends on Enter unless the user's **Send
+shortcut** setting uses Cmd/Ctrl+Enter. In an Agent thread, a requested draft or revision appears
+in the dialogue. When asked to send, the Agent previews the exact reply and asks for confirmation
+before sending it.
 
 ## Before building a control
 
@@ -127,12 +118,12 @@ runs **Send and settle**.
 Use theme tokens only, never fixed colors or arbitrary values. Each token has one job, so a color
 always means the same thing across the app:
 
-| Token                                       | Means                                                                                                                  |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `primary`                                   | Selected, focused, or about you: the open message, mentions of you, the new-messages line, Send                        |
-| `muted-foreground` (`ghost-muted` buttons)  | Secondary actions and metadata: expand and collapse, load earlier, times, counts                                       |
-| `info`, `success`, `warning`, `destructive` | Status: a draft waiting to send (`success`), needs attention (`warning`), failed (`destructive`). Use `Badge` variants |
-| `border`                                    | Structure: thread lines and separators                                                                                 |
+| Token                                       | Means                                                                                           |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `primary`                                   | Selected, focused, or about you: the open message, mentions of you, the new-messages line, Send |
+| `muted-foreground` (`ghost-muted` buttons)  | Secondary actions and metadata: expand and collapse, load earlier, times, counts                |
+| `info`, `success`, `warning`, `destructive` | Status: working (`info`), needs attention (`warning`), failed (`destructive`).                  |
+| `border`                                    | Structure: thread lines and separators                                                          |
 
 Chat apps color many things in their brand blue. Translate by role, not by hue: Feishu's blue
 "5 replies" link is a secondary action, so in the inbox it is muted, and it gains emphasis only

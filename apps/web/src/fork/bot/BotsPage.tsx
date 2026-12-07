@@ -64,6 +64,7 @@ import { MessageCopyButton } from "../../components/chat/MessageCopyButton";
 import { MESSAGE_HEADING_LEVEL } from "../../components/chat/TimelineRowParts";
 import { HtmlRenderFrame } from "../../components/chat/HtmlRenderFrame";
 import { BotWorkspacePanel, useBotWorkspace } from "./BotWorkspacePanel";
+import { toastManager } from "../../components/ui/toast";
 import { Alert, AlertAction, AlertDescription } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -165,6 +166,7 @@ import type {
   BotWorkspaceFileKind,
   BotPermission,
   BotQuestion,
+  BotQuestionAnswer,
   BotSettings,
   PendingBotMessage,
   ShownBotMessage,
@@ -2109,10 +2111,11 @@ function QuestionCard({
     setBusy(true);
     setError(null);
     try {
-      await forkRequest(environmentId, "/bots/question/answer", {
+      const outcome = await forkRequest<BotQuestionAnswer>(environmentId, "/bots/question/answer", {
         method: "POST",
         body: { botId, questionId: question.id, approve, ...(settle ? { settle } : {}) },
       });
+      if (outcome?.ok === false) toastManager.add({ type: "error", title: outcome.output });
     } catch (cause) {
       setError(errorText(cause));
       setBusy(false);
@@ -2136,7 +2139,7 @@ function QuestionCard({
           <Button size="xs" disabled={busy} onClick={() => void answer(true)}>
             Approve
           </Button>
-          {question.draftVersion ? (
+          {question.canSettle ? (
             <Button size="xs" disabled={busy} onClick={() => void answer(true, true)}>
               Approve and settle
             </Button>

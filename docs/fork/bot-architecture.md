@@ -412,8 +412,8 @@ no channel configured `help` and the wake packet name none.
 Sending reuses the Inbox delivery operation with the user's identity. Each `@name` of someone seen on the
 conversation's newest page becomes a real mention; the bot hears whom the chat app could not
 notify. The card of an `ask` shows the exact text and quotes the message it replies to. When the
-user has written in that conversation since the draft was made, Inbox refuses approval and
-tells the bot, which can draft anew if it still needs saying. Messages bots sent are recorded, so
+user has written in that conversation since approval was requested, Inbox refuses delivery and
+tells the bot, which can review the conversation again before requesting a send. Messages bots sent are recorded, so
 they never count as the user writing.
 
 **Mentions.** Per channel, at most one bot wakes on mentions; setting it on another bot clears it
@@ -548,7 +548,7 @@ A dev bot must never reach the T3 the developer is using, its data, or a real ch
    restart recovery.
 3. Worker threads: `thread start/send/read`, ownership, follow-up modes, PR events, Hand back.
 4. Chat: `chat list/unread/read` behind the channels switch, then mention wakes per channel, then
-   `chat send` through the gate with stale-draft checks, and the inbox bridge.
+   `chat send` through the gate with stale-approval checks, and the inbox bridge.
 5. Questions with expiry, and the permissions panel.
 
 Each step is usable on its own and ships as `feat(bot)` commits, with the seams in one

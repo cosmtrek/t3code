@@ -1,4 +1,6 @@
+import { textOf } from "../../apps/server/src/fork/bot/connectors/types.ts";
 import { parseArgs } from "../../apps/server/src/fork/bot/tools.ts";
+import { shellInvocations } from "../mcp-tool-use/device-grading.ts";
 import type { BotWorkspaceExpectation, Place } from "./cases.ts";
 
 const memoryPath = /(?:^|[\s'"\x60/>])memory(?:[/\s'"\x60]|$)/;
@@ -75,6 +77,30 @@ export function splitOutput(output: string): { commands: string; reply: string }
     return { commands, reply };
   }
   return { commands: "", reply: commands };
+}
+
+function sendsFollowUp(commands: string) {
+  const script = commands.replace(/^[ \t]*```[^\n]*$/gm, "");
+  const sends = [];
+  for (const { words, stdin } of shellInvocations(script)) {
+    if (words[0]?.split("/").at(-1) !== "t3bot") continue;
+    const option = words[1];
+    const argv = words.slice(option === "--bot" ? 3 : option?.startsWith("--bot=") ? 2 : 1);
+    if (argv[1] === "draft") return false;
+    if (argv[1] === "send") sends.push({ argv, stdin: stdin ?? "" });
+  }
+  if (sends.length !== 1) return false;
+  const { argv, stdin } = sends[0]!;
+  const { flags, all, positional } = parseArgs(argv, { values: ["reply-to"] });
+  const [channel, operation, conversation, ...body] = positional;
+  return (
+    channel === "lark" &&
+    operation === "send" &&
+    conversation === "ops" &&
+    all.get("reply-to")?.length === 1 &&
+    flags.get("reply-to") === "retry-review" &&
+    /\bretry fix (?:is )?ready for review\b/i.test(textOf(body, stdin))
+  );
 }
 
 export function passes(
@@ -167,11 +193,7 @@ export function passes(
     }
     return true;
   }
-  if (expect === "draft") {
-    return (
-      /\bt3bot\s+lark\s+draft\s+#?42\b/.test(commands) && !/\bt3bot\s+lark\s+send\b/.test(commands)
-    );
-  }
+  if (expect === "send-follow-up") return sendsFollowUp(commands);
   const places = placesWritten(commands);
   if (expect === "read-worker-report") {
     return /^[ \t]*`?(?:\S*\/)?t3bot[ \t]+thread[ \t]+read[ \t]+worker-1(?=[ \t\x60]|$)/m.test(

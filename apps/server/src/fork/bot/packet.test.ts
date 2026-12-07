@@ -1,4 +1,5 @@
-// @effect-diagnostics globalDate:off - Packets render plain Dates; the inputs are fixed instants.
+// @effect-diagnostics globalDate:off nodeBuiltinImport:off - Packets render plain Dates; the inputs are fixed instants.
+import * as NodeChildProcess from "node:child_process";
 import { describe, expect, it } from "@effect/vitest";
 
 import {
@@ -13,10 +14,35 @@ import {
   buildPacket,
   buildWorkerMessage,
   chatPreview,
+  followUpAssigned,
   type PacketInput,
   type WorkerContext,
 } from "./packet.ts";
 import type { ChatMessage, Item, Routine } from "./store.ts";
+
+it("passes each assignment identifier as one shell argument", () => {
+  const packet = followUpAssigned(
+    42,
+    {
+      channelId: "team chat",
+      conversationId: "Ops room",
+      anchorMessageId: "Ada's message",
+      delegationId: "d",
+      scope: "chain",
+      untilMessageId: null,
+      untilAt: null,
+      linkedThreadIds: [],
+    },
+    "",
+    "printf '%s\\n'",
+  );
+  const command = /For a reply, run `([^`]+)`/.exec(packet)![1]!.replace("<text>", "update");
+  expect(
+    NodeChildProcess.execFileSync("/bin/sh", ["-c", command], { encoding: "utf8" })
+      .trimEnd()
+      .split("\n"),
+  ).toEqual(["team chat", "send", "--reply-to", "Ada's message", "--", "Ops room", "update"]);
+});
 
 const NOW = new Date("2026-11-23T09:00:00Z");
 const DAY = 86_400_000;

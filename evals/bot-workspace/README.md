@@ -4,8 +4,7 @@ This eval checks where a bot files workspace entries and when it hands work to a
 It builds the bot's real turn packet and `t3bot help` from `apps/server/src/fork/bot`, then grades the
 commands and final reply the model would send.
 
-The Inbox handoff case uses the real chat connector brief and help to check that a bot drafts for
-the assigned item even when ordinary sending is allowed.
+The Inbox handoff case uses the real chat connector brief and help to check that a bot requests a send to the assigned conversation and reply anchor even when ordinary sending is allowed.
 
 Rules must use `instructions add`. Facts leave instructions and memory files untouched, and repeatable procedures go in skills. Automatic persistence is covered by the memory-writing workflow when it is available.
 

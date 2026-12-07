@@ -85,7 +85,6 @@ function setup(count = 0) {
             unreadCount: count,
             error: null,
             attention: {
-              delegations: [],
               conversations: Array.from({ length: count }, (_, i) => ({
                 id: String(i),
                 channelId: "channel",

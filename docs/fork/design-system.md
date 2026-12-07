@@ -115,7 +115,7 @@ not call sites.
 - Primary actions use `Button variant="default"` on web. Mobile may use the upstream
   `prominent-action` token.
 - An approval reads as: a tertiary `text-2xs` label ("Needs you"), the content, then the primary
-  action and a `ghost-muted` Discard. Bot draft approvals and Inbox reply drafts share this shape.
+  action and a `ghost-muted` Decline.
 
 ### Long lists and long text
 

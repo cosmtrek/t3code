@@ -1,20 +1,24 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page as browserPage } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
 import type { DelegationDetail, InboxMessage } from "../types";
-import { useQuietThreadShell } from "../../state/entities";
+import { useQuietThreadShell, useThreadVisibleTurnItems } from "../../state/entities";
 import { DelegationPane } from "./DelegationPane";
+import { FollowUpMarker } from "./FollowUpMarker";
 import { DelegationHeader } from "./InboxPage";
 
 const environmentId = EnvironmentId.make("env");
 
-vi.mock(import("../../state/entities"), async (original) => ({
-  ...(await original()),
-  useQuietThreadShell: vi.fn(() => null),
-}));
+vi.mock(import("../../state/entities"), async (original) => {
+  const entities = await original();
+  return {
+    ...entities,
+    useQuietThreadShell: vi.fn(() => null),
+    useThreadVisibleTurnItems: vi.fn(entities.useThreadVisibleTurnItems),
+  };
+});
 
 const profile = vi.hoisted(() => ({
   items: [
@@ -53,7 +57,7 @@ const message: InboxMessage = {
   links: [],
 };
 
-const detail = (hasDraft: boolean): DelegationDetail => ({
+const detail = (): DelegationDetail => ({
   delegation: {
     id: "follow-up",
     channelId: "ch1",
@@ -66,7 +70,6 @@ const detail = (hasDraft: boolean): DelegationDetail => ({
     thread: null,
     handler: { kind: "bot", id: "ops", name: "Ops" },
     agentUnseen: false,
-    hasDraft,
     lastSentAt: null,
     settledAt: null,
   },
@@ -76,8 +79,6 @@ const detail = (hasDraft: boolean): DelegationDetail => ({
   rootMissing: false,
   stale: false,
   skipped: 0,
-  canSend: true,
-  draft: hasDraft ? "The second build." : null,
   previousThreads: [],
 });
 
@@ -88,14 +89,10 @@ describe("DelegationPane for a Bot follow-up", () => {
       <DelegationPane
         environmentId={environmentId}
         detail={{
-          ...detail(false),
-          delegation: { ...detail(false).delegation, handlerStatus: "done" },
+          ...detail(),
+          delegation: { ...detail().delegation, handlerStatus: "done" },
         }}
-        draftReply={null}
-        sendingOff={false}
         onShowMessage={onShowMessage}
-        onSendDraft={async () => null}
-        onDiscardDraft={() => {}}
       />,
     );
     await screen.getByRole("button", { name: "Show source message" }).click();
@@ -120,63 +117,18 @@ describe("DelegationPane for a Bot follow-up", () => {
       },
     };
     await using screen = await render(
-      <DelegationPane
-        environmentId={environmentId}
-        detail={detail(false)}
-        draftReply={null}
-        sendingOff={false}
-        onSendDraft={async () => null}
-        onDiscardDraft={() => {}}
-      />,
+      <DelegationPane environmentId={environmentId} detail={detail()} />,
     );
     await expect.element(screen.getByRole("article", { name: "Follow-up" })).toBeVisible();
     await expect.element(screen.getByText(item.initialInstructions, { exact: true })).toBeVisible();
     await expect.element(screen.getByText("Picked up", { exact: true })).not.toBeInTheDocument();
   });
-
-  it("asks for the draft as an approval, and edits it in the reply box", async () => {
-    const onSendDraft = vi.fn(async () => null);
-    await using screen = await render(
-      <DelegationPane
-        environmentId={environmentId}
-        detail={detail(true)}
-        draftReply={{ text: "The second build.", target: "Replying to Ada: Which one…" }}
-        sendingOff={false}
-        onShowMessage={vi.fn()}
-        onSendDraft={onSendDraft}
-        onDiscardDraft={() => {}}
-      />,
-    );
-    const draft = screen.getByRole("article", { name: "Draft reply" });
-    const source = screen.getByRole("button", { name: "Show source message" });
-    const progress = screen.getByRole("article", { name: "Follow-up" });
-    await expect.element(progress).toBeVisible();
-    expect(draft.element().compareDocumentPosition(source.element())).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-    expect(source.element().compareDocumentPosition(progress.element())).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-    await expect.element(draft.getByText("Needs you", { exact: true })).not.toBeInTheDocument();
-    await expect.element(draft.getByText("Replying to Ada: Which one…")).toBeVisible();
-    await draft.getByRole("button", { name: "Send and settle", exact: true }).click();
-    expect(onSendDraft).toHaveBeenCalledWith("The second build.", true);
-
-    await draft.getByRole("button", { name: "More send options" }).click();
-    await browserPage.getByRole("menuitem", { name: "Send", exact: true }).click();
-    expect(onSendDraft).toHaveBeenCalledWith("The second build.", false);
-
-    await draft.getByRole("button", { name: "Edit" }).click();
-    await expect
-      .element(screen.getByRole("textbox", { name: "Draft reply" }))
-      .toHaveValue("The second build.");
-  });
 });
 
 const agentDetail: DelegationDetail = {
-  ...detail(false),
+  ...detail(),
   delegation: {
-    ...detail(false).delegation,
+    ...detail().delegation,
     handler: null,
     thread: {
       threadId: "agent",
@@ -191,47 +143,64 @@ const agentDetail: DelegationDetail = {
 };
 
 function AgentPane({ detail }: { readonly detail: DelegationDetail }) {
-  return (
-    <DelegationPane
-      environmentId={environmentId}
-      detail={detail}
-      draftReply={null}
-      sendingOff={false}
-      onShowMessage={vi.fn()}
-      onSendDraft={async () => null}
-      onDiscardDraft={vi.fn()}
-    />
-  );
+  return <DelegationPane environmentId={environmentId} detail={detail} onShowMessage={vi.fn()} />;
 }
 
 describe("DelegationPane for an agent follow-up", () => {
   it.each([
-    ["Approval", "Review approval", { hasPendingApprovals: true }],
-    ["Input", "Answer in thread", { hasPendingUserInput: true }],
+    ["Approval", { hasPendingApprovals: true }],
+    ["Input", { hasPendingUserInput: true }],
   ] as const)(
-    "pins a %s card above the message and opens the thread to act",
-    async (title, action, pending) => {
+    "keeps %s status under the source without a separate action card",
+    async (title, pending) => {
       vi.mocked(useQuietThreadShell).mockReturnValue({
         id: ThreadId.make("agent"),
         ...pending,
       } as ReturnType<typeof useQuietThreadShell>);
       try {
         await using screen = await render(<AgentPane detail={agentDetail} />);
-        const card = screen.getByRole("article", { name: title });
-        const link = card.getByRole("link", { name: action });
-        await expect.element(link).toHaveAttribute("href", "/env/agent");
         const source = screen.getByRole("button", { name: "Show source message" });
-        expect(card.element().compareDocumentPosition(source.element())).toBe(
+        const status = screen.getByRole("article", { name: "Follow-up" });
+        await expect.element(status.getByText(new RegExp(title + "$"))).toBeVisible();
+        expect(source.element().compareDocumentPosition(status.element())).toBe(
           Node.DOCUMENT_POSITION_FOLLOWING,
         );
-        await expect
-          .element(screen.getByRole("article", { name: "Follow-up" }))
-          .not.toBeInTheDocument();
+        await expect.element(screen.getByRole("link")).not.toBeInTheDocument();
       } finally {
         vi.mocked(useQuietThreadShell).mockReturnValue(null);
       }
     },
   );
+
+  it("shows a finished failure in the marker and pane without rendering an Agent result", async () => {
+    const failed: DelegationDetail = {
+      ...agentDetail,
+      delegation: {
+        ...agentDetail.delegation,
+        thread: {
+          ...agentDetail.delegation.thread!,
+          status: "failed",
+          runCompletedAt: "2026-11-30T10:05:00.000Z",
+        },
+      },
+    };
+    await using screen = await render(
+      <>
+        <FollowUpMarker
+          environmentId={environmentId}
+          delegation={failed.delegation}
+          onSelect={vi.fn()}
+        />
+        <AgentPane detail={failed} />
+      </>,
+    );
+    await expect.element(screen.getByRole("button", { name: "Delegation: Failed" })).toBeVisible();
+    await expect
+      .element(screen.getByRole("article", { name: "Follow-up" }).getByText(/ · Failed$/))
+      .toBeVisible();
+    await expect.element(screen.getByRole("article", { name: "Result" })).not.toBeInTheDocument();
+    expect(useThreadVisibleTurnItems).toHaveBeenLastCalledWith(null);
+  });
 
   it("shows the deletion notice when the server marks the link deleted", async () => {
     await using screen = await render(
@@ -259,7 +228,7 @@ describe("Delegation pane header", () => {
       href: "/env/agent",
     },
     {
-      delegation: { ...detail(true).delegation, handlerStatus: "done" as const },
+      delegation: { ...detail().delegation, handlerStatus: "done" as const },
       action: "Settle",
       open: "Open in Bot",
       name: "Ops",

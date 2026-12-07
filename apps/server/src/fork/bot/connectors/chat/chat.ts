@@ -194,7 +194,6 @@ export interface ChatTarget {
   readonly channel: ChannelView;
   readonly conversationId: string;
   readonly name: string;
-  readonly raw: Conversation | null;
 }
 
 /** A conversation id or exact name in the channel; `<channel>/<id>` as earlier builds wrote it. */
@@ -217,7 +216,6 @@ export const resolveConversation = Effect.fn("ForkBot.resolveConversation")(func
       channel,
       conversationId: conversation.id,
       name: conversation.name,
-      raw: conversation,
     } satisfies ChatTarget;
   }
   if (found.length > 1) {
@@ -227,7 +225,7 @@ export const resolveConversation = Effect.fn("ForkBot.resolveConversation")(func
   }
   // Not in the recent list: an exact id still reads.
   if (/^[\w-]+$/.test(wanted)) {
-    return { channel, conversationId: wanted, name: wanted, raw: null } satisfies ChatTarget;
+    return { channel, conversationId: wanted, name: wanted } satisfies ChatTarget;
   }
   return yield* toolError(
     `No conversation "${wanted}". Run \`${channel.id} list --query <name>\`.`,
@@ -509,7 +507,7 @@ const fireMention = Effect.fn("ForkBot.fireMention")(function* (
     bot.id,
     [
       ...lines,
-      `Read around it with \`${command} read ${mark.conversationId}\` (add --root <thread> for a thread). Then tell the user what needs them, draft a reply with \`${command} send\`, or start a thread for real work; end with NO_REPLY when it needs nothing.`,
+      `Read around it with \`${command} read ${mark.conversationId}\` (add --root <thread> for a thread). Then tell the user what needs them, request approval to reply with \`${command} send\`, or start a thread for real work; end with NO_REPLY when it needs nothing.`,
     ].join("\n"),
     true,
     "chat",

@@ -84,6 +84,7 @@ interface FakeMessage {
 }
 
 interface FakeConversation {
+  readonly listingFails?: boolean;
   readonly id: string;
   readonly kind?: "dm" | "group" | "topic_group";
   readonly hidden?: boolean;
@@ -175,6 +176,8 @@ function fakeAdapter(
     }
     const all = conversations();
     if (parts.length === 1 && parts[0] === "conversations") {
+      if (all.some(({ listingFails }) => listingFails)) return json(503, {});
+
       return paged(
         all
           .filter(({ hidden }) => !hidden)
@@ -661,56 +664,41 @@ describe("inbox listing", () => {
     }),
   );
 
-  it.effect("counts outstanding drafts once per listed conversation in the overview", () =>
-    Effect.gen(function* () {
-      const h = yield* harness(() => [
-        {
-          id: "dm",
-          kind: "dm",
-          messages: [
-            { id: "first", minute: 1, author: THEM },
-            { id: "second", minute: 2, author: THEM },
-          ],
-        },
-        { id: "drafted", messages: [{ id: "draft", minute: 3, author: ME }] },
-        { id: "done", messages: [{ id: "result", minute: 4, author: ME }] },
-        { id: "working", messages: [{ id: "task", minute: 5, author: ME }] },
-      ]);
-      const first = yield* linkThread(h, "dm", "first", "first", 1);
-      const second = yield* linkThread(h, "dm", "second", "second", 2);
-      const drafted = yield* linkThread(h, "drafted", "draft", "draft", 3);
-      yield* linkThread(h, "done", "result", "done", 4);
-      yield* linkThread(h, "working", "task", "working", 5);
-      h.shells.set("done", {
-        ...idleShell("done"),
-        status: "completed",
-        latestRunCompletedAt: DateTime.makeUnsafe(at(6)),
-      });
-      h.shells.set("working", { ...idleShell("working"), status: "running" });
-      for (const { dir } of [first, second, drafted]) {
-        yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "draft.md"), "Draft.\n"));
-      }
-      const overview = () =>
-        h.inbox.overview().pipe(
-          Effect.provide(h.layer),
-          Effect.map(({ channels }) => channels.find(({ id }) => id === h.channelId)),
-        );
-      const summary = yield* overview();
-      expect(summary?.attention?.delegations).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ conversationId: "done", agentUnseen: true, hasDraft: false }),
-          expect.objectContaining({
-            conversationId: "working",
-            thread: expect.objectContaining({ status: "running" }),
-          }),
-        ]),
-      );
-      expect(summary?.unreadCount).toBe(2);
-      yield* h.inbox
-        .settle({ channelId: h.channelId, delegationId: drafted.delegationId, settled: true })
-        .pipe(Effect.provide(h.layer));
-      expect((yield* overview())?.unreadCount).toBe(1);
-    }),
+  it.effect(
+    "counts only chat attention in the overview, even with completed and running delegations",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness(() => [
+          {
+            id: "dm",
+            kind: "dm",
+            messages: [
+              { id: "first", minute: 1, author: THEM },
+              { id: "second", minute: 2, author: THEM },
+            ],
+          },
+          { id: "done", messages: [{ id: "result", minute: 4, author: ME }] },
+          { id: "working", messages: [{ id: "task", minute: 5, author: ME }] },
+        ]);
+        yield* linkThread(h, "dm", "first", "first", 1);
+        yield* linkThread(h, "dm", "second", "second", 2);
+        yield* linkThread(h, "done", "result", "done", 4);
+        yield* linkThread(h, "working", "task", "working", 5);
+        h.shells.set("done", {
+          ...idleShell("done"),
+          status: "completed",
+          latestRunCompletedAt: DateTime.makeUnsafe(at(6)),
+        });
+        h.shells.set("working", { ...idleShell("working"), status: "running" });
+        const overview = () =>
+          h.inbox.overview().pipe(
+            Effect.provide(h.layer),
+            Effect.map(({ channels }) => channels.find(({ id }) => id === h.channelId)),
+          );
+        const summary = yield* overview();
+        expect(summary?.attention?.conversations.map(({ id }) => id)).toEqual(["dm"]);
+        expect(summary?.unreadCount).toBe(1);
+      }),
   );
 
   it.effect(
@@ -720,8 +708,7 @@ describe("inbox listing", () => {
         const h = yield* harness(() => [
           { id: "c", messages: [{ id: "m1", minute: 1, author: THEM }] },
         ]);
-        const { dir, delegationId } = yield* linkThread(h, "c", "m1", "thread-1", 1);
-        yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "draft.md"), "Fixed.\n"));
+        const { delegationId } = yield* linkThread(h, "c", "m1", "thread-1", 1);
         h.shells.set("thread-1", {
           ...idleShell("thread-1"),
           status: "completed",
@@ -729,12 +716,12 @@ describe("inbox listing", () => {
           latestRunCompletedAt: DateTime.makeUnsafe(at(5)),
         } as never);
         const item = () => listOf(h).pipe(Effect.map((result) => result.delegations[0]));
-        expect(yield* item()).toMatchObject({ agentUnseen: true, hasDraft: true, settledAt: null });
+        expect(yield* item()).toMatchObject({ agentUnseen: true, settledAt: null });
 
         yield* h.inbox
           .settle({ channelId: h.channelId, delegationId, settled: true })
           .pipe(Effect.provide(h.layer));
-        expect(yield* item()).toMatchObject({ agentUnseen: false, hasDraft: false, thread: null });
+        expect(yield* item()).toMatchObject({ agentUnseen: false, thread: null });
         expect((yield* item())?.settledAt).not.toBeNull();
         expect(h.settledThreads).toEqual(["thread-1"]);
         // Opening it still shows its thread.
@@ -746,7 +733,7 @@ describe("inbox listing", () => {
         yield* h.inbox
           .settle({ channelId: h.channelId, delegationId, settled: false })
           .pipe(Effect.provide(h.layer));
-        expect(yield* item()).toMatchObject({ settledAt: null, hasDraft: true });
+        expect(yield* item()).toMatchObject({ settledAt: null });
 
         yield* h.inbox
           .settle({ channelId: h.channelId, delegationId, settled: true })
@@ -1096,55 +1083,28 @@ describe("delegating", () => {
   );
 });
 
-describe("linked threads and their files", () => {
-  const oneConversation = (): ReadonlyArray<FakeConversation> => [
-    { id: "c", kind: "dm", messages: [{ id: "m1", minute: 1, author: THEM }] },
-  ];
-
-  it.effect("shows only the current thread's draft, whatever an older thread writes", () =>
+describe("linked thread history", () => {
+  it.effect("shows the current link, then detaches it when deleted", () =>
     Effect.gen(function* () {
-      const h = yield* harness(oneConversation);
-      const old = yield* linkThread(h, "c", "m1", "thread-old", 1);
-      yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(old.dir, "draft.md"), "old\n"));
-      // A second delegation replaced the first.
-      yield* h.runtime.store.detachLink(old.delegationId, "thread-old", "replaced", at(2));
+      const h = yield* harness(() => [
+        { id: "c", kind: "dm", messages: [{ id: "m1", minute: 1, author: THEM }] },
+      ]);
+      const { delegationId } = yield* linkThread(h, "c", "m1", "thread-old", 1);
+      yield* h.runtime.store.detachLink(delegationId, "thread-old", "replaced", at(2));
       yield* linkThread(h, "c", "m1", "thread-new", 2);
-      const query = delegationQuery(h, old.delegationId);
-      const fresh = yield* h.inbox.readDelegation(query).pipe(Effect.provide(h.layer));
-      expect(fresh.draft).toBeNull();
-      expect(fresh.delegation.hasDraft).toBe(false);
-      expect(fresh.previousThreads.map((thread) => thread.threadId)).toEqual(["thread-old"]);
-      // The old thread finishes later and writes again.
-      yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(old.dir, "draft.md"), "late\n"));
-      expect((yield* h.inbox.readDelegation(query).pipe(Effect.provide(h.layer))).draft).toBeNull();
-    }),
-  );
+      const read = h.inbox
+        .readDelegation(delegationQuery(h, delegationId))
+        .pipe(Effect.provide(h.layer));
+      const before = yield* read;
+      expect(before.delegation.thread?.threadId).toBe("thread-new");
+      expect(before.previousThreads.map(({ threadId }) => threadId)).toEqual(["thread-old"]);
 
-  it.effect("drops a deleted thread's draft from the delegation's state", () =>
-    Effect.gen(function* () {
-      const h = yield* harness(oneConversation);
-      const { dir, delegationId } = yield* linkThread(h, "c", "m1", "thread-1", 1);
-      yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "draft.md"), "reply\n"));
-      const query = delegationQuery(h, delegationId);
-      expect(
-        (yield* h.inbox.readDelegation(query).pipe(Effect.provide(h.layer))).delegation.hasDraft,
-      ).toBe(true);
-      h.shells.set("thread-1", null);
-      // What followLinkedThreads publishes on thread.deleted.
-      yield* h.runtime.hub.publish({ type: "inbox", channelId: h.channelId });
-      const after = yield* h.inbox.readDelegation(query).pipe(Effect.provide(h.layer));
-      expect(after.delegation).toMatchObject({ hasDraft: false });
-      expect(after.draft).toBeNull();
-    }),
-  );
-
-  it.effect("does not count a blank draft", () =>
-    Effect.gen(function* () {
-      const h = yield* harness(oneConversation);
-      const { dir } = yield* linkThread(h, "c", "m1", "thread-1", 1);
-      yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "draft.md"), " \n\n"));
-      const result = yield* listOf(h);
-      expect(result.delegations[0]).toMatchObject({ hasDraft: false });
+      h.shells.set("thread-new", null);
+      const after = yield* read;
+      expect(after.delegation.thread).toMatchObject({ threadId: "thread-new", status: "deleted" });
+      expect((yield* h.runtime.store.linksForDelegation(delegationId))[0]?.detachedReason).toBe(
+        "deleted",
+      );
     }),
   );
 });
@@ -1260,17 +1220,39 @@ describe("following linked threads", () => {
   );
 });
 
+const versionOf = (preview: string) => /^Version: ([a-f0-9-]+)$/m.exec(preview)![1]!;
+
+const prepareThreadSend = Effect.fn("Test.prepareThreadSend")(function* (h: Harness, text: string) {
+  const { dir, delegationId } = yield* linkThread(h, "c", "m1", "thread-1", 1);
+  const token = "c".repeat(64);
+  yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, INBOX_TOKEN_FILE), token));
+  yield* TestClock.setTime(Date.parse(at(2)));
+  const run = (argv: string[], stdin?: string) =>
+    h.inbox
+      .runThreadTool(`Bearer ${token}`, { delegationId, argv, stdin })
+      .pipe(Effect.provide(h.layer));
+  const preview = yield* run(["send", "--preview", "-"], text);
+  const version = versionOf(preview);
+  return {
+    dir,
+    delegationId,
+    version,
+    send: (settle = false) => run(["send", "--draft", version, ...(settle ? ["--settle"] : [])]),
+  };
+});
+
 describe("sending", () => {
   const oneConversation = (): ReadonlyArray<FakeConversation> => [
     { id: "c", messages: [{ id: "m1", minute: 1, author: THEM }] },
   ];
 
-  it.effect("binds the thread tool to one delegation and refuses replaced or stale drafts", () =>
+  it.effect("binds the thread tool to one delegation and refuses replaced or stale previews", () =>
     Effect.gen(function* () {
       let messages: ReadonlyArray<FakeMessage> = [{ id: "m1", minute: 1, author: THEM }];
       let hidden = false;
+      let listingFails = false;
       const h = yield* harness(() => [
-        { id: "c", kind: "dm", messages, hidden },
+        { id: "c", kind: "dm", messages, hidden, listingFails },
         { id: "other", messages: [{ id: "other-1", minute: 1, author: THEM }] },
       ]);
       const own = yield* linkThread(h, "c", "m1", "thread-own", 1);
@@ -1287,13 +1269,6 @@ describe("sending", () => {
       });
       const other = yield* linkThread(h, "other", "other-1", "thread-other", 1);
       const token = "a".repeat(64);
-      const file = NodePath.join(own.dir, "draft.md");
-      const writeDraft = (text: string, minute = 2) =>
-        Effect.promise(async () => {
-          await NodeFSP.writeFile(file, text);
-          const draftTime = Date.parse(at(minute)) / 1000;
-          await NodeFSP.utimes(file, draftTime, draftTime);
-        });
       yield* Effect.promise(async () => {
         await NodeFSP.writeFile(NodePath.join(own.dir, INBOX_TOKEN_FILE), token);
         await NodeFSP.writeFile(NodePath.join(other.dir, INBOX_TOKEN_FILE), "b".repeat(64));
@@ -1307,9 +1282,9 @@ describe("sending", () => {
       expect(
         yield* Effect.promise(() => NodeFSP.readFile(NodePath.join(own.dir, "t3inbox"), "utf8")),
       ).toMatch(/^#!\/bin\/sh\n/);
-      const run = (argv: string[], delegationId = own.delegationId) =>
+      const run = (argv: string[], delegationId = own.delegationId, stdin?: string) =>
         h.inbox
-          .runThreadTool(`Bearer ${token}`, { delegationId, argv })
+          .runThreadTool(`Bearer ${token}`, { delegationId, argv, stdin })
           .pipe(Effect.provide(h.layer));
       for (const argv of [["new"], ["send", "--draft", "some-version"]]) {
         expect(yield* run(argv, other.delegationId).pipe(Effect.flip)).toMatchObject({
@@ -1317,15 +1292,14 @@ describe("sending", () => {
         });
       }
       expect(yield* run(["new"])).toBe("No new messages.");
-      yield* writeDraft("First");
-      const before = yield* run(["send", "--preview"]);
+      yield* TestClock.setTime(Date.parse(at(2)));
+      const preview = (text: string) => run(["send", "--preview", "-"], own.delegationId, text);
+      const before = yield* preview("First");
       expect(before).toContain("Reply to: None");
-      const versionOf = (preview: string) => /^Draft version: ([a-f0-9]+)$/m.exec(preview)![1]!;
-      yield* writeDraft("Current");
+      const current = yield* preview("Current");
       expect(yield* run(["send", "--draft", versionOf(before)]).pipe(Effect.flip)).toMatchObject({
-        message: expect.stringContaining("replaced or cleared"),
+        message: expect.stringContaining("replaced or sent"),
       });
-      const current = yield* run(["send", "--preview"]);
       messages = [
         { id: "same-time", minute: 1, author: THEM },
         ...messages,
@@ -1335,16 +1309,20 @@ describe("sending", () => {
       expect(yield* run(["new"])).toBe(
         `Jordan · ${at(1)}\ntext of same-time\n\nMe · ${at(3)}\ntext of m3`,
       );
+      listingFails = true;
       expect(yield* run(["send", "--draft", versionOf(current)]).pipe(Effect.flip)).toMatchObject({
-        message: expect.stringContaining("the user wrote"),
+        message: expect.stringContaining("could not check whether you replied"),
+      });
+      listingFails = false;
+      hidden = true;
+      expect(yield* run(["send", "--draft", versionOf(current)]).pipe(Effect.flip)).toMatchObject({
+        message: expect.stringContaining("you replied"),
       });
       expect(h.posted).toEqual([]);
-      expect(yield* Effect.promise(() => NodeFSP.readFile(file, "utf8"))).toBe("Current");
-      yield* writeDraft("Revised after the user spoke.", 4);
-      hidden = true;
+      yield* TestClock.setTime(Date.parse(at(4)));
       yield* h.runtime.hub.invalidate(h.channelId);
       h.settleBehavior = "after-turn";
-      const revised = yield* run(["send", "--preview"]);
+      const revised = yield* preview("Revised after the user spoke.");
       expect(revised).toContain("Saved direct chat (c)");
       expect(revised).toContain("Reply to: None");
       expect(yield* run(["send", "--draft", versionOf(revised), "--settle"])).toContain(
@@ -1353,201 +1331,119 @@ describe("sending", () => {
       expect(h.posted).toEqual([{ conversationId: "c", text: "Revised after the user spoke." }]);
       expect(h.settledThreads).toEqual(["thread-own"]);
       expect(h.settledByOwnAgent).toEqual([true]);
-      expect(yield* Effect.promise(() => NodeFSP.readdir(own.dir))).not.toContain("draft.md");
+      expect(yield* h.runtime.store.getSnapshot(own.delegationId)).toBeNull();
     }),
   );
 
-  it.effect("keeps the draft when the adapter does not confirm a message id", () =>
-    Effect.gen(function* () {
-      const h = yield* harness(oneConversation, () => json(200, { ok: true }));
-      const { dir, delegationId } = yield* linkThread(h, "c", "m1", "thread-1", 1);
-      yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "draft.md"), "reply\n"));
-      const { draftVersion } = yield* h.inbox
-        .readDelegation(delegationQuery(h, delegationId))
-        .pipe(Effect.provide(h.layer));
-      const error = yield* h.inbox
-        .send({ ...h.keyOf("c"), delegationId, draftVersion, text: "reply" })
-        .pipe(Effect.provide(h.layer), Effect.flip);
-      if (error._tag !== "InboxRejection") throw error;
-      expect(error.code).toBe("delivery_unknown");
-      expect(
-        yield* Effect.promise(() => NodeFSP.readFile(NodePath.join(dir, "draft.md"), "utf8")),
-      ).toBe("reply\n");
-    }),
-  );
-
-  it.effect("keeps confirmed delivery distinct from failed settlement and refuses to resend", () =>
+  it.effect.each([
+    { delegationId: "old" },
+    { draftVersion: "old" },
+    { settle: false },
+    { delegationId: null, draftVersion: null, settle: true },
+  ])("rejects retired send fields %j before contacting the adapter", (legacyFields) =>
     Effect.gen(function* () {
       const h = yield* harness(oneConversation);
-      const { dir, delegationId } = yield* linkThread(h, "c", "m1", "thread-1", 1);
-      const read = h.inbox
-        .readDelegation(delegationQuery(h, delegationId))
-        .pipe(Effect.provide(h.layer));
-      const write = (text: string) =>
-        Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "draft.md"), text));
-      yield* write("First draft");
-      const first = yield* read;
-      yield* write("Replacement");
-      const current = yield* read;
-      expect(first.draftVersion).toEqual(expect.any(String));
-      expect(current.draftVersion).not.toBe(first.draftVersion);
-      const send = (draftVersion: string | null) =>
-        h.inbox
-          .send({
-            ...h.keyOf("c"),
-            delegationId,
-            draftVersion,
-            text: "Edited reply",
-            settle: true,
-          })
-          .pipe(Effect.provide(h.layer));
-      expect(yield* send(first.draftVersion).pipe(Effect.flip)).toMatchObject({
-        message: expect.stringContaining("replaced or sent"),
-      });
+      const rejected = yield* h.inbox
+        .send({
+          ...h.keyOf("c"),
+          text: "Old draft",
+          ...legacyFields,
+        })
+        .pipe(Effect.provide(h.layer), Effect.flip);
+      expect(rejected).toMatchObject({ message: expect.stringContaining("Refresh the page") });
       expect(h.posted).toEqual([]);
-      h.settleBehavior = "fail";
-      expect(yield* send(current.draftVersion)).toMatchObject({
-        messageId: "sent-1",
-        settlement: "failed",
-        archived: true,
+    }),
+  );
+
+  it.effect("returns the receipt and keeps the claim if clearing a delivered preview fails", () =>
+    Effect.gen(function* () {
+      const h = yield* harness(oneConversation);
+      const { delegationId, send, version } = yield* prepareThreadSend(h, "reply");
+      using clear = vi.spyOn(h.runtime.store, "clearSnapshot").mockReturnValue(
+        Effect.fail(
+          new InboxStore.InboxStoreError({
+            operation: "clearSnapshot",
+            path: "inbox.sqlite",
+            cause: new Error("test failure"),
+          }),
+        ),
+      );
+      const result = yield* send(true);
+      expect(result).toContain("message sent-1");
+      expect(result).toContain("The message was sent, but the preview could not be cleared.");
+      expect(h.settledThreads).toEqual(["thread-1"]);
+      expect(yield* h.runtime.store.getSnapshot(delegationId)).toMatchObject({
+        version,
+        claimed: true,
       });
-      expect((yield* read).draft).toBeNull();
-      expect((yield* h.runtime.store.getDelegation(delegationId))?.settledAt).toBeNull();
-      expect(yield* send(current.draftVersion).pipe(Effect.flip)).toMatchObject({
+      clear.mockRestore();
+      expect(yield* send().pipe(Effect.flip)).toMatchObject({
+        message: expect.stringContaining("already used"),
+      });
+      expect(h.posted).toHaveLength(1);
+    }),
+  );
+
+  it.effect("keeps the preview claimed when the adapter does not confirm a message id", () =>
+    Effect.gen(function* () {
+      const h = yield* harness(oneConversation, () => json(200, { ok: true }));
+      const { delegationId, send, version } = yield* prepareThreadSend(h, "reply");
+      expect(yield* send().pipe(Effect.flip)).toMatchObject({ code: "delivery_unknown" });
+      expect(yield* h.runtime.store.getSnapshot(delegationId)).toMatchObject({
+        text: "reply",
+        version,
+        claimed: true,
+      });
+      expect(yield* send().pipe(Effect.flip)).toMatchObject({
+        message: expect.stringContaining("already used"),
+      });
+      expect(h.posted).toHaveLength(1);
+    }),
+  );
+
+  it.effect("archives the exact preview and refuses to resend after failed settlement", () =>
+    Effect.gen(function* () {
+      const h = yield* harness(oneConversation);
+      const text = "  Approved reply.\n\nSecond paragraph.\n";
+      const { delegationId, send } = yield* prepareThreadSend(h, text);
+      h.settleBehavior = "fail";
+      expect(yield* send(true)).toContain("The message was sent, but settlement failed.");
+      expect(h.posted).toEqual([{ conversationId: "c", replyToId: "m1", text }]);
+      const itemDir = NodePath.join(h.runtime.itemsDir, delegationId);
+      const files = yield* Effect.promise(() => NodeFSP.readdir(itemDir));
+      const record = files.find((file) => file.startsWith("sent."))!;
+      expect(
+        yield* Effect.promise(() => NodeFSP.readFile(NodePath.join(itemDir, record), "utf8")),
+      ).toContain(text);
+      expect(yield* h.runtime.store.getSnapshot(delegationId)).toBeNull();
+      expect(yield* send(true).pipe(Effect.flip)).toMatchObject({
         message: expect.stringContaining("replaced or sent"),
       });
+      expect((yield* h.runtime.store.getDelegation(delegationId))?.settledAt).toBeNull();
       h.settleBehavior = null;
       yield* h.inbox
         .settle({ channelId: h.channelId, delegationId, settled: true })
         .pipe(Effect.provide(h.layer));
       expect((yield* h.runtime.store.getDelegation(delegationId))?.settledAt).not.toBeNull();
-      expect(h.posted).toEqual([{ conversationId: "c", text: "Edited reply" }]);
+      expect(h.posted).toHaveLength(1);
     }),
   );
 
-  it.effect("publishes and reads a bot-only draft, and keeps it when delivery is unknown", () =>
-    Effect.gen(function* () {
-      const h = yield* harness(oneConversation, () => json(200, { ok: true }));
-      const handler = { kind: "bot" as const, id: "bot", name: "Bot" };
-      const key = h.keyOf("c");
-      const { delegationId } = yield* h.inbox
-        .openFollowUp(
-          {
-            ...key,
-            anchorMessageId: "m1",
-            scope: "chain",
-          },
-          handler,
-        )
-        .pipe(Effect.provide(h.layer));
-      expect(yield* h.runtime.store.linksForDelegation(delegationId)).toEqual([]);
-      const ref = { channelId: h.channelId, delegationId, botId: handler.id };
-      const revision = h.runtime.hub.revision(h.channelId);
-      const draft = yield* h.inbox.writeHandlerDraft({ ...ref, replyToId: "m1", text: "Draft" });
-      expect(h.runtime.hub.revision(h.channelId)).toBeGreaterThan(revision);
-      const detail = yield* h.inbox
-        .readDelegation(delegationQuery(h, delegationId))
-        .pipe(Effect.provide(h.layer));
-      expect(detail).toMatchObject({
-        delegation: { handler, thread: null, hasDraft: true },
-        draft: "Draft",
-        draftReplyToId: "m1",
-        draftVersion: draft.version,
-      });
-      const rejected = yield* h.inbox
-        .send({
-          ...key,
-          delegationId,
-          draftVersion: draft.version,
-          replyToId: "m1",
-          text: "Edited draft",
-        })
-        .pipe(Effect.provide(h.layer), Effect.flip);
-      expect(rejected).toMatchObject({ code: "delivery_unknown" });
-      expect(yield* h.inbox.readHandlerDraft(ref)).toEqual(draft);
-      expect(yield* h.inbox.clearHandlerDraft({ ...ref, version: "older" })).toBe(false);
-      expect(yield* h.inbox.clearHandlerDraft({ ...ref, version: draft.version })).toBe(true);
-      expect(yield* h.inbox.readHandlerDraft(ref)).toBeNull();
-    }),
-  );
-
-  it.effect("records what was actually sent from a delegation, edited draft or typed reply", () =>
+  it.effect("reports an archive failure without hiding delivery", () =>
     Effect.gen(function* () {
       const h = yield* harness(oneConversation);
-      const { dir, delegationId } = yield* linkThread(h, "c", "m1", "thread-1", 1);
-      yield* Effect.promise(() =>
-        NodeFSP.writeFile(NodePath.join(dir, "draft.md"), "draft text\n"),
-      );
-      const { draftVersion } = yield* h.inbox
-        .readDelegation(delegationQuery(h, delegationId))
-        .pipe(Effect.provide(h.layer));
-      const sent = yield* h.inbox
-        .send({
-          ...h.keyOf("c"),
-          delegationId,
-          draftVersion,
-          replyToId: "m1",
-          text: "edited text",
-        })
-        .pipe(Effect.provide(h.layer));
-      expect(sent.messageId).toBe("sent-1");
-      expect(h.posted).toEqual([{ conversationId: "c", replyToId: "m1", text: "edited text" }]);
-      const delegationDir = NodePath.join(h.runtime.itemsDir, delegationId);
-      const files = yield* Effect.promise(() => NodeFSP.readdir(delegationDir));
-      const record = files.find((file) => file.startsWith("sent."));
-      expect(record).toBeDefined();
-      const text = yield* Effect.promise(() =>
-        NodeFSP.readFile(NodePath.join(delegationDir, record!), "utf8"),
-      );
-      expect(text).toContain("edited text");
-      expect(text).toContain('messageId: "sent-1"');
-      expect(text).toContain("source: edited draft");
-      const threadFiles = yield* Effect.promise(() => NodeFSP.readdir(dir));
-      expect(threadFiles).not.toContain("draft.md");
-      expect(threadFiles.some((file) => /^draft\..+\.md$/.test(file))).toBe(true);
-      const listed = yield* h.inbox.listInbox(h.channelId).pipe(Effect.provide(h.layer));
-      expect(listed.delegations[0]!.lastSentAt).not.toBeNull();
-
-      const typed = yield* harness(oneConversation);
-      const typedId = yield* saveDelegation(typed, "c", "m1");
-      yield* typed.inbox
-        .send({ ...typed.keyOf("c"), delegationId: typedId, text: "by hand" })
-        .pipe(Effect.provide(typed.layer));
-      const typedDir = NodePath.join(typed.runtime.itemsDir, typedId);
-      const [typedRecord] = yield* Effect.promise(() => NodeFSP.readdir(typedDir));
-      expect(
-        yield* Effect.promise(() =>
-          NodeFSP.readFile(NodePath.join(typedDir, typedRecord!), "utf8"),
-        ),
-      ).toContain("source: typed");
-
-      // A reply outside any delegation keeps no copy.
-      const plain = yield* typed.inbox
-        .send({ ...typed.keyOf("c"), text: "hi" })
-        .pipe(Effect.provide(typed.layer));
-      expect(plain).toEqual({
-        messageId: "sent-1",
-        archived: null,
-        settlement: null,
-        unresolvedMentions: [],
-        failedAttachments: [],
-      });
-    }),
-  );
-
-  it.effect("reports a sent message whose copy could not be saved, without failing the send", () =>
-    Effect.gen(function* () {
-      const h = yield* harness(oneConversation);
-      const delegationId = yield* saveDelegation(h, "c", "m1");
-      // A file where the delegation's folder should be: the copy cannot be written.
+      const { dir, delegationId, send } = yield* prepareThreadSend(h, "reply");
+      const itemDir = NodePath.join(h.runtime.itemsDir, delegationId);
+      const sentAt = at(2).replace(/[:.]/g, "-");
+      const sentFile = `sent.${sentAt}.3090701a.md`;
       yield* Effect.promise(async () => {
-        await NodeFSP.mkdir(h.runtime.itemsDir, { recursive: true });
-        await NodeFSP.writeFile(NodePath.join(h.runtime.itemsDir, delegationId), "");
+        await NodeFSP.access(dir);
+        await NodeFSP.mkdir(NodePath.join(itemDir, sentFile));
       });
-      const sent = yield* h.inbox
-        .send({ ...h.keyOf("c"), delegationId, text: "reply" })
-        .pipe(Effect.provide(h.layer));
-      expect(sent.archived).toBe(false);
+      const result = yield* send();
+      expect(result).toContain("message sent-1");
+      expect(result).toContain("The sent message could not be archived.");
+      expect(h.posted).toHaveLength(1);
     }),
   );
 
@@ -1737,46 +1633,6 @@ describe("delegateExclusively", () => {
       const results = yield* Effect.all([run, run], { concurrency: "unbounded" });
       expect(launches).toBe(1);
       expect(results.map((result) => result.threadId)).toEqual(["thread-1", "thread-1"]);
-    }),
-  );
-});
-
-// The run's records come from a thread; kept here so the fallback has one end-to-end case.
-describe("tagged replies", () => {
-  it.effect("fills only the current thread's folder from its finished run", () =>
-    Effect.gen(function* () {
-      const h = yield* harness(() => [
-        { id: "c", messages: [{ id: "m1", minute: 1, author: THEM }] },
-      ]);
-      const { dir, delegationId } = yield* linkThread(h, "c", "m1", "thread-1", 1);
-      h.shells.set("thread-1", {
-        ...idleShell("thread-1"),
-        latestRunId: "run-1",
-        latestRunCompletedAt: DateTime.makeUnsafe(at(2)),
-      } as unknown as OrchestrationV2ThreadShell);
-      const layer = Layer.merge(
-        h.layer,
-        Layer.mock(ThreadManagement.ThreadManagementService)({
-          getThreadShell: (threadId) => Effect.succeed(h.shells.get(threadId) ?? null),
-          getThreadRecords: () =>
-            Effect.succeed({
-              messages: [
-                {
-                  text: "Done. <draft>fixed it</draft>",
-                  streaming: false,
-                  createdAt: DateTime.makeUnsafe(at(2)),
-                },
-              ],
-            } as never),
-        }),
-      );
-      const detail = yield* h.inbox
-        .readDelegation(delegationQuery(h, delegationId))
-        .pipe(Effect.provide(layer));
-      expect(detail.draft).toBe("fixed it");
-      expect(
-        yield* Effect.promise(() => NodeFSP.readFile(NodePath.join(dir, "draft.md"), "utf8")),
-      ).toBe("fixed it\n");
     }),
   );
 });

@@ -74,7 +74,6 @@ import { environmentThreadShells } from "../../state/threads";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { CreateBotDialog, rememberBot } from "../bot/BotsPage";
 import { forkRequest } from "../forkApiAccess";
-import { FollowUpStatus } from "../inbox/InboxList";
 import { SIDEBAR_STATUS, StatusLabel } from "../inbox/DelegationPane";
 import { NEEDS_YOU_STATUSES, agoLabel, lastMessageLine, minuteToMs } from "../inbox/inboxView";
 import { useInboxOverviews } from "../inbox/useInboxOverviews";
@@ -785,28 +784,14 @@ function BotStatus({
   }
 }
 
-/** Each environment's threads waiting on the user, for follow-ups whose thread is blocked. */
-function useBlockedThreads(): ReadonlyMap<EnvironmentId, ReadonlySet<string>> {
-  const shells = useQuietThreadShells();
-  const blocked = new Map<EnvironmentId, Set<string>>();
-  for (const shell of shells) {
-    if (!NEEDS_YOU_STATUSES.has(resolveForkThreadStatus(shell))) continue;
-    const set = blocked.get(shell.environmentId) ?? new Set<string>();
-    set.add(shell.id);
-    blocked.set(shell.environmentId, set);
-  }
-  return blocked;
-}
-
 function InboxGroup({ inScope }: { readonly inScope: (environmentId: EnvironmentId) => boolean }) {
   const navigate = useNavigate();
   const closeMobile = useCloseMobileSidebar();
   const inboxes = useInboxOverviews().filter((inbox) => inScope(inbox.environmentId));
-  const blocked = useBlockedThreads();
   const now = minuteToMs(useNowMinute());
   const [collapsed, setCollapsed] = useLocalStorage(INBOX_COLLAPSED_KEY, false, Schema.Boolean);
   if (inboxes.length === 0) return null;
-  const items = attentionItems(inboxes, blocked);
+  const items = attentionItems(inboxes);
   const shown = items.slice(0, SIDEBAR_INBOX_ROWS);
   const more = items.length - shown.length;
   const open = (item: AttentionItem | null) => {
@@ -850,9 +835,7 @@ function InboxGroup({ inScope }: { readonly inScope: (environmentId: Environment
               key={`${item.environmentId}:${item.channelId}:${item.conversation.id}`}
               title={item.conversation.name}
               status={
-                item.followUp ? (
-                  <FollowUpStatus environmentId={item.environmentId} delegation={item.followUp} />
-                ) : item.conversation.unread ? (
+                item.conversation.unread ? (
                   <UnreadCount
                     count={Math.max(item.conversation.unreadCount ?? 1, 1)}
                     muted={item.conversation.muted}

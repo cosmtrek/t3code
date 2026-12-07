@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Native watcher fixtures and independent temporary directories exercise runtime lifecycle.
+// @effect-diagnostics nodeBuiltinImport:off - Independent temporary directories exercise runtime lifecycle.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -27,16 +27,10 @@ import * as InboxRuntime from "./InboxRuntime.ts";
 import * as NodeSqlite from "node:sqlite";
 
 const io = vi.hoisted(() => ({
-  watch: vi.fn(),
   readdir: vi.fn<(path: string) => Promise<string[]>>(),
   stat: vi.fn<(path: string) => Promise<{ mtimeMs: number }>>(),
   rm: vi.fn<(path: string) => Promise<void>>(),
 }));
-vi.mock("node:fs", async (original) => ({
-  ...(await original<typeof import("node:fs")>()),
-  watch: io.watch,
-}));
-
 const DAY = 86_400_000;
 const NOW = 100 * DAY;
 
@@ -69,12 +63,6 @@ const setup = Effect.gen(function* () {
   );
   const scope = yield* Scope.make();
   yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
-  const watcher = { close: vi.fn(), on: vi.fn() };
-  let notify: (event: string, filename: string) => void = () => undefined;
-  io.watch.mockReset().mockImplementation((_path, _options, listener) => {
-    notify = listener;
-    return watcher;
-  });
   io.readdir.mockReset().mockResolvedValue([]);
   io.stat.mockReset();
   io.rm.mockReset().mockResolvedValue(undefined);
@@ -89,7 +77,6 @@ const setup = Effect.gen(function* () {
   const stop = vi.fn(() => hub.stop());
   yield* Scope.addFinalizer(scope, Effect.suspend(stop));
   const close = vi.spyOn(NodeSqlite.DatabaseSync.prototype, "close");
-  const publish = vi.spyOn(hub, "publish");
   const context = yield* Layer.build(ServerConfig.layerTest(root, root)).pipe(
     Effect.provide(NodeServices.layer),
   );
@@ -133,12 +120,9 @@ const setup = Effect.gen(function* () {
   return {
     activeSleeps: () => activeSleeps,
     build,
-    watcher,
     start,
     stop,
     close,
-    publish,
-    emit: (filename: string) => notify("change", filename),
     shutdown: Scope.close(scope, Exit.void),
   };
 });
@@ -165,52 +149,6 @@ describe("InboxRuntime lifecycle", () => {
         const fixture = yield* setup;
         expect(Exit.isFailure(yield* Effect.exit(fixture.build(true)))).toBe(true);
         yield* fixture.shutdown;
-        expect(fixture.watcher.close).toHaveBeenCalledTimes(1);
-        expect(fixture.stop).toHaveBeenCalledTimes(1);
-        expect(fixture.close).toHaveBeenCalledTimes(1);
-        expect(fixture.activeSleeps()).toBe(0);
-      }),
-    ),
-  );
-
-  it.effect("coalesces per item for 300ms without extending the first deadline", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fixture = yield* setup;
-        const context = yield* fixture.build();
-        const store = Context.get(context, InboxRuntime.InboxRuntime).store;
-        for (const id of ["a", "b"]) {
-          yield* store.addLink({
-            delegationId: id,
-            channelId: id,
-            conversationId: "c",
-            threadId: id,
-            projectId: "p",
-            createdAt: "2026-01-01T00:00:00.000Z",
-          });
-        }
-        const onError = fixture.watcher.on.mock.calls.find(([event]) => event === "error")?.[1];
-        expect(onError).toBeTypeOf("function");
-        onError(new Error("watch error"));
-        fixture.emit("a/thread/draft.md");
-        yield* TestClock.adjust(200);
-        fixture.emit("a/thread/draft.md");
-        fixture.emit("b/thread/draft.md");
-        fixture.emit("unlinked/thread/draft.md");
-        yield* TestClock.adjust(99);
-        expect(fixture.publish).not.toHaveBeenCalled();
-        yield* TestClock.adjust(1);
-        expect(fixture.publish.mock.calls).toEqual([[{ type: "inbox", channelId: "a" }]]);
-        yield* TestClock.adjust(200);
-        expect(fixture.publish.mock.calls).toEqual([
-          [{ type: "inbox", channelId: "a" }],
-          [{ type: "inbox", channelId: "b" }],
-        ]);
-        fixture.emit("a/thread/draft.md");
-        yield* fixture.shutdown;
-        yield* TestClock.adjust(DAY);
-        expect(fixture.publish).toHaveBeenCalledTimes(2);
-        expect(fixture.watcher.close).toHaveBeenCalledTimes(1);
         expect(fixture.stop).toHaveBeenCalledTimes(1);
         expect(fixture.close).toHaveBeenCalledTimes(1);
         expect(fixture.activeSleeps()).toBe(0);
@@ -260,7 +198,7 @@ describe("InboxRuntime lifecycle", () => {
       ),
   );
 
-  it.effect("degrades on hub start and watch acquisition failures and still closes the store", () =>
+  it.effect("degrades on hub start failure and still closes the store", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fixture = yield* setup;
@@ -272,9 +210,6 @@ describe("InboxRuntime lifecycle", () => {
             }),
           ),
         );
-        io.watch.mockImplementation(() => {
-          throw new Error("watch unavailable");
-        });
         yield* fixture.build();
         yield* fixture.shutdown;
         expect(fixture.close).toHaveBeenCalledTimes(1);

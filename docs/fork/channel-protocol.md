@@ -42,8 +42,7 @@ is "Sign-in needed" (reading works, sending does not); `online: false` is "Colle
 
 The adapter supplies no prompts. When the user delegates, T3 writes the thread's first message
 itself: where the context file is, the user's request (a "read and report back" default when
-blank), the original link, and the rule for `draft.md`, which the thread writes only when the
-user asks for a reply.
+blank), the original link, and the instructions for drafting in the dialogue and confirming a send.
 
 `/config` may also list `capabilities`: the optional parts of this page the adapter implements,
 `"mentions"`, `"markdown"`, `"attachments"`, and `"quotes"` (see [Sending](#sending)). T3 offers a feature
@@ -198,7 +197,7 @@ mention of everyone.
 An adapter with the `"markdown"` capability takes `"format": "markdown"` (the default is
 `"text"`) and sends `text` as the chat app's rich text: bold, italics, lists, quotes, links, and
 code blocks, and whatever else it can render. What it cannot render goes out as written. T3
-sends an agent's draft as Markdown and what the user typed as text, unless the user switches it.
+sends an agent's approved reply as Markdown and what the user typed as text, unless the user switches it.
 The message reads back as the adapter renders received rich text: plain `text`, or Markdown with
 `"format": "markdown"`. A `@name` inside a code block
 is not a mention; an entry that occurs only there is reported in `unresolvedMentions`.

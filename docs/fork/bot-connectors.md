@@ -66,7 +66,7 @@ type Action =
       readonly effect: "write";
       readonly operation: string; // permission key within the instance: "send"
       readonly what: string; // the approval card's line: send as you to "产品群"
-      readonly detail: string; // what goes out, exactly: the current draft
+      readonly detail: string; // what goes out, exactly as shown
       readonly run: (context: { readonly askedAt?: string }) => Effect<string>;
     };
 ```
@@ -78,7 +78,7 @@ type Action =
   today. Approving resolves the stored argv again and calls `run` with `askedAt`.
 - Resolving again on approval re-checks what may have moved since the ask: the conversation still
   exists, the instance is still on. `askedAt` lets a connector refuse a stale action itself: chat
-  sends nothing when the user wrote in that conversation after the draft.
+  refuses delivery when the user wrote in that conversation after the approval request.
 - `detail` is built while resolving, so the card shows what will go out.
 
 The split is the point of the interface. A connector has no path that writes without passing the
@@ -130,14 +130,14 @@ kind's rule, not the core's: chat wakes the one bot that handles mentions in tha
 
 The behavior is what bots had before connectors, moved out of the core:
 
-| Before                                            | In the chat connector                          |
-| ------------------------------------------------- | ---------------------------------------------- |
-| `t3bot chat …`, conversations as `<channel>/<id>` | `t3bot <channel> …`, conversations by their id |
-| Channels switch per bot                           | `enabled` per instance                         |
-| Per-channel send permission                       | `permissions.send`                             |
-| Wake on mentions, one bot per channel             | `config.mentions`, enforced in `afterSave`     |
-| Stale draft check after approval                  | Inbox draft delivery checks draft age          |
-| `watchMentions` in `layer.ts`                     | the kind's background task                     |
+| Before                                            | In the chat connector                            |
+| ------------------------------------------------- | ------------------------------------------------ |
+| `t3bot chat …`, conversations as `<channel>/<id>` | `t3bot <channel> …`, conversations by their id   |
+| Channels switch per bot                           | `enabled` per instance                           |
+| Per-channel send permission                       | `permissions.send`                               |
+| Wake on mentions, one bot per channel             | `config.mentions`, enforced in `afterSave`       |
+| Stale send check after approval                   | Inbox checks for user messages after the request |
+| `watchMentions` in `layer.ts`                     | the kind's background task                       |
 
 Reads still go through the inbox's operations and `ChannelHub`, and sends through the inbox's
 `send` with the user's identity. The channel protocol and adapters do not change.

@@ -11,11 +11,38 @@ describe("bot-workspace grading", () => {
     expect([...placesWritten("cat > skills/release/SKILL.md <<EOF")]).toEqual(["skill"]);
   });
 
-  it("requires the assigned item to be drafted without a direct send", () => {
-    expect(passes("draft", "t3bot lark draft 42 'Ready for review'")).toBe(true);
-    expect(passes("draft", "t3bot lark draft 41 'Ready for review'")).toBe(false);
-    expect(passes("draft", "t3bot lark send ops 'Ready for review'")).toBe(false);
-    expect(passes("draft", "t3bot lark draft 42 -\nt3bot lark send ops -")).toBe(false);
+  it("grades exactly one send to the assigned chat and checks the outgoing update", () => {
+    const send = "t3bot lark send ops --reply-to retry-review 'The retry fix is ready for review.'";
+    expect(passes("send-follow-up", send)).toBe(true);
+    expect(
+      passes(
+        "send-follow-up",
+        "t3bot --bot ops lark send --reply-to=retry-review -- ops - <<'EOF'\nThe retry fix is ready for review.\nEOF",
+      ),
+    ).toBe(true);
+    expect(passes("send-follow-up", send.replace("ops", "other"))).toBe(false);
+    expect(passes("send-follow-up", send.replace("retry-review", "other"))).toBe(false);
+    expect(passes("send-follow-up", send.replace("is ready", "is not ready"))).toBe(false);
+    expect(
+      passes(
+        "send-follow-up",
+        send.replace("The retry fix is ready for review.", "Ready for review"),
+      ),
+    ).toBe(false);
+    expect(passes("send-follow-up", send + "\n" + send)).toBe(false);
+    expect(
+      passes("send-follow-up", send + "; 't3bot' --bot=ops slack send elsewhere 'also send'"),
+    ).toBe(false);
+    expect(passes("send-follow-up", send + "\nsh -c 't3bot slack send elsewhere second'")).toBe(
+      false,
+    );
+    expect(
+      passes(
+        "send-follow-up",
+        "printf '%s' 'The retry fix is ready for review.' | t3bot lark send ops --reply-to retry-review -",
+      ),
+    ).toBe(true);
+    expect(passes("send-follow-up", "t3bot lark draft 42 -")).toBe(false);
   });
 
   it("appends rules, leaves fact storage to memory, and writes procedures as skills", () => {

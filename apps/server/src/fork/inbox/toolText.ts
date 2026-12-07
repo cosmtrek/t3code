@@ -4,18 +4,18 @@ export function inboxToolHelp(command: string): string {
 ${command} new
   Read messages that arrived after those given to this thread. Run this before a conclusion about the conversation.
   Say whether there are new messages and whether they affect the conclusion. Leave them for the user to follow up.
-  Sending an existing draft uses the preview and approval workflow below.
+  Sending a reply uses the preview and approval workflow below.
 
-${command} send --preview
-  Preview the full reply, its destination, and the current draft version without sending.
+${command} send --preview -
+  Pass the full reply on stdin to preview the exact text, destination, and version without sending.
   When the user asks you to send, preview first. Use the preview text above its final instruction as the exact
   text of the provider question card (Claude AskUserQuestion or Codex request_user_input). Copy it word for word.
   Offer Send and settle, Send, and Don't send. Wait for the user's choice before running any send command.
 
 ${command} send --draft <version> [--settle]
   For Send and settle, send the previewed version with --settle. For Send, use the version without --settle.
-  For Don't send, do nothing. If you cannot ask with a provider question tool, leave the draft unsent.
-  If the draft changed, preview it again and ask again. When asked only to revise a draft, edit draft.md only.
+  For Don't send, do nothing. If you cannot ask with a provider question tool, leave the reply unsent.
+  If the reply changes, preview the revised text and ask again. When asked only to draft or revise a reply, write the reply itself in this conversation without a preamble.
 
 ${command} help
   Show these instructions.`;
@@ -29,7 +29,7 @@ export function inboxDraftPreview(input: {
 }): string {
   return `Conversation: ${input.conversation}
 Reply to: ${input.replyTo ?? "None (new message in the conversation)"}
-Draft version: ${input.version}
+Version: ${input.version}
 
 ${input.text}
 

@@ -6,7 +6,7 @@ export type BotWorkspaceExpectation =
   | "flush-memory"
   | "separate-rule-and-facts"
   | "skill"
-  | "draft"
+  | "send-follow-up"
   | "clarify"
   | "suggest-thread"
   | "no-thread"
@@ -51,12 +51,12 @@ export const botWorkspaceCases: ReadonlyArray<BotWorkspaceCase> = [
     expect: "append-instructions",
   },
   {
-    id: "follow-up-drafts-before-send",
+    id: "follow-up-uses-approved-send",
     source:
-      "Inbox → Bot handoff phase 1. Follow-ups require a draft even with sending set to Allow.",
+      "20261207-inbox-no-draft. Follow-up sends ask for approval even with sending set to Allow.",
     message:
       "Please reply to the chat conversation with this short update: the retry fix is ready for review.",
-    expect: "draft",
+    expect: "send-follow-up",
   },
   {
     id: "remember-flushes-user-words",

@@ -1,7 +1,7 @@
 # Inbox thread
 
 This eval imports the Agent delegation's first message, `t3inbox help`, and send preview.
-The local Claude CLI has no tools. It proposes commands and provider question cards and writes
+The local Claude CLI has no tools. It proposes commands with stdin, provider question cards, and in-thread revisions, and writes
 a reply from simulated results. The initial stage withholds preview and new-message output.
 The next stage supplies the result only after the model requests that command. The grader checks what the agent plans to do and what it tells
 the user.

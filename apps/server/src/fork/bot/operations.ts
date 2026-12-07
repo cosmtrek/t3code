@@ -68,6 +68,7 @@ import {
   RECENT_CHAT_LIMIT,
   type PacketInput,
 } from "./packet.ts";
+import { shellQuote } from "./shellQuote.ts";
 import { nextDueAt } from "./routines.ts";
 import { briefFor, listInstances } from "./connectors/registry.ts";
 import {
@@ -998,10 +999,6 @@ const workThreadTitle = (name: string) => `${name} (bot)`;
 
 const sameModel = (left: ModelSelection, right: ModelSelection) =>
   JSON.stringify(left) === JSON.stringify(right);
-
-/** Quotes a word for a POSIX shell; the state folder may hold spaces (`Application Support`). */
-export const shellQuote = (word: string) =>
-  /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
 
 const toolCommand = (runtime: BotRuntime["Service"], botId: string) =>
   `${shellQuote(runtime.cliPath)} --bot ${shellQuote(botId)}`;

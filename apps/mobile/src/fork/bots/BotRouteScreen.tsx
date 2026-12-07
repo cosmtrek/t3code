@@ -17,6 +17,7 @@ import type {
   BotChatRow,
   BotChatView,
   BotQuestion,
+  BotQuestionAnswer,
   PendingBotMessage,
   ShownBotMessage,
 } from "@t3tools/fork-client/bots";
@@ -32,7 +33,15 @@ import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type * as React from "react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { AppState, Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
+import {
+  Alert,
+  AppState,
+  Platform,
+  Pressable,
+  ScrollView,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import { useMessages } from "gt-react-native";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/models";
@@ -846,7 +855,7 @@ function QuestionCard(props: {
   const answer = async (approve: boolean, settle = false) => {
     setBusy(true);
     setError(null);
-    await forkRequest(props.environmentId, "/bots/question/answer", {
+    await forkRequest<BotQuestionAnswer>(props.environmentId, "/bots/question/answer", {
       method: "POST",
       body: {
         botId: props.botId,
@@ -854,10 +863,14 @@ function QuestionCard(props: {
         approve,
         ...(settle ? { settle } : {}),
       },
-    }).catch((cause: unknown) => {
-      setError(asForkError(cause).message);
-      setBusy(false);
-    });
+    })
+      .then((outcome) => {
+        if (outcome?.ok === false) Alert.alert("Approval could not run", outcome.output);
+      })
+      .catch((cause: unknown) => {
+        setError(asForkError(cause).message);
+        setBusy(false);
+      });
   };
   return (
     <BotCard
@@ -888,7 +901,7 @@ function QuestionCard(props: {
             disabled={busy}
             onPress={() => void answer(true)}
           />
-          {props.question.draftVersion ? (
+          {props.question.canSettle ? (
             <Button
               size="compact"
               tone="primary"
@@ -920,7 +933,7 @@ function QuestionCard(props: {
         ) : null}
       </Pressable>
       {open && details !== "" ? (
-        // A drafted reply is approved as written, so all of it stays readable.
+        // A reply is approved as written, so all of it stays readable.
         <ScrollView nestedScrollEnabled style={{ maxHeight: 240, flexGrow: 0 }}>
           <Text selectable className="text-xs text-foreground-muted">
             {details}

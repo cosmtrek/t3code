@@ -9,18 +9,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Artifacts from "./artifacts.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as FileSystem from "effect/FileSystem";
-import * as PlatformError from "effect/PlatformError";
-import * as Deferred from "effect/Deferred";
-import * as Fiber from "effect/Fiber";
 
-import {
-  buildContextMarkdown,
-  firstMessage,
-  mediaFileName,
-  parseFallbackDraft,
-  threadTitle,
-} from "./context.ts";
+import { buildContextMarkdown, firstMessage, mediaFileName, threadTitle } from "./context.ts";
 import {
   agentUnseen,
   compareConversations,
@@ -264,8 +254,7 @@ describe("delegation text", () => {
       "Find why sign-in fails",
       "Open in app: https://chat.example.com/t/1",
     ]);
-    expect(text).toContain("/ctx/draft.md`");
-    expect(text).toContain("<draft>");
+    expect(text).toContain("write the full reply here in this conversation");
     const blank = firstMessage({
       tool: "/state/contexts/t3inbox",
       contextDir: "/ctx",
@@ -315,13 +304,6 @@ describe("delegation text", () => {
     expect(markdown).toContain(`### Unknown · ${hoursAgo(1)}`);
     // A forward's title comes before the chat it carries.
     expect(markdown).toContain("> Rich content: Forwarded · 1 message\n\nhello");
-  });
-
-  it("parses the last tagged draft", () => {
-    expect(parseFallbackDraft("<draft>old</draft> text\n<draft>\n new reply \n</draft>")).toBe(
-      "new reply",
-    );
-    expect(parseFallbackDraft("<draft>  </draft> nothing")).toBeNull();
   });
 
   it.each([
@@ -476,6 +458,19 @@ describe("InboxStore", () => {
       ]);
       yield* store.markConversationRead({ channelId: "a", conversationId: "b" }, hoursAgo(0));
       yield* store.setSettled("item-t", hoursAgo(0));
+      const preview = {
+        version: "preview-1",
+        threadId: "thread-2",
+        text: "Approved reply",
+        conversationName: "Chat",
+        replyTo: null,
+        replyToId: null,
+        inThread: null,
+        mentions: [],
+        createdAt: hoursAgo(0),
+      };
+      yield* store.saveSnapshot("item-t", preview);
+      expect(yield* store.claimSnapshot("item-t", preview.version)).toBe(true);
       yield* store.close();
       const reopened = yield* InboxStore.make(file);
       expect(
@@ -486,9 +481,14 @@ describe("InboxStore", () => {
         "thread-2",
         "thread-1",
       ]);
+      expect(yield* reopened.getSnapshot("item-t")).toEqual({ ...preview, claimed: true });
+      expect(yield* reopened.claimSnapshot("item-t", preview.version)).toBe(false);
+      yield* reopened.saveSnapshot("item-t", { ...preview, version: "preview-2" });
+      expect(yield* reopened.claimSnapshot("item-t", preview.version)).toBe(false);
+      expect(yield* reopened.claimSnapshot("item-t", "preview-2")).toBe(true);
       yield* reopened.close();
       const disk = new NodeSqlite.DatabaseSync(file);
-      expect(disk.prepare("PRAGMA user_version").get()?.user_version).toBe(6);
+      expect(disk.prepare("PRAGMA user_version").get()?.user_version).toBe(8);
       disk.close();
     }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -566,133 +566,6 @@ const artifactLayer = Artifacts.layer.pipe(Layer.provideMerge(NodeServices.layer
 const folder = Effect.promise(() =>
   NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-artifacts-")),
 );
-const read = (dir: string, file: string) =>
-  Effect.promise(() => NodeFSP.readFile(NodePath.join(dir, file), "utf8").catch(() => null));
-const write = (dir: string, file: string, text: string) =>
-  Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, file), text));
-
-describe("tagged-reply fallback", () => {
-  it.effect("lets a later run replace what an earlier run's tags wrote", () =>
-    Effect.gen(function* () {
-      const files = yield* Artifacts.Artifacts;
-      const dir = yield* folder;
-      yield* files.applyFallback(dir, "run-1", "first reply");
-      yield* files.applyFallback(dir, "run-2", "corrected reply");
-      expect(yield* files.readArtifacts(dir)).toEqual({ draft: "corrected reply" });
-      yield* write(dir, "draft.md", "edited by the thread\n");
-      yield* files.applyFallback(dir, "run-2", "corrected reply");
-      expect(yield* read(dir, "draft.md")).toBe("edited by the thread\n");
-    }).pipe(Effect.provide(artifactLayer)),
-  );
-
-  it.effect("never replaces a file the thread wrote itself", () =>
-    Effect.gen(function* () {
-      const files = yield* Artifacts.Artifacts;
-      const dir = yield* folder;
-      yield* write(dir, "draft.md", "from the file\n");
-      yield* files.applyFallback(dir, "run-1", "from tags");
-      expect(yield* files.readArtifacts(dir)).toEqual({ draft: "from the file" });
-      const owned = yield* folder;
-      yield* files.applyFallback(owned, "run-1", "tagged");
-      yield* write(owned, "draft.md", "rewritten\n");
-      yield* files.applyFallback(owned, "run-2", "newer tags");
-      expect(yield* read(owned, "draft.md")).toBe("rewritten\n");
-    }).pipe(Effect.provide(artifactLayer)),
-  );
-
-  it.effect("keeps a thread's write that lands while the fallback is writing", () =>
-    Effect.gen(function* () {
-      const files = yield* Artifacts.Artifacts;
-      const fs = yield* FileSystem.FileSystem;
-      const dir = yield* folder;
-      yield* files.applyFallback(dir, "run-1", "from tags", {
-        beforeWrite: (file) => write(dir, file, "thread wrote\n"),
-      });
-      expect(yield* read(dir, "draft.md")).toBe("thread wrote\n");
-      yield* write(dir, "draft.md", "x\n");
-      const owned = yield* folder;
-      yield* files.applyFallback(owned, "run-1", "first");
-      yield* files.applyFallback(owned, "run-2", "second", {
-        beforeWrite: (file) => write(owned, file, "thread wrote\n"),
-      });
-      expect(yield* read(owned, "draft.md")).toBe("thread wrote\n");
-      expect((yield* fs.readDirectory(owned)).filter((file) => file.includes(".aside"))).toEqual(
-        [],
-      );
-    }).pipe(Effect.provide(artifactLayer)),
-  );
-
-  it.effect("restores the original draft when replacement fails after moving it aside", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const dir = yield* folder;
-      let failed = false;
-      const injected = PlatformError.systemError({
-        _tag: "Unknown",
-        module: "FileSystem",
-        method: "writeFile",
-        pathOrDescriptor: dir,
-        cause: Object.assign(new Error("injected write failure"), { code: "EIO" }),
-      });
-      const files = yield* Artifacts.Artifacts.pipe(
-        Effect.provide(Artifacts.layer),
-        Effect.provideService(
-          FileSystem.FileSystem,
-          FileSystem.FileSystem.of({
-            ...fs,
-            writeFileString: (file, text, options) =>
-              Effect.suspend(() => {
-                if (
-                  file === NodePath.join(dir, "draft.md") &&
-                  text === "replacement\n" &&
-                  !failed
-                ) {
-                  failed = true;
-                  return Effect.fail(injected);
-                }
-                return fs.writeFileString(file, text, options);
-              }),
-          }),
-        ),
-      );
-      yield* files.applyFallback(dir, "run-1", "original reply");
-      const error = yield* Effect.flip(files.applyFallback(dir, "run-2", "replacement"));
-      expect(error.reason.cause).toMatchObject({ code: "EIO" });
-      expect(failed).toBe(true);
-      expect(yield* read(dir, "draft.md")).toBe("original reply\n");
-      expect((yield* fs.readDirectory(dir)).filter((name) => name.endsWith(".aside"))).toEqual([]);
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
-
-  it.effect("applies one run once when two reads race, and the next run still updates", () =>
-    Effect.gen(function* () {
-      const files = yield* Artifacts.Artifacts;
-      const dir = yield* folder;
-      yield* files.applyFallback(dir, "run-1", "one");
-      const queued = yield* Deferred.make<void>();
-      let other: Fiber.Fiber<void, PlatformError.PlatformError> | undefined;
-      yield* files.applyFallback(dir, "run-2", "two", {
-        beforeWrite: () =>
-          Effect.gen(function* () {
-            other = yield* files
-              .applyFallback(dir, "run-2", "two", {
-                onQueued: () => {
-                  Deferred.doneUnsafe(queued, Effect.void);
-                },
-              })
-              .pipe(Effect.forkChild);
-            yield* Deferred.await(queued);
-          }),
-      });
-      if (other === undefined) throw new Error("The competing fallback was not started.");
-      yield* Fiber.join(other);
-      expect(yield* read(dir, "draft.md")).toBe("two\n");
-      yield* files.applyFallback(dir, "run-3", "three");
-      expect(yield* read(dir, "draft.md")).toBe("three\n");
-    }).pipe(Effect.provide(artifactLayer)),
-  );
-});
-
 describe("sent records", () => {
   it.effect("keeps both of two sends made in the same millisecond", () =>
     Effect.gen(function* () {
@@ -705,8 +578,6 @@ describe("sent records", () => {
       ] as const) {
         yield* files.recordSent({
           itemDir,
-          draftDir: null,
-          draftAtSend: null,
           text,
           messageId,
           sentAt,
@@ -716,21 +587,6 @@ describe("sent records", () => {
         "first",
         "second",
       ]);
-    }).pipe(Effect.provide(artifactLayer)),
-  );
-});
-
-describe("discarding a draft", () => {
-  it.effect("drops the draft the user saw and keeps one the thread rewrote since", () =>
-    Effect.gen(function* () {
-      const files = yield* Artifacts.Artifacts;
-      const dir = yield* folder;
-      const at = "2026-11-16T12:00:00.000Z";
-      yield* write(dir, "draft.md", "newer reply\n");
-      expect(yield* files.discardDraft(dir, "older reply", at)).toBe(false);
-      expect((yield* files.readArtifacts(dir)).draft).toBe("newer reply");
-      expect(yield* files.discardDraft(dir, "newer reply", at)).toBe(true);
-      expect((yield* files.readArtifacts(dir)).draft).toBeNull();
     }).pipe(Effect.provide(artifactLayer)),
   );
 });

@@ -1,6 +1,5 @@
 import { LegendList } from "@legendapp/list/react";
-import type { EnvironmentId } from "@t3tools/contracts";
-import { CopyIcon, EllipsisIcon, Trash2Icon } from "lucide-react";
+import { CopyIcon, EllipsisIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -8,15 +7,8 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn } from "../../lib/utils";
 import { UnreadCount } from "../presentation";
-import type { InboxConversation, InboxDelegation } from "../types";
-import {
-  agoLabel,
-  followUpNeedsYou,
-  lastMessageLine,
-  minuteToMs,
-  nameOrUnknown,
-} from "./inboxView";
-import { SIDEBAR_STATUS, useFollowUpThreadStatus } from "./DelegationPane";
+import type { InboxConversation } from "../types";
+import { agoLabel, lastMessageLine, minuteToMs, nameOrUnknown } from "./inboxView";
 import { copyConversationId } from "./itemActions";
 
 export interface ConversationHandlers {
@@ -25,17 +17,7 @@ export interface ConversationHandlers {
 
 const LIST_CLASS = "min-h-0 flex-1 overscroll-contain [scrollbar-gutter:stable]";
 
-/** The open conversation's menu also discards its delegations' drafts. */
-export function ConversationMenu({
-  conversation,
-  drafts = 0,
-  onDiscardDrafts,
-}: {
-  readonly conversation: InboxConversation;
-  /** How many of its delegations hold a draft reply. */
-  readonly drafts?: number;
-  readonly onDiscardDrafts?: (conversation: InboxConversation) => void;
-}) {
+export function ConversationMenu({ conversation }: { readonly conversation: InboxConversation }) {
   return (
     <Menu>
       <MenuTrigger
@@ -55,45 +37,18 @@ export function ConversationMenu({
           <CopyIcon />
           Copy chat ID
         </MenuItem>
-        {drafts > 0 && onDiscardDrafts ? (
-          <MenuItem onClick={() => onDiscardDrafts(conversation)}>
-            <Trash2Icon />
-            {drafts === 1 ? "Discard draft" : `Discard ${drafts} drafts`}
-          </MenuItem>
-        ) : null}
       </MenuPopup>
     </Menu>
   );
 }
 
-export function FollowUpStatus({
-  environmentId,
-  delegation,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly delegation: InboxDelegation;
-}) {
-  const status = useFollowUpThreadStatus(environmentId, delegation);
-  if (!followUpNeedsYou(delegation, status)) return null;
-  if (delegation.hasDraft) {
-    return <span className="shrink-0 text-xs font-medium text-success">Draft</span>;
-  }
-  if (status === null || status === "ready") return null;
-  const { label, className } = SIDEBAR_STATUS[status];
-  return <span className={cn("shrink-0 text-xs font-medium", className)}>{label}</span>;
-}
-
 function ConversationRow({
-  environmentId,
   conversation,
-  followUp,
   now,
   selected,
   handlers,
 }: {
-  readonly environmentId: EnvironmentId;
   readonly conversation: InboxConversation;
-  readonly followUp: InboxDelegation | undefined;
   readonly now: number;
   readonly selected: boolean;
   readonly handlers: ConversationHandlers;
@@ -121,9 +76,6 @@ function ConversationRow({
               {nameOrUnknown(conversation.name)}
             </span>
             <span className="ms-auto flex shrink-0 items-center gap-1.5">
-              {followUp ? (
-                <FollowUpStatus environmentId={environmentId} delegation={followUp} />
-              ) : null}
               {conversation.muted && badge > 0 ? (
                 <span
                   role="img"
@@ -161,17 +113,13 @@ export type ConversationListItem =
   | {
       readonly type: "conversation";
       readonly conversation: InboxConversation;
-      /** The follow-up the row shows: one that waits on you, else the newest open one. */
-      readonly followUp: InboxDelegation | undefined;
     };
 
 export function ConversationList({
-  environmentId,
   items,
   selectedId,
   handlers,
 }: {
-  readonly environmentId: EnvironmentId;
   readonly items: ReadonlyArray<ConversationListItem>;
   readonly selectedId: string | null;
   readonly handlers: ConversationHandlers;
@@ -193,9 +141,7 @@ export function ConversationList({
           <p className="px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground">{item.label}</p>
         ) : (
           <ConversationRow
-            environmentId={environmentId}
             conversation={item.conversation}
-            followUp={item.followUp}
             now={now}
             selected={item.conversation.id === selectedId}
             handlers={handlers}

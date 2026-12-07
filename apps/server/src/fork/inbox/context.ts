@@ -3,17 +3,12 @@ import * as NodeCrypto from "node:crypto";
 
 import type { Conversation, Message } from "../channels/protocol.ts";
 
-export const DRAFT_FILE = "draft.md";
 export const CONTEXT_FILE = "context.md";
 export const REQUEST_FILE = "request.json";
 export const MEDIA_DIR = "media";
 
 const replyFormat = (markdown: boolean) =>
   markdown ? "simple Markdown, no headings or tables" : "plain text";
-
-function draftRule(contextDir: string, markdown: boolean): string {
-  return `When I ask for the reply to the chat ("reply that…", "tell them…", "make it shorter"), write the whole reply to \`${contextDir}/${DRAFT_FILE}\` as ${replyFormat(markdown)}, in the conversation's language, ready to send; if you cannot write there, end your message with \`<draft>…</draft>\` instead. Otherwise leave that file alone.`;
-}
 
 /** Adapters may send an empty name; the thread and its title still need one. */
 export const nameOrUnknown = (name: string) => (name.trim().length > 0 ? name.trim() : "Unknown");
@@ -41,7 +36,9 @@ export function firstMessage(input: {
     parts.push(skippedLine(input.skippedMessages, `from ${CONTEXT_FILE}`));
   }
   if (input.openUrl !== null) parts.push(`Open in app: ${input.openUrl}`);
-  parts.push(draftRule(input.contextDir, input.markdown));
+  parts.push(
+    `When the user asks to draft or revise a chat reply, write the full reply here in this conversation without a preamble, in the chat's language, using ${replyFormat(input.markdown)}. Send only when asked to send, using the preview and approval workflow.`,
+  );
   parts.push(
     `To send a reply back to the chat or check for newer messages, use \`${input.tool}\`. Run \`${input.tool} help\` for the workflow.`,
     `When the user asks for a conclusion about the conversation, first run \`${input.tool} new\`. Say whether there are new messages and whether they affect this work. Leave the new messages for the user to follow up.`,
@@ -69,18 +66,6 @@ export function threadTitle(senderName: string, preview: string): string {
       ? head.slice(0, wordEnd)
       : chars.slice(0, TITLE_SUMMARY_CHARS).join("");
   return `${senderName}: ${summary.trimEnd()}…`;
-}
-
-/** The last `<tag>…</tag>` in an agent reply, trimmed; null when it has none. */
-function lastTagged(text: string, tag: string): string | null {
-  const pattern = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g");
-  let found: string | null = null;
-  for (const match of text.matchAll(pattern)) found = match[1]!.trim();
-  return found !== null && found.length > 0 ? found : null;
-}
-
-export function parseFallbackDraft(text: string): string | null {
-  return lastTagged(text, "draft");
 }
 
 export interface ContextImage {
