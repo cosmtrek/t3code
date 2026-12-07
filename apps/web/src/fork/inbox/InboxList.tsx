@@ -186,6 +186,7 @@ export function ConversationList({
         item.type === "section" ? `section:${item.label}` : item.conversation.id
       }
       getItemType={(item) => item.type}
+      ListHeaderComponent={items[0]?.type === "conversation" ? <div className="h-1.5" /> : null}
       extraData={{ selectedId, now, handlers }}
       renderItem={({ item }) =>
         item.type === "section" ? (
