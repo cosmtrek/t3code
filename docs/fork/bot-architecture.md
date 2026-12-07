@@ -107,8 +107,7 @@ bots/
 
 `bots.sqlite` holds what has structure: `bots` (name, model, permissions, budget,
 scope, paused, and per [connector](./bot-connectors.md) instance whether it is on, its
-write permissions, and the kind's own settings, for a chat channel the signature and whether it
-wakes on mentions), `items`
+write permissions, and the kind's own settings, for a chat channel whether it wakes on mentions), `items`
 (status, next step, waiting on, last touched, set aside, and whether an Inbox assignment's title
 is still provisional), `routines` (schedule, prompt, next due), `threads` (thread id, bot, its item or routine, follow-up mode,
 role `work` or `worker`, handed-back marker), `chat` (the bot's conversation with the user),
@@ -410,12 +409,11 @@ cache. Each channel is a connector instance (`connectors/chat/`): a bot with a c
 read every conversation of it. Chat commands exist only for the channels a bot has on, so with
 no channel configured `help` and the wake packet name none.
 
-Sending reuses the inbox's `send` operation with the user's identity, and the service appends the
-bot's signature, when it has one, on its own line. Each `@name` of someone seen on the
+Sending reuses the Inbox delivery operation with the user's identity. Each `@name` of someone seen on the
 conversation's newest page becomes a real mention; the bot hears whom the chat app could not
 notify. The card of an `ask` shows the exact text and quotes the message it replies to. When the
-user has written in that conversation since the card was made, approving it sends nothing and
-tells the bot, which drafts anew if it still needs saying. Messages bots sent are recorded, so
+user has written in that conversation since the draft was made, Inbox refuses approval and
+tells the bot, which can draft anew if it still needs saying. Messages bots sent are recorded, so
 they never count as the user writing.
 
 **Mentions.** Per channel, at most one bot wakes on mentions; setting it on another bot clears it
@@ -500,7 +498,7 @@ Each step is one `feat(bot)` commit and is usable on its own.
 - **Settings**: the bot (name, its model and effort, and the model its threads start on, its own
   until set), permission mode and the turns-a-day budget, one group per
   connector instance, such as each chat channel (use it, off for a new bot; send messages ask or
-  allow; signature; wake on my @-mentions), and Delete. Role edits
+  allow; wake on my @-mentions), and Delete. Role edits
   always run and have no row. Ids, not names, key its folder, token, and rows, so a rename moves
   nothing; its work and memory threads are retitled and the bot is told. A move of its own model to another
   provider starts a fresh session, since every packet carries what a turn needs.
@@ -550,7 +548,7 @@ A dev bot must never reach the T3 the developer is using, its data, or a real ch
    restart recovery.
 3. Worker threads: `thread start/send/read`, ownership, follow-up modes, PR events, Hand back.
 4. Chat: `chat list/unread/read` behind the channels switch, then mention wakes per channel, then
-   `chat send` through the gate with the signature and stale drafts, and the inbox bridge.
+   `chat send` through the gate with stale-draft checks, and the inbox bridge.
 5. Questions with expiry, and the permissions panel.
 
 Each step is usable on its own and ships as `feat(bot)` commits, with the seams in one

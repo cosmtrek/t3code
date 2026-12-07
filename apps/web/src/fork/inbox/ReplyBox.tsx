@@ -20,6 +20,7 @@ export function ReplyBox({
   sending,
   canSend,
   sendLabel = "Send",
+  sendAction,
   mentions = [],
   ...textarea
 }: Omit<ComponentProps<typeof Textarea>, "rows" | "unstyled" | "className"> & {
@@ -32,6 +33,7 @@ export function ReplyBox({
   readonly sending: boolean;
   readonly canSend: boolean;
   readonly sendLabel?: string;
+  readonly sendAction?: ReactNode;
 }) {
   const sendKey = useSendKey();
   const mirrorRef = useRef<HTMLDivElement>(null);
@@ -90,12 +92,14 @@ export function ReplyBox({
           <div className="flex min-w-0 items-center gap-1 px-2.5 pb-2.5">
             <div className="min-w-0 flex-1 truncate text-xs">{status}</div>
             {actions}
-            <SendButton
-              sending={sending}
-              disabled={!canSend || sending}
-              label={sendLabel}
-              shortcut={sendKey.label(text)}
-            />
+            {sendAction ?? (
+              <SendButton
+                sending={sending}
+                disabled={!canSend || sending}
+                label={sendLabel}
+                shortcut={sendKey.label(text)}
+              />
+            )}
           </div>
         </div>
       </ComposerSurface.Host>

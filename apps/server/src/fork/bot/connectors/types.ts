@@ -114,6 +114,7 @@ export type Action =
       readonly run: (context: {
         readonly askedAt?: string;
         readonly draft?: DraftApproval;
+        readonly settle?: boolean;
         readonly onSentReceipt?: () => void;
       }) => Run;
     };

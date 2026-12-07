@@ -2,13 +2,8 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import type { Message } from "../../../channels/protocol.ts";
-import {
-  MENTION_DELAY_MS,
-  mentionsIn,
-  newMentions,
-  trackMentions,
-  userWroteAfter,
-} from "./chat.ts";
+import { mentionsIn, userWroteAfter } from "../../../inbox/draftDelivery.ts";
+import { MENTION_DELAY_MS, newMentions, trackMentions } from "./chat.ts";
 
 const NOW = new Date("2026-11-25T10:00:00.000Z");
 const SINCE = "2026-11-25T08:00:00.000Z";

@@ -1,4 +1,5 @@
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { agentDraftReply } from "@t3tools/fork-client/inbox-draft";
 import { invalidatesInbox } from "@t3tools/fork-client/sse";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
@@ -58,8 +59,6 @@ import {
   ConversationPane,
   forgetPlace,
   type FocusRequest,
-  namedInReply,
-  replyTargetOf,
   type ReplyTarget,
 } from "./ConversationPane";
 import { DelegateDialog, type BotHandlers, type DelegateTarget } from "./DelegateDialog";
@@ -73,11 +72,9 @@ import {
   quoteOfMessage,
   channelBanner,
   delegationForConversationSelect,
-  draftReplyMode,
   emptyListTitle,
   matchesFilter,
   needsYou,
-  replyModes,
   topFollowUp,
   skippedNotice,
   type InboxFilter,
@@ -330,7 +327,11 @@ function EnvironmentInboxView({
   const listItems = listItemsFor(visibleConversations, followUpsOf, heldId, blockedThreadIds);
   const readOnly = listing.data?.access.stale ?? !channel.access.send;
   const currentDetail = detail.data?.delegation.id === delegation?.id ? detail.data : null;
-  const draftReply = draftReplyOf(currentDetail, delegation, channel.capabilities);
+  const [deliveredDraftVersion, setDeliveredDraftVersion] = useState<string | null>(null);
+  const draftReply =
+    currentDetail?.draftVersion === deliveredDraftVersion
+      ? null
+      : draftReplyOf(currentDetail, delegation, channel.capabilities);
   const banner = channelBanner(channel);
   const syncedLabel = `${channel.selfName ? `${channel.selfName} · ` : ""}synced ${formatSince(channel.lastSyncAt)}`;
 
@@ -412,12 +413,13 @@ function EnvironmentInboxView({
     // Without room for both, the chat takes the follow-up's place.
     if ((containerRef.current?.clientWidth ?? Infinity) < WIDE_INBOX_PX) setDelegationId(null);
   };
+  const closeSettled = (target: InboxDelegation) => {
+    rememberConversationDelegation(target, false);
+    setDelegationId((current) => (current === target.id ? null : current));
+  };
   const onSettle = async (target: InboxDelegation, settled: boolean) => {
     if (!(await settleDelegation(environmentId, target, settled))) return;
-    if (settled) {
-      rememberConversationDelegation(target, false);
-      setDelegationId((current) => (current === target.id ? null : current));
-    }
+    if (settled) closeSettled(target);
     await listing.refresh();
   };
   const onDiscardDrafts = async (target: InboxConversation) => {
@@ -516,22 +518,24 @@ function EnvironmentInboxView({
                     ...(replyTo?.mention ? [replyTo.mention] : []),
                   ]
                 : [];
-            const failure = await sendReply(environmentId, {
+            const result = await sendReply(environmentId, {
               conversation,
               text,
               replyTo,
               // An edited draft still answers for its delegation; the copy records the edit.
               delegationId: delegation.id,
               draftVersion: currentDetail.draftVersion ?? null,
+              settle,
               markdown: channel.capabilities.includes("markdown"),
               people,
               attachments: [],
             });
-            if (failure === null) {
-              if (settle) await onSettle(delegation, true);
-              await Promise.all([detail.refresh(), listing.refresh()]);
-            }
-            return failure;
+            if ("failure" in result) return result.failure;
+            setDeliveredDraftVersion(currentDetail.draftVersion ?? null);
+            if (result.settlement === "settled" || result.settlement === "after-turn")
+              closeSettled(delegation);
+            await Promise.all([detail.refresh(), listing.refresh()]);
+            return null;
           }}
         />
       ) : detail.error ? (
@@ -764,29 +768,33 @@ function draftReplyOf(
       },
     };
   }
-  const replyTo = draftReplyTarget(detail, delegation, capabilities);
-  return { text: namedInReply(capabilities.includes("mentions"), replyTo, draft), replyTo };
-}
-
-/** A message's draft answers that message; a range's or a DM's is a new message. */
-function draftReplyTarget(
-  detail: DelegationDetail,
-  delegation: InboxDelegation,
-  capabilities: ReadonlyArray<string>,
-): ReplyTarget | null {
-  const kind = detail.conversation.kind;
-  const answers =
-    kind !== "dm" && delegation.scope !== "range"
-      ? detail.messages.find((message) => message.id === delegation.anchorMessageId)
-      : undefined;
-  if (answers === undefined) return null;
-  const modes = replyModes(kind, answers, capabilities.includes("quotes"));
-  return replyTargetOf(
-    kind,
-    answers,
-    modes,
-    modes === null ? null : draftReplyMode(modes, answers, detail.messages),
+  const anchor =
+    delegation.scope === "range"
+      ? undefined
+      : detail.messages.find((message) => message.id === delegation.anchorMessageId);
+  const reply = agentDraftReply(
+    draft,
+    detail.conversation.kind,
+    anchor,
+    detail.messages,
+    capabilities,
   );
+  const target = reply.target;
+  return {
+    text: reply.text,
+    replyTo:
+      target === null
+        ? null
+        : {
+            messageId: target.anchor.id,
+            quote: quoteOfMessage(target.anchor),
+            inThread: target.inThread,
+            canSwitch: false,
+            mention: target.anchor.author.isSelf
+              ? null
+              : { userId: target.anchor.author.id, name: target.anchor.author.name },
+          },
+  };
 }
 
 export function DelegationHeader({

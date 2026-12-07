@@ -139,6 +139,14 @@ one of them:
   again is the same delegation with a new thread. Threads, drafts, and whether the
   user saw the latest run belong to the delegation.
 
+Each new Agent thread gets a `t3inbox` command in its context folder. Its token scopes the command
+to that delegation and becomes invalid when the current thread is replaced. The command can read
+new conversation messages and preview a draft. The agent uses its provider's question tool to get
+approval, then sends the version it previewed. The server refuses a replaced draft or a draft
+that predates a message the user wrote in the conversation.
+Open delegations get refreshed wrappers when the server starts. A delegation keeps its original
+conversation identity and reply rules even after the channel stops listing the conversation.
+
 A delegation made before protocol v2 was a v1 topic. Its topic id was its first message's id, so
 it kept its id and folder; it has no stored scope and reads as a reply thread, or in a DM as the
 six hours from its first message that the topic was.

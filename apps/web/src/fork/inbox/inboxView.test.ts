@@ -1,3 +1,9 @@
+import {
+  draftReplyMode,
+  mentionablePeople,
+  mentionsIn,
+  replyModes,
+} from "@t3tools/fork-client/inbox-draft";
 import { toHtml } from "hast-util-to-html";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -8,17 +14,14 @@ import {
   anchorOf,
   conversationRows,
   delegationForConversationSelect,
-  draftReplyMode,
   emptyListTitle,
   followUpMarkerState,
   followUpNeedsYou,
   gistOf,
   lastMessageLine,
   looksLikeMarkdown,
-  mentionablePeople,
   mentionParts,
   mentionSuggestions,
-  mentionsIn,
   mergeConversationPages,
   cardText,
   forwardEntries,
@@ -28,7 +31,6 @@ import {
   matchesFilter,
   quoteOf,
   quoteOfMessage,
-  replyModes,
   shortLink,
   topFollowUp,
   topicsOf,

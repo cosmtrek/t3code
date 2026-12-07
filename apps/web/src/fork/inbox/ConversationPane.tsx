@@ -1,3 +1,9 @@
+import {
+  mentionsIn,
+  replyModes,
+  type ReplyMode,
+  withMention,
+} from "@t3tools/fork-client/inbox-draft";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   ArrowDownIcon,
@@ -47,18 +53,14 @@ import {
   conversationRows,
   followUpNeedsYou,
   gistOf,
-  mentionsIn,
   mentionSuggestions,
   mergeConversationPages,
   nameOrUnknown,
   quoteOfMessage,
-  replyModes,
   skippedNotice,
   topicsOf,
-  withMention,
   withoutMention,
   type ConversationRow,
-  type ReplyMode,
   type Topic,
   type OlderPages,
 } from "./inboxView";
@@ -103,13 +105,13 @@ export interface ReplyTarget {
 }
 
 /** A quote reply names whom it answers, as the chat app does. */
-export function namedInReply(canMention: boolean, target: ReplyTarget | null, text: string) {
+function namedInReply(canMention: boolean, target: ReplyTarget | null, text: string) {
   return canMention && target?.inThread === false && target.mention !== null
     ? withMention(text, target.mention.name)
     : text;
 }
 
-export function replyTargetOf(
+function replyTargetOf(
   kind: ConversationKind,
   message: InboxMessage,
   modes: ReadonlyArray<ReplyMode> | null,
@@ -894,7 +896,7 @@ function TopicHeading({ heading }: { readonly heading: Topic["heading"] }) {
 function MessageToolbar({
   message,
   readOnly,
-  replyModes,
+  replyModes: modes,
   onReply,
   onDelegate,
   openFollowUp,
@@ -906,13 +908,13 @@ function MessageToolbar({
   readonly onDelegate: () => void;
   readonly openFollowUp: (() => void) | undefined;
 }) {
-  const both = replyModes !== null && replyModes.length > 1;
+  const both = modes !== null && modes.length > 1;
   return (
     <div className="pointer-events-none flex gap-0.5 rounded-full border bg-popover px-1 py-0.5 opacity-0 shadow-sm group-focus-within/message:pointer-events-auto group-focus-within/message:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 has-data-popup-open:pointer-events-auto has-data-popup-open:opacity-100">
       <IconAction
         label="Reply"
         disabled={readOnly}
-        onClick={() => onReply(both ? "quote" : (replyModes?.[0] ?? null))}
+        onClick={() => onReply(both ? "quote" : (modes?.[0] ?? null))}
       >
         {/* An open arrow reads smaller than the framed glyphs beside it. */}
         <ReplyIcon className="size-4" />
@@ -1070,7 +1072,7 @@ function Composer({
     setSending(true);
     setError(null);
     // Read again at send, so someone who wrote a moment ago can be mentioned.
-    const failure = await sendReply(environmentId, {
+    const result = await sendReply(environmentId, {
       conversation,
       text,
       replyTo,
@@ -1080,8 +1082,8 @@ function Composer({
       attachments: files,
     });
     setSending(false);
-    if (failure !== null) {
-      setError(failure);
+    if ("failure" in result) {
+      setError(result.failure);
       return;
     }
     setText("");

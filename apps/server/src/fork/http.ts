@@ -73,6 +73,7 @@ const errorResponse = (error: {
 
 const inboxRejectionStatus = {
   bad_request: 400,
+  unauthorized: 401,
   missing: 404,
   scope_too_long: 422,
   empty_scope: 422,
@@ -615,6 +616,24 @@ const routes = (
       ),
     ),
     toolRoute(bot, inbox, runtime, bots, contextFiles),
+    HttpRouter.add(
+      "POST",
+      `${INBOX}/tool`,
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        return ok({
+          output: yield* inbox.runThreadTool(request.headers["authorization"], yield* body),
+        });
+      }).pipe(
+        Effect.provideService(Artifacts.Artifacts, contextFiles),
+        Effect.catchTags({
+          ForkRequestError: forkErrorHandlers.ForkRequestError,
+          InboxOperationError: forkErrorHandlers.InboxOperationError,
+          InboxRejection: forkErrorHandlers.InboxRejection,
+          InboxContextError: forkErrorHandlers.InboxContextError,
+        }),
+      ),
+    ),
     eventsRoute(runtime, bots),
   );
 };

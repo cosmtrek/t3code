@@ -258,6 +258,7 @@ export interface SendResult {
   readonly failedAttachments: ReadonlyArray<string>;
   /** false when the copy in the delegation's folder could not be written; null outside one. */
   readonly archived: boolean | null;
+  readonly settlement?: "settled" | "after-turn" | "failed" | null;
 }
 
 export interface DelegationDetail {

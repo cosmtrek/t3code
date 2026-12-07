@@ -11,6 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import type { Conversation } from "../channels/protocol.ts";
 
 export interface ConversationKey {
   readonly channelId: string;
@@ -40,6 +41,8 @@ const decodeHandler = Schema.decodeUnknownOption(Schema.fromJsonString(BotHandle
 export interface Delegation extends ConversationKey {
   readonly id: string;
   readonly anchorMessageId: string;
+  readonly conversationName: string | null;
+  readonly conversationKind: Conversation["kind"] | null;
   readonly handler: BotHandler | null;
   readonly scope: DelegationScope | null;
   readonly untilAt: string | null;
@@ -137,6 +140,8 @@ const MIGRATIONS: ReadonlyArray<string> = [
    DROP TABLE reads;`,
   `ALTER TABLE delegations ADD COLUMN settled_at TEXT;`,
   `ALTER TABLE delegations ADD COLUMN handler TEXT;`,
+  `ALTER TABLE delegations ADD COLUMN conversation_name TEXT;
+   ALTER TABLE delegations ADD COLUMN conversation_kind TEXT CHECK (conversation_kind IN ('dm', 'group', 'topic_group'));`,
 ];
 
 type Row = Record<string, NodeSqlite.SQLOutputValue>;
@@ -155,11 +160,14 @@ function toConversationRead(row: Row): ConversationRead {
 
 function toDelegation(row: Row): Delegation {
   const scope = nullableText(row, "scope");
+  const kind = nullableText(row, "conversation_kind");
   return {
     id: text(row, "id"),
     channelId: text(row, "channel_id"),
     conversationId: text(row, "conversation_id"),
     anchorMessageId: text(row, "anchor_message_id"),
+    conversationName: nullableText(row, "conversation_name"),
+    conversationKind: kind === "dm" || kind === "group" || kind === "topic_group" ? kind : null,
     handler: Option.getOrNull(decodeHandler(row.handler)),
     scope: scope === "chain" || scope === "range" ? scope : null,
     untilAt: nullableText(row, "until_at"),
@@ -242,6 +250,7 @@ export class InboxStore extends Context.Service<
     readonly linksForDelegation: (
       ...args: Parameters<InboxDatabase["linksForDelegation"]>
     ) => Effect.Effect<ReturnType<InboxDatabase["linksForDelegation"]>, InboxStoreError>;
+    readonly listOpenAgentLinks: () => Effect.Effect<ReadonlyArray<Link>, InboxStoreError>;
     readonly channelOfThread: (
       ...args: Parameters<InboxDatabase["channelOfThread"]>
     ) => Effect.Effect<ReturnType<InboxDatabase["channelOfThread"]>, InboxStoreError>;
@@ -383,21 +392,33 @@ class InboxDatabase {
 
   /** A new delegation, or the same anchor delegated again (which reopens it) with its range now. */
   saveDelegation(
-    delegation: Omit<Delegation, "agentSeenAt" | "createdAt" | "settledAt" | "handler"> & {
+    delegation: Omit<
+      Delegation,
+      | "agentSeenAt"
+      | "createdAt"
+      | "settledAt"
+      | "handler"
+      | "conversationName"
+      | "conversationKind"
+    > & {
       readonly createdAt: string;
       readonly handler?: BotHandler;
+      readonly conversationName?: string;
+      readonly conversationKind?: Conversation["kind"];
     },
   ) {
     this.db
       .prepare(
         `INSERT INTO delegations
-           (id, channel_id, conversation_id, anchor_message_id, scope, until_at, preview, created_at, handler)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           (id, channel_id, conversation_id, anchor_message_id, scope, until_at, preview, created_at, handler, conversation_name, conversation_kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            scope = excluded.scope,
            until_at = excluded.until_at,
            preview = COALESCE(excluded.preview, delegations.preview),
            handler = excluded.handler,
+           conversation_name = COALESCE(excluded.conversation_name, delegations.conversation_name),
+           conversation_kind = COALESCE(excluded.conversation_kind, delegations.conversation_kind),
            settled_at = NULL`,
       )
       .run(
@@ -410,6 +431,8 @@ class InboxDatabase {
         delegation.preview,
         delegation.createdAt,
         delegation.handler === undefined ? null : JSON.stringify(delegation.handler),
+        delegation.conversationName ?? null,
+        delegation.conversationKind ?? null,
       );
   }
 
@@ -440,6 +463,17 @@ class InboxDatabase {
       this.db
         .prepare("SELECT * FROM links WHERE delegation_id = ? ORDER BY created_at DESC")
         .all(delegationId) as Row[]
+    ).map(toLink);
+  }
+
+  listOpenAgentLinks(): ReadonlyArray<Link> {
+    return (
+      this.db
+        .prepare(
+          `SELECT links.* FROM links JOIN delegations ON delegations.id = links.delegation_id
+       WHERE links.detached_at IS NULL AND delegations.handler IS NULL AND delegations.settled_at IS NULL`,
+        )
+        .all() as Row[]
     ).map(toLink);
   }
 
@@ -629,6 +663,13 @@ export const make = Effect.fn("InboxStore.make")(function* (filePath: string) {
           catch: (cause) =>
             new InboxStoreError({ operation: "channelOfThread", path: filePath, cause }),
         }),
+    ),
+    listOpenAgentLinks: Effect.fn("InboxStore.listOpenAgentLinks")(() =>
+      Effect.try({
+        try: () => database.listOpenAgentLinks(),
+        catch: (cause) =>
+          new InboxStoreError({ operation: "listOpenAgentLinks", path: filePath, cause }),
+      }),
     ),
     addLink: Effect.fn("InboxStore.addLink")((...args: Parameters<InboxDatabase["addLink"]>) =>
       Effect.try({

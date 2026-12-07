@@ -22,6 +22,10 @@
     "./text": {
       "types": "./src/text.ts",
       "import": "./src/text.ts"
+    },
+    "./inbox-draft": {
+      "types": "./src/inboxDraft.ts",
+      "import": "./src/inboxDraft.ts"
     }
   },
   "scripts": {

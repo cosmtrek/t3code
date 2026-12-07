@@ -77,6 +77,13 @@ if (
     ]);
     const [botsDir, stateDir, ...args] = process.argv.slice(3);
     await runBotTool(botsDir ?? "", stateDir ?? "", args, readFileSync);
+  } else if (process.argv[2] === "__inbox-tool") {
+    const [{ readFileSync }, { runInboxTool }] = await Promise.all([
+      import("node:fs"),
+      import("./fork/inbox/toolCli.ts"),
+    ]);
+    const [contextDir = "", stateDir = "", delegationId = "", ...args] = process.argv.slice(3);
+    await runInboxTool(contextDir, stateDir, delegationId, args, readFileSync);
   } else {
     const { runCliCommand } = await loadCliMain();
     await runCliCommand();

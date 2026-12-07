@@ -8,6 +8,7 @@ import {
   CircleAlertIcon,
   CircleDashedIcon,
   CircleDotDashedIcon,
+  EllipsisIcon,
   MessageCircleQuestionIcon,
   MessageSquareTextIcon,
   PencilLineIcon,
@@ -20,6 +21,7 @@ import { useState, type ReactNode } from "react";
 import { resolveForkThreadStatus, type ForkThreadStatus } from "../threadStatus";
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { Button } from "../../components/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { cn } from "../../lib/utils";
 import { Collapsed } from "../ui/disclosure";
 import { BotCard } from "../bot/BotCard";
@@ -341,10 +343,10 @@ function DraftCard({
       />
     );
   }
-  const send = async () => {
+  const send = async (settle: boolean) => {
     setSending(true);
     setError(null);
-    setError(await onSend(draft, false));
+    setError(await onSend(draft, settle));
     setSending(false);
   };
   return (
@@ -354,6 +356,10 @@ function DraftCard({
       meta={meta}
       footerActions={
         <>
+          <DraftSendMenu
+            disabled={!canSend || sending || draft.trim().length === 0}
+            onSend={() => void send(false)}
+          />
           <Button
             type="button"
             size="xs"
@@ -376,9 +382,10 @@ function DraftCard({
             type="button"
             size="xs"
             disabled={!canSend || sending || draft.trim().length === 0}
-            onClick={() => void send()}
+            onClick={() => void send(true)}
           >
-            Send
+            <CheckIcon />
+            Send and settle
           </Button>
         </>
       }
@@ -391,6 +398,35 @@ function DraftCard({
       </Collapsed>
       {error !== null ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
     </BotCard>
+  );
+}
+
+function DraftSendMenu({
+  disabled,
+  onSend,
+}: {
+  readonly disabled: boolean;
+  readonly onSend: () => void;
+}) {
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost-muted"
+            aria-label="More send options"
+          />
+        }
+        disabled={disabled}
+      >
+        <EllipsisIcon />
+      </MenuTrigger>
+      <MenuPopup align="end">
+        <MenuItem onClick={onSend}>Send</MenuItem>
+      </MenuPopup>
+    </Menu>
   );
 }
 
@@ -414,7 +450,7 @@ function DraftReply({
   const sendKey = useSendKey();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const send = async (settle = false) => {
+  const send = async (settle: boolean) => {
     setSending(true);
     setError(null);
     const failure = await onSend(text, settle);
@@ -428,7 +464,7 @@ function DraftReply({
         aria-label="Draft"
         onSubmit={(event) => {
           event.preventDefault();
-          if (ready) void send();
+          if (ready) void send(true);
         }}
       >
         <ReplyBox
@@ -461,21 +497,17 @@ function DraftReply({
               >
                 Discard
               </Button>
-              {/* Sending alone keeps the follow-up open: "looking into it" ends nothing. */}
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={!ready}
-                onClick={() => void send(true)}
-              >
-                <CheckIcon />
-                Send and settle
-              </Button>
+              <DraftSendMenu disabled={!ready} onSend={() => void send(false)} />
             </>
           }
           sending={sending}
           canSend={ready}
+          sendAction={
+            <Button type="submit" size="xs" disabled={!ready}>
+              <CheckIcon />
+              Send and settle
+            </Button>
+          }
         />
       </form>
     </BotCard>

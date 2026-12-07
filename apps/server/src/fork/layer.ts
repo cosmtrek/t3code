@@ -7,6 +7,8 @@ import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
+import { layerEventSink } from "../orchestration-v2/runtimeLayer.ts";
 import * as BotFiles from "./bot/BotFiles.ts";
 import * as BotRuntime from "./bot/BotRuntime.ts";
 import { startConnectors } from "./bot/connectors/registry.ts";
@@ -21,16 +23,16 @@ import * as Inbox from "./inbox/operations.ts";
 
 const linkedThreadsLayer = Layer.effectDiscard(
   Effect.gen(function* () {
-    const threads = yield* ThreadManagementService;
+    const sink = yield* EventSinkV2;
     // From the latest event on: the inbox reads current state on every fetch.
-    yield* followLinkedThreads(threads.streamDomainEvents).pipe(
+    yield* followLinkedThreads(sink.stream({ afterSequence: yield* sink.latestSequence() })).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("The inbox stopped following linked threads.", { cause }),
       ),
       Effect.forkScoped,
     );
   }),
-);
+).pipe(Layer.provide(layerEventSink));
 
 const botsLayer = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -77,6 +79,13 @@ export const layer = Layer.mergeAll(
   routesLayer,
   linkedThreadsLayer,
   Layer.effectDiscard(Inbox.followBotFollowUps()),
+  Layer.effectDiscard(
+    Inbox.refreshThreadTools().pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not list Inbox thread tools to refresh.", { cause }),
+      ),
+    ),
+  ),
   botsLayer.pipe(Layer.provide(Layer.merge(Inbox.layer, Bots.layer))),
 ).pipe(
   Layer.provide(Artifacts.layer),

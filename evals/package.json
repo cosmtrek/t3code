@@ -14,6 +14,7 @@
     "workflow-authoring": "node --env-file-if-exists=../.env workflow-authoring/run.ts",
     "bot-workspace": "node --env-file-if-exists=../.env bot-workspace/run.ts",
     "bot-workspace:memory": "node --env-file-if-exists=../.env bot-workspace/memory.ts",
+    "inbox-thread": "node --env-file-if-exists=../.env inbox-thread/run.ts",
     "typecheck": "effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../vite.config.ts --dir ."
   },

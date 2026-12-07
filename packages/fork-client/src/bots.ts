@@ -53,7 +53,7 @@ export interface BotConnectorSettings {
   readonly enabled: boolean;
   /** Per write operation; one missing here asks. */
   readonly permissions: Readonly<Record<string, BotPermission>>;
-  /** The kind's own settings; for chat: `signature`, `mentions`. */
+  /** The kind's own settings; for chat: `mentions`. */
   readonly config: Readonly<Record<string, unknown>>;
 }
 
@@ -88,6 +88,7 @@ export interface BotQuestion {
   readonly text: string;
   readonly createdAt: string;
   readonly expiresAt: string;
+  readonly draftVersion?: string | null;
 }
 
 interface BotChatSource {

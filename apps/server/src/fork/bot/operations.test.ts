@@ -2369,7 +2369,7 @@ describe("bot turns", () => {
         lark: {
           enabled: true,
           permissions: { send: "allow" },
-          config: { signature: "-- {bot}", mentions: true, mentionsSince: "2026-11-02" },
+          config: { mentions: true, mentionsSince: "2026-11-02" },
         },
       });
       yield* store.setSettings("bot_1", {
@@ -2431,7 +2431,7 @@ describe("bot turns", () => {
         const asked = yield* tool("example", "send", "c-dm-jordan", "On", "it");
         expect(asked).toContain("the user must approve this");
         const [question] = yield* store.openQuestions(botId);
-        expect(question?.text).toBe('Example: send as you to "Jordan Lee"\n\nOn it\n\n-- Bot');
+        expect(question?.text).toBe('Example: send as you to "Jordan Lee"\n\nOn it');
         expect(yield* tool("example", "read", "c-dm-jordan")).not.toContain("On it");
         const approved = yield* h.bot.answerQuestion({
           botId,
@@ -2669,9 +2669,13 @@ describe("bot turns", () => {
           expect(
             yield* update(["item", "edit", String(itemId), "--status", "waiting"]),
           ).toMatchObject({ handlerStatus: "waiting", settledAt: null });
+          expect(yield* update(["item", "done", String(olderItem)])).toMatchObject({
+            handlerStatus: "waiting",
+            settledAt: null,
+          });
           expect(yield* update(["item", "done", String(itemId)])).toMatchObject({
             handlerStatus: "done",
-            settledAt: null,
+            settledAt: expect.any(String),
           });
           const detail = yield* inbox.readDelegation(
             new URLSearchParams({
@@ -2679,7 +2683,10 @@ describe("bot turns", () => {
               delegationId,
             }),
           );
-          expect(detail.delegation).toMatchObject({ handlerStatus: "done", settledAt: null });
+          expect(detail.delegation).toMatchObject({
+            handlerStatus: "done",
+            settledAt: expect.any(String),
+          });
         }),
       ),
     ),
@@ -2739,10 +2746,10 @@ describe("bot turns", () => {
           expect(current).toMatchObject({
             argv: [channelId, "send", conversationId, "--reply-to", "m-2", "-"],
             stdin: "New draft",
-            text: expect.stringContaining("New draft\n\n-- Bot"),
+            text: expect.stringContaining("New draft"),
           });
           expect(yield* inbox.readHandlerDraft(ref)).toMatchObject({
-            text: "New draft\n\n-- Bot",
+            text: "New draft",
             replyToId: "m-2",
           });
           expect(
@@ -2786,14 +2793,19 @@ describe("bot turns", () => {
             output: expect.stringContaining("the user wrote"),
           });
           expect(yield* inbox.readHandlerDraft(ref)).toMatchObject({
-            text: "Stale reply\n\n-- Bot",
+            text: "Stale reply",
           });
 
           yield* TestClock.adjust(1_795_824_000_001);
           yield* tool("draft", String(itemId), "Approved reply");
           const [approved] = yield* store.openQuestions(botId);
           expect(
-            yield* h.bot.answerQuestion({ botId, questionId: approved!.id, approve: true }),
+            yield* h.bot.answerQuestion({
+              botId,
+              questionId: approved!.id,
+              approve: true,
+              settle: true,
+            }),
           ).toMatchObject({ ok: true });
           expect(yield* inbox.readHandlerDraft(ref)).toBeNull();
           expect(yield* tool("read", conversationId, "--root", "m-1")).toContain("Approved reply");
@@ -2812,7 +2824,7 @@ describe("bot turns", () => {
               },
             },
             {
-              text: "Approved reply\n\n-- Bot",
+              text: "Approved reply",
               event: {
                 kind: "sent",
                 channelId,
@@ -2826,22 +2838,24 @@ describe("bot turns", () => {
             "The user already sees a Sent receipt in chat; no further confirmation is needed.",
           );
 
-          yield* h.bot.runTool({ bot: botId, argv: ["item", "done", String(itemId)], stdin: "" });
-          yield* reconcileFollowUps(channelId);
-          expect((yield* inboxRuntime.store.getDelegation(delegationId))?.settledAt).toBeNull();
-          expect((yield* store.listItems(botId))[0]?.status).toBe("done");
-          yield* inbox.settle({ channelId, delegationId, settled: true });
+          expect((yield* inboxRuntime.store.getDelegation(delegationId))?.settledAt).not.toBeNull();
           yield* reconcileFollowUps(channelId);
           expect((yield* store.listItems(botId))[0]?.status).toBe("done");
           yield* inbox.settle({ channelId, delegationId, settled: false });
           yield* reconcileFollowUps(channelId);
+          yield* h.bot.runTool({ bot: botId, argv: ["item", "done", String(itemId)], stdin: "" });
+          yield* reconcileFollowUps(channelId);
+          expect((yield* inboxRuntime.store.getDelegation(delegationId))?.settledAt).not.toBeNull();
+          expect((yield* store.listItems(botId))[0]?.status).toBe("done");
+          yield* inbox.settle({ channelId, delegationId, settled: false });
+          yield* reconcileFollowUps(channelId);
           expect((yield* store.listItems(botId))[0]?.status).toBe("open");
-          expect((yield* store.getMemoryState(botId))?.done).toBe(1);
+          expect((yield* store.getMemoryState(botId))?.done).toBe(2);
           yield* inbox.settle({ channelId, delegationId, settled: true });
           yield* reconcileFollowUps(channelId);
-          expect((yield* store.getMemoryState(botId))?.done).toBe(2);
+          expect((yield* store.getMemoryState(botId))?.done).toBe(3);
           yield* reconcileFollowUps(channelId);
-          expect((yield* store.getMemoryState(botId))?.done).toBe(2);
+          expect((yield* store.getMemoryState(botId))?.done).toBe(3);
           expect(
             (yield* store.queued(botId)).filter((event) =>
               event.text.startsWith("followup.assigned"),

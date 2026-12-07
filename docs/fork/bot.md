@@ -170,7 +170,7 @@ Bots and the inbox connect so each signal still has one place:
 
 - **Bot to inbox.** When a bot cites or answers a chat message, its chat shows a quote that opens
   that conversation in the inbox. What it sends to the chat app shows up in the inbox as the
-  user's own message with its signature, if it has one.
+  user's own message.
 
 - **Inbox to bot.** The user can hand an [Inbox follow-up](./inbox-design.md#bot-follow-ups) to
   a bot. It gets a work item and a wake with the messages to read. When the user transfers an
@@ -179,10 +179,10 @@ Bots and the inbox connect so each signal still has one place:
 - **Drafts and approval.** Use the channel's `draft <item>` command to offer a reply in Inbox and
   in Bot chat. Sending into a conversation where this bot has an open follow-up always requires
   approval. Other sends follow the channel's settings. A newer draft supersedes the earlier card,
-  and a successful send clears the draft. Approval still checks whether the user spoke since
-  the card was created.
+  and a successful send clears the draft. **Approve and settle** closes the follow-up after delivery.
+  Approval checks whether the user spoke since the draft was created.
 - **Settle.** Inbox Settle closes the work item and Un-settle reopens it. Neither wakes the bot.
-  The bot can mark its work item done independently. Only the user settles the Inbox follow-up.
+  When the bot marks a follow-up item done, its Inbox follow-up settles too.
 
 ## The loop
 
@@ -307,9 +307,6 @@ bot, and nothing a bot sends names it.
   user wrote in that conversation since the mention, nothing happens. Otherwise the bot wakes with
   one line per mention (conversation, message, reply thread) and reads the context itself. Mentions
   in that window, or while it runs, join one wake.
-- **Signature.** Each bot has an optional signature per channel. It is empty by default, and then messages go out exactly as written. When set,
-  the service, not the model, appends it on its own line; `{bot}` in it becomes the bot's name
-  when sending.
 - **No loops.** Messages sent as the user never wake a bot, so bots cannot answer themselves or
   each other.
 - **Stale drafts.** When the user approves a send but has written in that conversation since the
@@ -344,4 +341,4 @@ database changes, a few seams.
   bot messaging another bot's threads.
 - Bots spanning several environments.
 - A separate chat per item, and attaching threads the user drives to an item.
-- Talking to a bot from Feishu, and mobile UI (mobile still sees its threads and questions).
+- Talking to a bot from Feishu.

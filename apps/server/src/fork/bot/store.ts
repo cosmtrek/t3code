@@ -73,11 +73,10 @@ interface LegacyChannelSettings {
   readonly mentionsSince?: string | null;
 }
 
-/** Earlier builds stored one switch and signature for chat, then per-channel settings. */
+/** Earlier builds stored one switch for chat, then per-channel settings. */
 const toSettings = (value: string): BotSettings => {
   const parsed = JSON.parse(value) as Partial<BotSettings> & {
     readonly channelsEnabled?: boolean;
-    readonly signature?: string;
     readonly channels?: Readonly<Record<string, LegacyChannelSettings>>;
   };
   const connectors =
@@ -92,7 +91,6 @@ const toSettings = (value: string): BotSettings => {
             enabled,
             permissions: { send: channel.send ?? "ask" },
             config: {
-              signature: parsed.signature ?? "",
               mentions,
               mentionsSince: mentions ? (channel.mentionsSince ?? null) : null,
             },

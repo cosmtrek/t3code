@@ -30,6 +30,7 @@ export function firstMessage(input: {
   readonly openUrl: string | null;
   readonly skippedMessages: number;
   readonly markdown: boolean;
+  readonly tool: string;
 }): string {
   const request = input.request.trim();
   const parts = [
@@ -41,6 +42,10 @@ export function firstMessage(input: {
   }
   if (input.openUrl !== null) parts.push(`Open in app: ${input.openUrl}`);
   parts.push(draftRule(input.contextDir, input.markdown));
+  parts.push(
+    `To send a reply back to the chat or check for newer messages, use \`${input.tool}\`. Run \`${input.tool} help\` for the workflow.`,
+    `When the user asks for a conclusion about the conversation, first run \`${input.tool} new\`. Say whether there are new messages and whether they affect this work. Leave the new messages for the user to follow up.`,
+  );
   return parts.join("\n\n");
 }
 

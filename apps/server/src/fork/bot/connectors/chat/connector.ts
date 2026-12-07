@@ -17,7 +17,6 @@ import {
 } from "../../../channels/hub.ts";
 import { delegationLock, InboxOperations } from "../../../inbox/operations.ts";
 import { InboxRuntime } from "../../../inbox/InboxRuntime.ts";
-import { BotRejection } from "../../errors.ts";
 import { requestMemory } from "../../memoryRuns.ts";
 import { BotRuntime } from "../../BotRuntime.ts";
 import { decode } from "../../operations.ts";
@@ -36,12 +35,9 @@ import {
   resolveConversation,
   scanMentions,
   sendAsUser,
-  signed,
-  userWroteSince,
 } from "./chat.ts";
 
 const SEND_CHARS = 20_000;
-const SIGNATURE_CHARS = 200;
 
 /** Why a channel is not fully usable, in the bot's and the user's terms. */
 const STATUS_REASONS: Partial<Record<ChannelStatus, string>> = {
@@ -157,9 +153,8 @@ const resolve: Connector["resolve"] = Effect.fn("ForkBot.chat.resolve")(function
       }
       const target = yield* resolveConversation(channel, followUp?.conversationId ?? call.args[0]);
       const text = textOf(call.args.slice(1), call.stdin);
-      const outgoing = signed(call.bot, chatConfig(call.settings), text);
-      if (text === "" || outgoing.length > SEND_CHARS) {
-        return yield* toolError(`Write 1 to ${SEND_CHARS} characters including the signature.`);
+      if (text === "" || text.length > SEND_CHARS) {
+        return yield* toolError(`Write 1 to ${SEND_CHARS} characters.`);
       }
       const replyToId = call.flags.get("reply-to") ?? followUp?.anchorMessageId;
       if (replyToId === "") return yield* toolError("Name the message to reply to.");
@@ -171,14 +166,14 @@ const resolve: Connector["resolve"] = Effect.fn("ForkBot.chat.resolve")(function
         return {
           effect: "draft",
           what,
-          detail: outgoing,
+          detail: text,
           argv: [id, "send", target.conversationId, "--reply-to", replyToId, "-"],
           stdin: text,
           delegationId: ref.delegationId,
           isCurrent: ({ version }) =>
             inbox.readHandlerDraft(ref).pipe(Effect.map((current) => current?.version === version)),
           prepare: inbox
-            .writeHandlerDraft({ ...ref, text: outgoing, replyToId })
+            .writeHandlerDraft({ ...ref, text, replyToId })
             .pipe(Effect.map(({ version }) => ({ key: followUpKey(followUp), version }))),
         } satisfies Action;
       }
@@ -193,53 +188,68 @@ const resolve: Connector["resolve"] = Effect.fn("ForkBot.chat.resolve")(function
         operation: "send",
         forceApproval: matching.some(({ open }) => open),
         what,
-        detail: outgoing,
-        run: Effect.fn("ForkBot.chat.send")(function* ({ askedAt, draft, onSentReceipt }) {
-          if (askedAt !== undefined && (yield* userWroteSince(target, askedAt))) {
-            return yield* toolError(
-              `Not sent: the user wrote in "${target.name}" after you drafted this. Read it again and draft anew if it still needs saying. Your draft: ${text}`,
-            );
-          }
-          const versions = new Map<
-            string,
-            { ref: (typeof matching)[number]["ref"]; version: string; text: string }
-          >();
-          for (const { ref } of matching) {
-            const key = followUpKey(ref);
-            if (versions.has(key)) continue;
-            const current = yield* inbox.readHandlerDraft(ref);
-            if (current) versions.set(key, { ref, ...current });
-          }
-          const approvedDraft = draft ? versions.get(draft.key) : undefined;
-          if (draft && approvedDraft?.version !== draft.version) {
-            return yield* toolError("Not sent: the Inbox draft was replaced or cleared.");
-          }
-          const sent = yield* sendAsUser({
-            botId: call.bot.id,
-            target,
-            text: approvedDraft?.text ?? outgoing,
-            ...(onSentReceipt === undefined ? {} : { onSentReceipt }),
-            ...(approvedDraft === undefined
-              ? {}
-              : {
-                  draft: {
-                    delegationId: approvedDraft.ref.delegationId,
-                    version: approvedDraft.version,
-                  },
-                }),
-            ...(replyToId === undefined ? {} : { replyToId }),
-          });
-          for (const { ref, version } of versions.values()) {
-            yield* inbox
-              .clearHandlerDraft({ ...ref, version })
-              .pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("The sent follow-up draft could not be cleared.", { cause }),
-                ),
+        detail: text,
+        run: Effect.fn("ForkBot.chat.send")(function* ({ askedAt, draft, settle, onSentReceipt }) {
+          const receipt = onSentReceipt === undefined ? {} : { onSentReceipt };
+          const sent = yield* Effect.gen(function* () {
+            if (draft !== undefined) {
+              const match = matching.find(({ ref }) => followUpKey(ref) === draft.key);
+              if (match === undefined)
+                return yield* toolError("Not sent: the Inbox draft was replaced or cleared.");
+              return yield* inbox.sendBotDraft({
+                ...match.ref,
+                version: draft.version,
+                ...(askedAt === undefined ? {} : { askedAt }),
+                ...(settle ? { settle: true } : {}),
+                ...(onSentReceipt === undefined ? {} : { onReceipt: onSentReceipt }),
+              });
+            }
+            if (
+              askedAt !== undefined &&
+              (yield* inbox.userWroteSince(
+                id,
+                target.conversationId,
+                target.raw?.lastSelfMessageAt,
+                askedAt,
+              ))
+            ) {
+              return yield* toolError(
+                `Not sent: the user wrote in "${target.name}" after you drafted this. Read it again and draft anew if it still needs saying. Your draft: ${text}`,
               );
-          }
+            }
+            const versions = new Map<
+              string,
+              { ref: (typeof matching)[number]["ref"]; version: string }
+            >();
+            for (const { ref } of matching) {
+              const key = followUpKey(ref);
+              if (versions.has(key)) continue;
+              const current = yield* inbox.readHandlerDraft(ref);
+              if (current) versions.set(key, { ref, version: current.version });
+            }
+            const result = yield* sendAsUser({
+              botId: call.bot.id,
+              target,
+              text,
+              ...receipt,
+              ...(replyToId === undefined ? {} : { replyToId }),
+            });
+            for (const { ref, version } of versions.values()) {
+              yield* inbox
+                .clearHandlerDraft({ ...ref, version })
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("The sent follow-up draft could not be cleared.", { cause }),
+                  ),
+                );
+            }
+            return result;
+          });
           return [
             `Sent as the user to "${target.name}" (message ${sent.messageId}).`,
+            ...(sent.settlement === "failed"
+              ? ["The follow-up could not be settled. Use Settle in Inbox to retry settlement."]
+              : []),
             ...(sent.unresolvedMentions.length > 0
               ? [
                   `Not notified (mention went out as plain text): ${sent.unresolvedMentions.join(", ")}.`,
@@ -255,7 +265,6 @@ const resolve: Connector["resolve"] = Effect.fn("ForkBot.chat.resolve")(function
 });
 
 const ConfigInput = Schema.Struct({
-  signature: Schema.optional(Schema.String),
   mentions: Schema.optional(Schema.Boolean),
 });
 
@@ -265,17 +274,8 @@ const config: Connector["config"] = Effect.fn("ForkBot.chat.config")(function* (
 ) {
   const decoded = yield* decode(ConfigInput, input);
   const previous = chatConfig(before);
-  const signature = decoded.signature ?? previous.signature;
-  if (signature.length > SIGNATURE_CHARS) {
-    return yield* new BotRejection({
-      code: "bad_request",
-      message: `Keep the signature under ${SIGNATURE_CHARS} characters.`,
-      field: "signature",
-    });
-  }
   const mentions = enabled && (decoded.mentions ?? previous.mentions);
   return {
-    signature,
     mentions,
     // Turning mentions on starts from now: earlier ones were the user's to handle.
     mentionsSince: mentions ? (previous.mentions ? previous.mentionsSince : now) : null,

@@ -239,9 +239,8 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
       confirmSent(entry.key, await sendPendingBotMessage(environmentId, botId, entry));
     } catch (cause) {
       reportSendError(asForkError(cause).message, entry.key);
-    } finally {
-      retries.current.delete(entry.key);
     }
+    retries.current.delete(entry.key);
   });
   const setPaused = (paused: boolean) => {
     setError(null);
@@ -844,12 +843,17 @@ function QuestionCard(props: {
   const [open, setOpen] = useState(props.initiallyOpen);
   const [what, ...rest] = props.question.text.split("\n\n");
   const details = rest.join("\n\n");
-  const answer = async (approve: boolean) => {
+  const answer = async (approve: boolean, settle = false) => {
     setBusy(true);
     setError(null);
     await forkRequest(props.environmentId, "/bots/question/answer", {
       method: "POST",
-      body: { botId: props.botId, questionId: props.question.id, approve },
+      body: {
+        botId: props.botId,
+        questionId: props.question.id,
+        approve,
+        ...(settle ? { settle } : {}),
+      },
     }).catch((cause: unknown) => {
       setError(asForkError(cause).message);
       setBusy(false);
@@ -884,6 +888,15 @@ function QuestionCard(props: {
             disabled={busy}
             onPress={() => void answer(true)}
           />
+          {props.question.draftVersion ? (
+            <Button
+              size="compact"
+              tone="primary"
+              label="Approve and settle"
+              disabled={busy}
+              onPress={() => void answer(true, true)}
+            />
+          ) : null}
         </>
       }
     >

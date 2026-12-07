@@ -252,6 +252,7 @@ describe("delegations", () => {
 describe("delegation text", () => {
   it("puts the user's request after the context, or a default one when blank", () => {
     const text = firstMessage({
+      tool: "/state/contexts/t3inbox",
       contextDir: "/ctx",
       request: "  Find why sign-in fails  ",
       openUrl: "https://chat.example.com/t/1",
@@ -266,6 +267,7 @@ describe("delegation text", () => {
     expect(text).toContain("/ctx/draft.md`");
     expect(text).toContain("<draft>");
     const blank = firstMessage({
+      tool: "/state/contexts/t3inbox",
       contextDir: "/ctx",
       request: " ",
       openUrl: null,
@@ -280,6 +282,7 @@ describe("delegation text", () => {
     const missing = "2 messages in this conversation could not be read and are missing";
     expect(
       firstMessage({
+        tool: "/state/contexts/t3inbox",
         contextDir: "/ctx",
         request: "",
         openUrl: null,
@@ -382,6 +385,8 @@ describe("InboxStore", () => {
         {
           ...delegation,
           handler: null,
+          conversationName: null,
+          conversationKind: null,
           scope: "chain",
           untilAt: null,
           agentSeenAt: hoursAgo(1),
@@ -453,6 +458,8 @@ describe("InboxStore", () => {
           id: "item-t",
           channelId: "a",
           conversationId: "c",
+          conversationName: null,
+          conversationKind: null,
           anchorMessageId: "t",
           handler: null,
           scope: null,
@@ -481,7 +488,7 @@ describe("InboxStore", () => {
       ]);
       yield* reopened.close();
       const disk = new NodeSqlite.DatabaseSync(file);
-      expect(disk.prepare("PRAGMA user_version").get()?.user_version).toBe(5);
+      expect(disk.prepare("PRAGMA user_version").get()?.user_version).toBe(6);
       disk.close();
     }).pipe(Effect.provide(NodeServices.layer)),
   );

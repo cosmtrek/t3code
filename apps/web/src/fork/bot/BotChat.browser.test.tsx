@@ -635,6 +635,7 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
         text: "send an update\n\nThe builds are green.",
         createdAt,
         expiresAt: "2026-11-29T10:00:00Z",
+        draftVersion: "current-build-draft",
       },
     ],
   });
@@ -734,9 +735,15 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
   expect(approval.getByRole("button", { name: "Decline" }).element().closest("footer")).toBe(
     approvalFooter,
   );
-  expect(approval.getByRole("button", { name: "Approve" }).element().closest("footer")).toBe(
-    approvalFooter,
-  );
+  expect(
+    approval.getByRole("button", { name: "Approve", exact: true }).element().closest("footer"),
+  ).toBe(approvalFooter);
+
+  await approval.getByRole("button", { name: "Approve and settle" }).click();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/question/answer", {
+    method: "POST",
+    body: { botId, questionId: 1, approve: true, settle: true },
+  });
 
   const paused = screen.getByRole("article", { name: /^Paused\./ });
   await paused.getByRole("button", { name: "Resume" }).click();

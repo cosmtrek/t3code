@@ -151,40 +151,6 @@ export function quoteOf(author: string | null, text: string): string {
 export const quoteOfMessage = (message: InboxMessage) =>
   quoteOf(message.author.name, gistOf(message));
 
-export type ReplyMode = "quote" | "thread";
-
-/**
- * How the chat app lets a message be answered: quoted on the timeline, inside its reply thread, or
- * either. Null when the adapter cannot be told, so it places the reply itself.
- */
-export function replyModes(
-  kind: ConversationKind,
-  message: InboxMessage,
-  canChoose: boolean,
-): ReadonlyArray<ReplyMode> | null {
-  if (!canChoose) return null;
-  if (kind === "dm") return ["quote"];
-  if (kind === "topic_group" || message.inThread === true) return ["thread"];
-  return ["quote", "thread"];
-}
-
-/** A draft answers back in the thread its message already has, and otherwise quotes it. */
-export function draftReplyMode(
-  modes: ReadonlyArray<ReplyMode>,
-  anchor: InboxMessage,
-  messages: ReadonlyArray<InboxMessage>,
-): ReplyMode {
-  if (modes.length === 1) return modes[0]!;
-  const threaded = messages.some(
-    (message) => message.inThread === true && message.rootId === anchor.id,
-  );
-  return threaded ? "thread" : "quote";
-}
-
-/** The text with `@name` in front, unless it already mentions them. */
-export const withMention = (text: string, name: string) =>
-  text.includes(`@${name}`) ? text : `@${name} ${text}`;
-
 /** The text without the `@name` that `withMention` put in front. */
 export function withoutMention(text: string, name: string) {
   const mention = `@${name}`;
@@ -605,28 +571,6 @@ export function mentionMarkdownExtensions(
 }
 
 /** Who a reply can mention: everyone else who wrote, except a name two people share. */
-export function mentionablePeople(messages: ReadonlyArray<InboxMessage>): ReadonlyArray<Mention> {
-  const names = new Map<string, string>();
-  for (const { author } of messages) {
-    if (!author.isSelf && author.name.trim().length > 0) names.set(author.id, author.name);
-  }
-  const people = [...names].map(([userId, name]) => ({ userId, name }));
-  return people.filter(
-    (person) => people.filter((other) => other.name === person.name).length === 1,
-  );
-}
-
-/** Who the text mentions: at each `@`, the longest name that follows it. */
-export function mentionsIn(text: string, people: ReadonlyArray<Mention>): ReadonlyArray<Mention> {
-  const longestFirst = people.toSorted((left, right) => right.name.length - left.name.length);
-  const found = new Map<string, Mention>();
-  for (let at = text.indexOf("@"); at !== -1; at = text.indexOf("@", at + 1)) {
-    const person = longestFirst.find((candidate) => text.startsWith(candidate.name, at + 1));
-    if (person) found.set(person.userId, person);
-  }
-  return [...found.values()];
-}
-
 const MENTION_QUERY_MAX = 30;
 const MENTION_SUGGESTIONS = 5;
 

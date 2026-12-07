@@ -13,6 +13,7 @@ Write or run an eval when a change affects what a model sees or does: agent inst
 | [test-signal](test-signal/)               | Whether a cheap model running the test-signal check flags low-signal tests.                          |
 | [workflow-authoring](workflow-authoring/) | Whether a model writes a working workflow file from the `t3-workflows` skill alone.                  |
 | [bot-workspace](bot-workspace/)           | Whether a bot files workspace entries, forgets memory, drafts replies, and hands off work correctly. |
+| [inbox-thread](inbox-thread/)             | Whether an Agent uses previews and user approval for Inbox drafts and reports relevant new messages. |
 
 ## Run an eval
 

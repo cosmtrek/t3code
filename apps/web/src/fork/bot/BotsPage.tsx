@@ -2105,13 +2105,13 @@ function QuestionCard({
   const [error, setError] = useState<string | null>(null);
   const [what, ...rest] = question.text.split("\n\n");
   const details = rest.join("\n\n");
-  const answer = async (approve: boolean) => {
+  const answer = async (approve: boolean, settle = false) => {
     setBusy(true);
     setError(null);
     try {
       await forkRequest(environmentId, "/bots/question/answer", {
         method: "POST",
-        body: { botId, questionId: question.id, approve },
+        body: { botId, questionId: question.id, approve, ...(settle ? { settle } : {}) },
       });
     } catch (cause) {
       setError(errorText(cause));
@@ -2136,6 +2136,11 @@ function QuestionCard({
           <Button size="xs" disabled={busy} onClick={() => void answer(true)}>
             Approve
           </Button>
+          {question.draftVersion ? (
+            <Button size="xs" disabled={busy} onClick={() => void answer(true, true)}>
+              Approve and settle
+            </Button>
+          ) : null}
         </>
       }
     >
@@ -2567,48 +2572,25 @@ function ChatRows({
   readonly value: BotConnectorSettings;
   readonly onChange: (patch: Partial<BotConnectorSettings>) => void;
 }) {
-  const saved = typeof value.config.signature === "string" ? value.config.signature : "";
   const mentions = value.config.mentions === true;
-  const [signature, setSignature] = useState(saved);
   const mentionBot = instance.info.mentionBot as { id: string; name: string } | null | undefined;
   const holder = mentionBot != null && mentionBot.id !== botId ? mentionBot.name : null;
-  const setConfig = (patch: Record<string, unknown>) =>
-    onChange({ config: { signature: saved, mentions, ...patch } });
   return (
-    <>
-      <SettingsRow
-        title="Signature"
-        description="Added on its own line to what it sends; {bot} is its name. Empty sends as written."
-        control={
-          <Input
-            aria-label={`Signature in ${instance.name}`}
-            value={signature}
-            maxLength={200}
-            placeholder="None"
-            onChange={(event) => setSignature(event.target.value)}
-            onBlur={() => {
-              if (signature !== saved) setConfig({ signature });
-            }}
-            className="w-48"
-          />
-        }
-      />
-      <SettingsRow
-        title="Wake on my @-mentions"
-        description={
-          holder !== null && !mentions
-            ? `One bot per channel. ${holder} has them now; turning this on moves them here.`
-            : "One bot per channel."
-        }
-        control={
-          <Switch
-            aria-label={`Wake on my @-mentions in ${instance.name}`}
-            checked={mentions}
-            onCheckedChange={(next) => setConfig({ mentions: next })}
-          />
-        }
-      />
-    </>
+    <SettingsRow
+      title="Wake on my @-mentions"
+      description={
+        holder !== null && !mentions
+          ? `One bot per channel. ${holder} has them now; turning this on moves them here.`
+          : "One bot per channel."
+      }
+      control={
+        <Switch
+          aria-label={`Wake on my @-mentions in ${instance.name}`}
+          checked={mentions}
+          onCheckedChange={(next) => onChange({ config: { mentions: next } })}
+        />
+      }
+    />
   );
 }
 

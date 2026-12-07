@@ -47,10 +47,14 @@ leaving the instructions blank keeps it to one keystroke. The dialog starts on t
 last, or the channel's first running bot. Each creates a marker under the first message. The marker and the message's Bot icon open its
 follow-up in the same drawer.
 
-- **Settle** closes the follow-up and its drawer. The draft editor offers **Send and settle** beside
-  **Send**. Sending alone keeps the follow-up open.
-- Settling an Agent follow-up also settles its thread. Un-settling, or following up the same message
-  again, reopens the follow-up and leaves the thread alone.
+- **Settle** closes the follow-up and its drawer. The Draft card offers **Send and settle**, with
+  **Send** in its more menu to keep the follow-up open. Edit lets you send your own wording.
+  Refresh if the draft changed or was already sent. If delivery succeeds but settling fails, use
+  **Settle** to retry closing the follow-up.
+- Settling an Agent follow-up also settles its thread. Manually settling its current thread closes
+  the follow-up. **Send and settle** from the running Agent thread schedules its thread settlement
+  for the end of the turn. Automatic thread settlement and reopening the thread leave its follow-up status as it is.
+  Reopen a follow-up from Inbox or by following up the same message again.
 - A settled follow-up leaves every signal and the listing's thread reads, and stays as history in
   its conversation.
 
@@ -60,11 +64,13 @@ Choose the bot in the Delegate dialog; the instructions become its note. Once th
 follow-up, the same icon opens its drawer. **Open in Bot** leads to the Bot chat and its worker threads.
 
 The bot's draft appears both in the Inbox reply box and as a send approval in the Bot chat. A new
-draft replaces the previous approval. You can edit and send from Inbox or approve the draft as
-written from Bot chat. Sending clears the draft and invalidates the pending approval.
+draft replaces the previous approval. You can edit and send from Inbox or approve the stored
+draft from Bot chat with **Approve** or **Approve and settle**. Sending clears the draft and
+invalidates the pending approval. A bot approval is refused if you wrote in the conversation
+after it was drafted.
 
-Settle and Un-settle also close and reopen the Bot work item. Marking the item done in the Bot
-workspace leaves the Inbox follow-up open for you to settle.
+Settle and Un-settle also close and reopen the Bot work item. When the bot marks that item done,
+its Inbox follow-up settles.
 
 ### One list, one order
 
@@ -103,7 +109,8 @@ user.
 
 Every reply the user edits, typed or drafted by the agent, goes through one reply box
 (`ReplyBox`), shaped like T3 Code's composer. Enter sends, as in the chat app, unless the user's
-**Send shortcut** setting asks for Cmd/Ctrl+Enter: one setting decides the send key everywhere.
+**Send shortcut** setting asks for Cmd/Ctrl+Enter. In a follow-up draft editor, the shortcut
+runs **Send and settle**.
 
 ## Before building a control
 

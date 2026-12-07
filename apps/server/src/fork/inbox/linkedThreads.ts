@@ -2,11 +2,13 @@
  * A linked thread's state shows in the inbox (Investigating, the thread card), but the inbox
  * reads it only on fetch. Its run and lifecycle events tell clients to fetch again.
  */
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import type { OrchestrationV2DomainEvent, OrchestrationV2StoredEvent } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
 import { InboxRuntime } from "./InboxRuntime.ts";
+import { settleFromDelegate } from "./operations.ts";
 
 /** Events that change what the inbox shows about a thread; message streaming is left out. */
 const LINKED_THREAD_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -14,20 +16,46 @@ const LINKED_THREAD_EVENT_TYPES: ReadonlySet<string> = new Set([
   "thread.archived",
   "thread.unarchived",
   "thread.deleted",
+  "thread.settled",
 ] satisfies ReadonlyArray<OrchestrationV2DomainEvent["type"]>);
 
 export const followLinkedThreads = Effect.fn("ForkInbox.followLinkedThreads")(function* <E, R>(
-  events: Stream.Stream<OrchestrationV2DomainEvent, E, R>,
+  events: Stream.Stream<OrchestrationV2StoredEvent, E, R>,
 ) {
   const { hub, store } = yield* InboxRuntime;
   // A run is updated many times (usage, checkpoints); the inbox only shows its status.
   const runStatus = new Map<string, string>();
   yield* events.pipe(
-    Stream.filter((event) => LINKED_THREAD_EVENT_TYPES.has(event.type)),
-    Stream.runForEach((event) =>
+    Stream.filter(({ event }) => LINKED_THREAD_EVENT_TYPES.has(event.type)),
+    Stream.runForEach(({ commandId, event }) =>
       Effect.gen(function* () {
         const channelId = yield* store.channelOfThread(event.threadId);
         if (channelId === null) return;
+        if (event.type === "thread.settled") {
+          const { settledAt, settledOverride } = event.payload;
+          // The persisted auto-settle command ID is also used by the timestamp repair migration.
+          if (
+            settledOverride !== "settled" ||
+            settledAt === null ||
+            commandId === null ||
+            commandId.startsWith("server:auto-settle:") ||
+            commandId.startsWith("server:settle-after-run:") ||
+            commandId.startsWith("mcp:") ||
+            commandId.startsWith("fork-inbox:agent-settle:")
+          )
+            return;
+          const link = (yield* store.listLinks(channelId)).find(
+            (candidate) => candidate.threadId === event.threadId && candidate.detachedAt === null,
+          );
+          if (link) {
+            yield* settleFromDelegate(
+              link,
+              { threadId: event.threadId },
+              DateTime.formatIso(settledAt),
+            );
+          }
+          return;
+        }
         if (event.type === "run.updated") {
           const status = `${event.payload.id}:${event.payload.status}`;
           if (runStatus.get(event.threadId) === status) return;

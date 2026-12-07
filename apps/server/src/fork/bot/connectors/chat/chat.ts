@@ -11,13 +11,13 @@ import * as Schema from "effect/Schema";
 
 import { channelAccess, type ChannelView } from "../../../channels/hub.ts";
 import type { Conversation, Message } from "../../../channels/protocol.ts";
+import { mentionsIn } from "../../../inbox/draftDelivery.ts";
 import { InboxRuntime } from "../../../inbox/InboxRuntime.ts";
 import * as Inbox from "../../../inbox/operations.ts";
 import { BotRuntime } from "../../BotRuntime.ts";
 import * as Bots from "../../operations.ts";
 import {
   connectorSettings,
-  type Bot,
   type BotStore,
   type ConnectorSettings,
   type MentionMark,
@@ -87,8 +87,6 @@ const readableChannel = Effect.fn("ForkBot.readableChannel")(function* (channelI
 
 /** A bot's settings for one channel, beside the ones every connector has. */
 export interface ChatConfig {
-  /** Appended on its own line to what it sends; `{bot}` is its name. Empty sends as written. */
-  readonly signature: string;
   /** It wakes when someone mentions the user there; one bot per channel at most. */
   readonly mentions: boolean;
   /** When mentions were turned on: earlier ones are not this bot's to answer. */
@@ -96,7 +94,6 @@ export interface ChatConfig {
 }
 
 const ChatConfigShape = Schema.Struct({
-  signature: Schema.optional(Schema.String),
   mentions: Schema.optional(Schema.Boolean),
   mentionsSince: Schema.optional(Schema.NullOr(Schema.String)),
 });
@@ -107,7 +104,6 @@ export const chatConfig = (settings: ConnectorSettings): ChatConfig => {
   const decoded = decodeChatConfig(settings.config as unknown);
   const config = Option.getOrElse(decoded, () => ({}) as typeof ChatConfigShape.Type);
   return {
-    signature: config.signature ?? "",
     mentions: settings.enabled && config.mentions === true,
     mentionsSince: config.mentionsSince ?? null,
   };
@@ -322,70 +318,18 @@ export const readMessages = Effect.fn("ForkBot.readMessages")(function* (
   ].join("\n");
 });
 
-/** The text as it goes out: with the bot's signature on its own line, when it has one. */
-export const signed = (bot: Bot, config: ChatConfig, text: string) => {
-  const signature = config.signature.trim().replaceAll("{bot}", bot.name);
-  return signature === "" ? text : `${text}\n\n${signature}`;
-};
-
 /** The newest page of a conversation, oldest first. */
 const newestPage = (target: ChatTarget) =>
   readConversation(
     new URLSearchParams({ channelId: target.channel.id, conversationId: target.conversationId }),
   ).pipe(Effect.map((page) => page.messages));
 
-/**
- * Pure: whom the text names as `@name`, among people seen in the conversation; the longest name
- * wins, so `@Zhang Sanfeng` is not taken for `@Zhang San`.
- */
-export function mentionsIn(
-  text: string,
-  messages: ReadonlyArray<Message>,
-): ReadonlyArray<{ readonly userId: string; readonly name: string }> {
-  const people = new Map<string, string>();
-  for (const message of messages) {
-    if (!message.author.isSelf) people.set(message.author.name, message.author.id);
-    for (const mention of message.mentions ?? []) {
-      if (!mention.isSelf && mention.userId !== "all") people.set(mention.name, mention.userId);
-    }
-  }
-  let rest = text;
-  const found: Array<{ readonly userId: string; readonly name: string }> = [];
-  for (const [name, userId] of [...people].toSorted((a, b) => b[0].length - a[0].length)) {
-    if (name === "" || !rest.includes(`@${name}`)) continue;
-    found.push({ userId, name });
-    rest = rest.replaceAll(`@${name}`, "");
-  }
-  return found;
-}
-
-/** One message: by a thread read rooted at it, else paging back as far as mentions look. */
-const findMessage = Effect.fn("ForkBot.findMessage")(function* (
-  target: ChatTarget,
-  messageId: string,
-) {
-  const thread = yield* readChain(target.channel.id, target.conversationId, messageId, {
-    cacheMs: 5_000,
-  }).pipe(Effect.orElseSucceed(() => null));
-  const inThread = thread?.messages.find((message) => message.id === messageId);
-  if (inThread !== undefined) return inThread;
-  let cursor: string | null = null;
-  for (let pages = 0; pages < MENTION_PAGES; pages++) {
-    const page: { readonly messages: ReadonlyArray<Message>; readonly nextCursor: string | null } =
-      yield* readConversation(
-        new URLSearchParams({
-          channelId: target.channel.id,
-          conversationId: target.conversationId,
-          ...(cursor === null ? {} : { cursor }),
-        }),
-      );
-    const found = page.messages.find((message) => message.id === messageId);
-    if (found !== undefined) return found;
-    cursor = page.nextCursor;
-    if (cursor === null) break;
-  }
-  return undefined;
-});
+const findMessage = (target: ChatTarget, messageId: string) =>
+  withInbox(
+    Inbox.InboxOperations.use((inbox) =>
+      inbox.findReplyMessage(target.channel.id, target.conversationId, messageId),
+    ),
+  );
 
 /** The message replied to, as the approval card names it. */
 export const describeReply = Effect.fn("ForkBot.describeReply")(function* (
@@ -398,14 +342,13 @@ export const describeReply = Effect.fn("ForkBot.describeReply")(function* (
   return `${message.author.isSelf ? "your message" : message.author.name}: "${clip(text, 120)}"`;
 });
 
-/** Sends as the user; `text` is already signed. `@name` of someone in the conversation notifies them. */
+/** Sends as the user. `@name` of someone in the conversation notifies them. */
 export const sendAsUser = Effect.fn("ForkBot.sendAsUser")(function* (input: {
   readonly botId: string;
   readonly target: ChatTarget;
   readonly text: string;
   readonly replyToId?: string;
   readonly onSentReceipt?: () => void;
-  readonly draft?: { readonly delegationId: string; readonly version: string };
 }) {
   const store = yield* (yield* BotRuntime).store;
   // People on the newest page, and whoever wrote the message it answers.
@@ -430,12 +373,6 @@ export const sendAsUser = Effect.fn("ForkBot.sendAsUser")(function* (input: {
       text: input.text,
       format: "markdown",
       ...(mentions.length === 0 ? {} : { mentions }),
-      ...(input.draft === undefined
-        ? {}
-        : {
-            delegationId: input.draft.delegationId,
-            draftVersion: input.draft.version,
-          }),
     },
     input.onSentReceipt === undefined
       ? undefined
@@ -448,32 +385,6 @@ export const sendAsUser = Effect.fn("ForkBot.sendAsUser")(function* (input: {
     DateTime.formatIso(yield* DateTime.now),
   );
   return sent;
-});
-
-/** Pure: the user's own messages after `at`, leaving out what bots sent as them. */
-export const userWroteAfter = (
-  messages: ReadonlyArray<Message>,
-  at: string,
-  sentByBots: ReadonlySet<string>,
-) =>
-  messages.some(
-    (message) =>
-      message.author.isSelf && later(message.createdAt, at) && !sentByBots.has(message.id),
-  );
-
-/** The user wrote in the conversation after `at`, so a draft from then may no longer fit. */
-export const userWroteSince = Effect.fn("ForkBot.userWroteSince")(function* (
-  target: ChatTarget,
-  at: string,
-) {
-  if (!later(target.raw?.lastSelfMessageAt, at)) return false;
-  const store = yield* (yield* BotRuntime).store;
-  const messages = yield* newestPage(target);
-  const sent = yield* store.sentByBots(
-    target.channel.id,
-    messages.map((message) => message.id),
-  );
-  return userWroteAfter(messages, at, sent);
 });
 
 /**

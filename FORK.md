@@ -340,7 +340,7 @@ Review this list after every sync, and upstream whatever upstream would take.
 | `packages/provider-core/src/server/ProviderAdapter.ts`                    | Add the optional provider memory opt-out to the server-side adapter policy.                                                                                                                                                                                |
 | `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2{,.test}.ts`    | Disable auto memory in the query environment for opted-out threads.                                                                                                                                                                                        |
 | `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2{,.test}.ts`     | Disable memory use and generation on new native threads that opt out.                                                                                                                                                                                      |
-| `evals/{README.md,package.json}`                                          | Document the fork's bot workspace eval and register its memory-writing case.                                                                                                                                                                               |
+| `evals/{README.md,package.json}`                                          | Document the fork's bot workspace and inbox thread evals and register them.                                                                                                                                                                                |
 
 ## Inbox and channels
 
@@ -376,6 +376,7 @@ Upstream files the inbox touches. Keep these in one `fork(inbox): wire seams` co
 | File                                                      | Change                                                               |
 | --------------------------------------------------------- | -------------------------------------------------------------------- |
 | `apps/server/src/server.ts`                               | Import `ForkExtensions`; `ForkExtensions.layer` in `layerMakeRoutes` |
+| `apps/server/src/bin.ts`                                  | `__inbox-tool` branch runs `t3inbox` from single executables         |
 | `apps/web/src/components/settings/settingsSearch.ts`      | `ForkSettingsPath` in `SettingsPath`; spread the four fork tables    |
 | `apps/web/src/components/settings/SettingsSidebarNav.tsx` | Spread `FORK_SETTINGS_ICONS`                                         |
 | `apps/web/src/components/Sidebar.tsx`                     | `<ForkSidebarGroups>` above projects; bot work threads left out      |

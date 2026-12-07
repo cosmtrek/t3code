@@ -3,7 +3,14 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { DEFAULT_SERVER_SETTINGS, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import {
+  CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -18,6 +25,9 @@ import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../../config.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import { ProviderAdapterRegistryV2 } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import { layerWithRegistry } from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -37,6 +47,7 @@ const threadContextDir = (itemsDir: string, itemId: string, threadId: string) =>
 import { delegationIdFor } from "./derive.ts";
 import { InboxRuntime } from "./InboxRuntime.ts";
 import { followLinkedThreads } from "./linkedThreads.ts";
+import { INBOX_TOKEN_FILE } from "./cli.ts";
 import { inboxErrorResponse } from "../http.ts";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Inbox from "./operations.ts";
@@ -75,6 +86,7 @@ interface FakeMessage {
 interface FakeConversation {
   readonly id: string;
   readonly kind?: "dm" | "group" | "topic_group";
+  readonly hidden?: boolean;
   readonly messages: ReadonlyArray<FakeMessage>;
   /** Where the chat app shows I read through. */
   readonly readThroughMinute?: number;
@@ -164,7 +176,10 @@ function fakeAdapter(
     const all = conversations();
     if (parts.length === 1 && parts[0] === "conversations") {
       return paged(
-        all.map(summary).toSorted((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+        all
+          .filter(({ hidden }) => !hidden)
+          .map(summary)
+          .toSorted((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
         url,
       );
     }
@@ -199,6 +214,8 @@ interface Harness {
   readonly shells: Map<string, OrchestrationV2ThreadShell | null>;
   /** Every thread the inbox asked to settle. */
   readonly settledThreads: string[];
+  readonly settledByOwnAgent: boolean[];
+  settleBehavior: "after-turn" | "fail" | null;
   readonly layer: Layer.Layer<
     | InboxRuntime
     | Artifacts.Artifacts
@@ -250,7 +267,11 @@ const harnessWith = Effect.fn("Test.harnessWith")(function* (
   const requests: string[] = [];
   const posted: unknown[] = [];
   const uploaded: number[] = [];
-  const control: { holdListings: Promise<void> | null } = { holdListings: null };
+  const control: { holdListings: Promise<void> | null; settleBehavior: Harness["settleBehavior"] } =
+    {
+      holdListings: null,
+      settleBehavior: null,
+    };
   const hub = yield* Hub.make({
     configPath: NodePath.join(dir, "channels.json"),
     transportFor: () =>
@@ -295,6 +316,7 @@ const harnessWith = Effect.fn("Test.harnessWith")(function* (
   };
   const shells = new Map<string, OrchestrationV2ThreadShell | null>();
   const settledThreads: string[] = [];
+  const settledByOwnAgent: boolean[] = [];
   const files = yield* BotFiles.BotFiles.pipe(Effect.provide(BotFiles.layer));
   const layer = Layer.mergeAll(
     Artifacts.layer.pipe(Layer.provide(NodeServices.layer)),
@@ -320,16 +342,33 @@ const harnessWith = Effect.fn("Test.harnessWith")(function* (
     Layer.mock(ThreadManagement.ThreadManagementService)({
       getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
       getThreadRecords: () => Effect.succeed({ messages: [] } as never),
-      settleThread: ({ threadId }) =>
-        Effect.sync(() => {
+      settleThread: ({ threadId, byOwnAgent, commandId }) =>
+        Effect.gen(function* () {
           settledThreads.push(threadId);
-          return { sequence: settledThreads.length };
+          settledByOwnAgent.push(byOwnAgent);
+          if (control.settleBehavior === "fail") {
+            return yield* new Orchestrator.OrchestratorDispatchError({
+              commandId,
+              commandType: "thread.settle",
+              cause: "Could not settle",
+            });
+          }
+          return control.settleBehavior === "after-turn"
+            ? ({ settlesWhenTurnEnds: true } as const)
+            : { sequence: settledThreads.length };
         }),
     }),
     Layer.mock(Project.ProjectService)({ listShells: () => Effect.succeed([]) }),
   );
   return {
     settledThreads,
+    settledByOwnAgent,
+    get settleBehavior() {
+      return control.settleBehavior;
+    },
+    set settleBehavior(value) {
+      control.settleBehavior = value;
+    },
     inbox: yield* Inbox.InboxOperations.pipe(
       Effect.provide(Inbox.layer.pipe(Layer.provide(layer))),
     ),
@@ -1111,6 +1150,95 @@ describe("linked threads and their files", () => {
 });
 
 describe("following linked threads", () => {
+  it.effect(
+    "settles from the current thread's manual override, leaving auto-settle and reopen alone",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness(() => []);
+        const { delegationId } = yield* linkThread(h, "c", "m1", "thread-old", 1);
+        yield* h.runtime.store.detachLink(delegationId, "thread-old", "replaced", at(2));
+        yield* linkThread(h, "c", "m1", "thread-current", 2);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("thread-current");
+        for (const id of [ThreadId.make("thread-old"), threadId]) {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create-${id}`),
+            threadId: id,
+            projectId: ProjectId.make("p"),
+            title: "Inbox thread",
+            createdBy: "user",
+            creationSource: "web",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+        }
+        const follow = (result: Effect.Success<ReturnType<typeof orchestrator.dispatch>>) =>
+          followLinkedThreads(Stream.fromIterable(result.storedEvents)).pipe(
+            Effect.provide(h.layer),
+          );
+        yield* follow(
+          yield* orchestrator.dispatch({
+            type: "thread.settle",
+            commandId: CommandId.make("manual-old"),
+            threadId: ThreadId.make("thread-old"),
+          }),
+        );
+        const automatic = yield* orchestrator.dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make(`server:auto-settle:${threadId}:test`),
+          threadId,
+          snapshotAt: yield* DateTime.now,
+        });
+        expect(automatic.storedEvents).toContainEqual(
+          expect.objectContaining({
+            event: expect.objectContaining({
+              type: "thread.settled",
+              payload: expect.objectContaining({ settledOverride: "settled" }),
+            }),
+          }),
+        );
+        yield* follow(automatic);
+        expect((yield* h.runtime.store.getDelegation(delegationId))?.settledAt).toBeNull();
+        yield* follow(
+          yield* orchestrator.dispatch({
+            type: "thread.unsettle",
+            commandId: CommandId.make("reopen"),
+            threadId,
+            reason: "user",
+          }),
+        );
+        yield* follow(
+          yield* orchestrator.dispatch({
+            type: "thread.settle",
+            commandId: CommandId.make("manual-current"),
+            threadId,
+          }),
+        );
+        yield* follow(
+          yield* orchestrator.dispatch({
+            type: "thread.unsettle",
+            commandId: CommandId.make("reopen-current"),
+            threadId,
+            reason: "user",
+          }),
+        );
+        expect((yield* h.runtime.store.getDelegation(delegationId))?.settledAt).not.toBeNull();
+        expect(h.settledThreads).toEqual([]);
+      }).pipe(
+        Effect.provide(
+          layerWithRegistry(
+            { name: "inbox-auto-settle" },
+            Layer.mock(ProviderAdapterRegistryV2)({}),
+            { runEffectWorker: false },
+          ),
+        ),
+      ),
+  );
+
   it.effect("refreshes a channel when one of its linked threads changes, and only then", () =>
     Effect.gen(function* () {
       const h = yield* harness(() => []);
@@ -1121,7 +1249,7 @@ describe("following linked threads", () => {
         (stop) => stop,
       );
       const event = (type: string, threadId: string, status = "running", runId = "run-1") =>
-        ({ type, threadId, payload: { id: runId, status } }) as never;
+        ({ commandId: null, event: { type, threadId, payload: { id: runId, status } } }) as never;
       yield* followLinkedThreads(
         Stream.fromIterable([
           event("run.updated", "thread-linked"),
@@ -1146,19 +1274,163 @@ describe("sending", () => {
     { id: "c", messages: [{ id: "m1", minute: 1, author: THEM }] },
   ];
 
+  it.effect("binds the thread tool to one delegation and refuses replaced or stale drafts", () =>
+    Effect.gen(function* () {
+      let messages: ReadonlyArray<FakeMessage> = [{ id: "m1", minute: 1, author: THEM }];
+      let hidden = false;
+      const h = yield* harness(() => [
+        { id: "c", kind: "dm", messages, hidden },
+        { id: "other", messages: [{ id: "other-1", minute: 1, author: THEM }] },
+      ]);
+      const own = yield* linkThread(h, "c", "m1", "thread-own", 1);
+      yield* h.runtime.store.saveDelegation({
+        ...h.keyOf("c"),
+        id: own.delegationId,
+        anchorMessageId: "m1",
+        conversationName: "Saved direct chat",
+        conversationKind: "dm",
+        scope: "chain",
+        untilAt: null,
+        preview: null,
+        createdAt: at(1),
+      });
+      const other = yield* linkThread(h, "other", "other-1", "thread-other", 1);
+      const token = "a".repeat(64);
+      const file = NodePath.join(own.dir, "draft.md");
+      const writeDraft = (text: string, minute = 2) =>
+        Effect.promise(async () => {
+          await NodeFSP.writeFile(file, text);
+          const draftTime = Date.parse(at(minute)) / 1000;
+          await NodeFSP.utimes(file, draftTime, draftTime);
+        });
+      yield* Effect.promise(async () => {
+        await NodeFSP.writeFile(NodePath.join(own.dir, INBOX_TOKEN_FILE), token);
+        await NodeFSP.writeFile(NodePath.join(other.dir, INBOX_TOKEN_FILE), "b".repeat(64));
+        await NodeFSP.writeFile(NodePath.join(own.dir, "t3inbox"), "old executable");
+        await NodeFSP.writeFile(
+          NodePath.join(own.dir, "request.json"),
+          JSON.stringify({ givenThrough: at(1), givenThroughMessageIds: ["m1"] }),
+        );
+      });
+      yield* Inbox.refreshThreadTools().pipe(Effect.provide(h.layer));
+      expect(
+        yield* Effect.promise(() => NodeFSP.readFile(NodePath.join(own.dir, "t3inbox"), "utf8")),
+      ).toMatch(/^#!\/bin\/sh\n/);
+      const run = (argv: string[], delegationId = own.delegationId) =>
+        h.inbox
+          .runThreadTool(`Bearer ${token}`, { delegationId, argv })
+          .pipe(Effect.provide(h.layer));
+      for (const argv of [["new"], ["send", "--draft", "some-version"]]) {
+        expect(yield* run(argv, other.delegationId).pipe(Effect.flip)).toMatchObject({
+          code: "unauthorized",
+        });
+      }
+      expect(yield* run(["new"])).toBe("No new messages.");
+      yield* writeDraft("First");
+      const before = yield* run(["send", "--preview"]);
+      expect(before).toContain("Reply to: None");
+      const versionOf = (preview: string) => /^Draft version: ([a-f0-9]+)$/m.exec(preview)![1]!;
+      yield* writeDraft("Current");
+      expect(yield* run(["send", "--draft", versionOf(before)]).pipe(Effect.flip)).toMatchObject({
+        message: expect.stringContaining("replaced or cleared"),
+      });
+      const current = yield* run(["send", "--preview"]);
+      messages = [
+        { id: "same-time", minute: 1, author: THEM },
+        ...messages,
+        { id: "m3", minute: 3, author: ME },
+      ];
+      yield* h.runtime.hub.invalidate(h.channelId);
+      expect(yield* run(["new"])).toBe(
+        `Jordan · ${at(1)}\ntext of same-time\n\nMe · ${at(3)}\ntext of m3`,
+      );
+      expect(yield* run(["send", "--draft", versionOf(current)]).pipe(Effect.flip)).toMatchObject({
+        message: expect.stringContaining("the user wrote"),
+      });
+      expect(h.posted).toEqual([]);
+      expect(yield* Effect.promise(() => NodeFSP.readFile(file, "utf8"))).toBe("Current");
+      yield* writeDraft("Revised after the user spoke.", 4);
+      hidden = true;
+      yield* h.runtime.hub.invalidate(h.channelId);
+      h.settleBehavior = "after-turn";
+      const revised = yield* run(["send", "--preview"]);
+      expect(revised).toContain("Saved direct chat (c)");
+      expect(revised).toContain("Reply to: None");
+      expect(yield* run(["send", "--draft", versionOf(revised), "--settle"])).toContain(
+        "Its thread will settle after this turn ends.",
+      );
+      expect(h.posted).toEqual([{ conversationId: "c", text: "Revised after the user spoke." }]);
+      expect(h.settledThreads).toEqual(["thread-own"]);
+      expect(h.settledByOwnAgent).toEqual([true]);
+      expect(yield* Effect.promise(() => NodeFSP.readdir(own.dir))).not.toContain("draft.md");
+    }),
+  );
+
   it.effect("keeps the draft when the adapter does not confirm a message id", () =>
     Effect.gen(function* () {
       const h = yield* harness(oneConversation, () => json(200, { ok: true }));
       const { dir, delegationId } = yield* linkThread(h, "c", "m1", "thread-1", 1);
       yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "draft.md"), "reply\n"));
+      const { draftVersion } = yield* h.inbox
+        .readDelegation(delegationQuery(h, delegationId))
+        .pipe(Effect.provide(h.layer));
       const error = yield* h.inbox
-        .send({ ...h.keyOf("c"), delegationId, text: "reply" })
+        .send({ ...h.keyOf("c"), delegationId, draftVersion, text: "reply" })
         .pipe(Effect.provide(h.layer), Effect.flip);
       if (error._tag !== "InboxRejection") throw error;
       expect(error.code).toBe("delivery_unknown");
       expect(
         yield* Effect.promise(() => NodeFSP.readFile(NodePath.join(dir, "draft.md"), "utf8")),
       ).toBe("reply\n");
+    }),
+  );
+
+  it.effect("keeps confirmed delivery distinct from failed settlement and refuses to resend", () =>
+    Effect.gen(function* () {
+      const h = yield* harness(oneConversation);
+      const { dir, delegationId } = yield* linkThread(h, "c", "m1", "thread-1", 1);
+      const read = h.inbox
+        .readDelegation(delegationQuery(h, delegationId))
+        .pipe(Effect.provide(h.layer));
+      const write = (text: string) =>
+        Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "draft.md"), text));
+      yield* write("First draft");
+      const first = yield* read;
+      yield* write("Replacement");
+      const current = yield* read;
+      expect(first.draftVersion).toEqual(expect.any(String));
+      expect(current.draftVersion).not.toBe(first.draftVersion);
+      const send = (draftVersion: string | null) =>
+        h.inbox
+          .send({
+            ...h.keyOf("c"),
+            delegationId,
+            draftVersion,
+            text: "Edited reply",
+            settle: true,
+          })
+          .pipe(Effect.provide(h.layer));
+      expect(yield* send(first.draftVersion).pipe(Effect.flip)).toMatchObject({
+        message: expect.stringContaining("replaced or sent"),
+      });
+      expect(h.posted).toEqual([]);
+      h.settleBehavior = "fail";
+      expect(yield* send(current.draftVersion)).toMatchObject({
+        messageId: "sent-1",
+        settlement: "failed",
+        archived: true,
+      });
+      expect((yield* read).draft).toBeNull();
+      expect((yield* h.runtime.store.getDelegation(delegationId))?.settledAt).toBeNull();
+      expect(yield* send(current.draftVersion).pipe(Effect.flip)).toMatchObject({
+        message: expect.stringContaining("replaced or sent"),
+      });
+      h.settleBehavior = null;
+      yield* h.inbox
+        .settle({ channelId: h.channelId, delegationId, settled: true })
+        .pipe(Effect.provide(h.layer));
+      expect((yield* h.runtime.store.getDelegation(delegationId))?.settledAt).not.toBeNull();
+      expect(h.posted).toEqual([{ conversationId: "c", text: "Edited reply" }]);
     }),
   );
 
@@ -1215,10 +1487,14 @@ describe("sending", () => {
       yield* Effect.promise(() =>
         NodeFSP.writeFile(NodePath.join(dir, "draft.md"), "draft text\n"),
       );
+      const { draftVersion } = yield* h.inbox
+        .readDelegation(delegationQuery(h, delegationId))
+        .pipe(Effect.provide(h.layer));
       const sent = yield* h.inbox
         .send({
           ...h.keyOf("c"),
           delegationId,
+          draftVersion,
           replyToId: "m1",
           text: "edited text",
         })
@@ -1261,6 +1537,7 @@ describe("sending", () => {
       expect(plain).toEqual({
         messageId: "sent-1",
         archived: null,
+        settlement: null,
         unresolvedMentions: [],
         failedAttachments: [],
       });

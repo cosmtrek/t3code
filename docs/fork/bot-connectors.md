@@ -66,7 +66,7 @@ type Action =
       readonly effect: "write";
       readonly operation: string; // permission key within the instance: "send"
       readonly what: string; // the approval card's line: send as you to "产品群"
-      readonly detail: string; // what goes out, exactly: the draft with its signature
+      readonly detail: string; // what goes out, exactly: the current draft
       readonly run: (context: { readonly askedAt?: string }) => Effect<string>;
     };
 ```
@@ -79,7 +79,7 @@ type Action =
 - Resolving again on approval re-checks what may have moved since the ask: the conversation still
   exists, the instance is still on. `askedAt` lets a connector refuse a stale action itself: chat
   sends nothing when the user wrote in that conversation after the draft.
-- `detail` is built while resolving, so the card shows what will go out, signature included.
+- `detail` is built while resolving, so the card shows what will go out.
 
 The split is the point of the interface. A connector has no path that writes without passing the
 gate, so forgetting the gate is not a bug a connector can have.
@@ -102,8 +102,6 @@ connectors: Record<
 - A kind decodes and checks its own `config` on save, and may apply rules across bots after it
   (`afterSave`). Chat uses that for "at most one bot wakes on mentions per channel": turning it on
   for one bot turns it off for the other.
-- The signature is in chat's `config` per instance. A bot's single signature from before was copied to
-  every channel when its settings migrated.
 - Settings of an instance that no longer exists are ignored and dropped on the next save.
 
 ## State
@@ -137,9 +135,8 @@ The behavior is what bots had before connectors, moved out of the core:
 | `t3bot chat …`, conversations as `<channel>/<id>` | `t3bot <channel> …`, conversations by their id |
 | Channels switch per bot                           | `enabled` per instance                         |
 | Per-channel send permission                       | `permissions.send`                             |
-| One signature per bot                             | `config.signature` per instance                |
 | Wake on mentions, one bot per channel             | `config.mentions`, enforced in `afterSave`     |
-| Stale draft check after approval                  | in `run`, from `askedAt`                       |
+| Stale draft check after approval                  | Inbox draft delivery checks draft age          |
 | `watchMentions` in `layer.ts`                     | the kind's background task                     |
 
 Reads still go through the inbox's operations and `ChannelHub`, and sends through the inbox's
@@ -178,7 +175,7 @@ belong to the outside system, such as a read-only token.
    on; the mention watcher becomes chat's background task.
 3. The Bots page: the Workspace Profile lists the instances a bot has on; + turns one on, and a
    row opens its dialog (one allow-or-ask row per write operation, rendered from what the kind
-   declares, plus chat's own rows for signature and mentions, and Remove). Bot Settings has no
+   declares, plus chat's mention setting, and Remove). Bot Settings has no
    connector section.
 4. `bot.md` and `bot-architecture.md` point here for outside systems.
 

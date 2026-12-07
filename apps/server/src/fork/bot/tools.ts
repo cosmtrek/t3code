@@ -42,7 +42,8 @@ import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Project from "../../project/ProjectService.ts";
-import { delegationLock, describeInboxError } from "../inbox/operations.ts";
+import { InboxRuntime } from "../inbox/InboxRuntime.ts";
+import { delegationLock, describeInboxError, settleFromDelegate } from "../inbox/operations.ts";
 import { BotOperationError, BotRejection, describeBotError } from "./errors.ts";
 import { requestMemory, writeMemoryInstructions } from "./memoryRuns.ts";
 import { BotRuntime } from "./BotRuntime.ts";
@@ -417,6 +418,7 @@ export interface ToolCall {
   /** When the approved question was asked. */
   readonly askedAt?: string;
   readonly draft?: DraftApproval;
+  readonly settle?: boolean;
   readonly onSentReceipt?: () => void;
 }
 
@@ -660,6 +662,7 @@ const connectorCommand = Effect.fn("ForkBot.connectorCommand")(function* (call: 
   return yield* action.run({
     ...(call.askedAt === undefined ? {} : { askedAt: call.askedAt }),
     ...(call.draft ? { draft: call.draft } : {}),
+    ...(call.settle ? { settle: true } : {}),
     ...(call.onSentReceipt === undefined ? {} : { onSentReceipt: call.onSentReceipt }),
   });
 });
@@ -668,6 +671,7 @@ const AnswerInput = Schema.Struct({
   botId: Schema.String,
   questionId: Schema.Number,
   approve: Schema.Boolean,
+  settle: Schema.optional(Schema.Boolean),
 });
 
 export const makeToolOperations = ({
@@ -819,7 +823,22 @@ export const makeToolOperations = ({
           },
           at,
         );
-        if (changed && status === "done") yield* requestMemory();
+        if (changed && status === "done") {
+          const followUp = (yield* store.listItems(botId)).find((item) => item.id === id)?.followUp;
+          const inbox = yield* Effect.serviceOption(InboxRuntime);
+          if (followUp && Option.isSome(inbox)) {
+            const itemIsCurrent = store
+              .listFollowUps(followUp.channelId)
+              .pipe(
+                Effect.map((followUps) =>
+                  followUps.some(({ item }) => item.id === id && item.status === "done"),
+                ),
+              );
+            yield* settleFromDelegate(followUp, { botId, itemIsCurrent }, at).pipe(
+              Effect.provideService(InboxRuntime, inbox.value),
+            );
+          } else yield* requestMemory();
+        }
         return changed ? touched(`Item #${id} updated.`) : yield* fail(`You have no item #${id}.`);
       }
       case "routine":
@@ -1291,7 +1310,10 @@ export const makeToolOperations = ({
       askedAt: question.createdAt,
       ...(question.followUpKey === null || question.draftVersion === null
         ? {}
-        : { draft: { key: question.followUpKey, version: question.draftVersion } }),
+        : {
+            draft: { key: question.followUpKey, version: question.draftVersion },
+            ...(decoded.settle ? { settle: true } : {}),
+          }),
     }).pipe(
       Effect.map((output) => ({ ok: true, output })),
       Effect.catchTags({

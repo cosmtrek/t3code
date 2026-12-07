@@ -1,5 +1,6 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page as browserPage } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -158,7 +159,11 @@ describe("DelegationPane for a Bot follow-up", () => {
     );
     await expect.element(draft.getByText("Needs you", { exact: true })).not.toBeInTheDocument();
     await expect.element(draft.getByText("Replying to Ada: Which one…")).toBeVisible();
-    await draft.getByRole("button", { name: "Send" }).click();
+    await draft.getByRole("button", { name: "Send and settle", exact: true }).click();
+    expect(onSendDraft).toHaveBeenCalledWith("The second build.", true);
+
+    await draft.getByRole("button", { name: "More send options" }).click();
+    await browserPage.getByRole("menuitem", { name: "Send", exact: true }).click();
     expect(onSendDraft).toHaveBeenCalledWith("The second build.", false);
 
     await draft.getByRole("button", { name: "Edit" }).click();
