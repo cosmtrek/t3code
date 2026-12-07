@@ -51,10 +51,10 @@ follow-up in the same drawer.
   **Send** in its more menu to keep the follow-up open. Edit lets you send your own wording.
   Refresh if the draft changed or was already sent. If delivery succeeds but settling fails, use
   **Settle** to retry closing the follow-up.
-- Settling an Agent follow-up also settles its thread. Manually settling its current thread closes
-  the follow-up. **Send and settle** from the running Agent thread schedules its thread settlement
-  for the end of the turn. Automatic thread settlement and reopening the thread leave its follow-up status as it is.
-  Reopen a follow-up from Inbox or by following up the same message again.
+- An Agent follow-up mirrors its current thread: settling either one settles the other, including
+  automatic thread settlement, and un-settling the thread reopens the follow-up. Reopening the
+  follow-up in Inbox leaves the thread alone, since writing to it wakes it anyway. **Send and
+  settle** from the running Agent thread schedules its thread settlement for the end of the turn.
 - A settled follow-up leaves every signal and the listing's thread reads, and stays as history in
   its conversation.
 

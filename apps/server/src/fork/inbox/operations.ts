@@ -1260,6 +1260,30 @@ export const settleFromDelegate = Effect.fn("ForkInbox.settleFromDelegate")(func
   );
 });
 
+/** The thread was opened again, so its delegation is open again too. */
+export const reopenFromThread = Effect.fn("ForkInbox.reopenFromThread")(function* (
+  link: { readonly delegationId: string; readonly channelId: string },
+  threadId: string,
+) {
+  const { store } = yield* InboxRuntime;
+  yield* delegationLock(link.delegationId).withPermit(
+    Effect.gen(function* () {
+      const delegation = yield* store.getDelegation(link.delegationId);
+      if (
+        !delegation ||
+        delegation.settledAt === null ||
+        delegation.handler !== null ||
+        delegation.channelId !== link.channelId
+      )
+        return;
+      const active = activeLinkOf(yield* store.linksForDelegation(delegation.id));
+      if (active?.threadId !== threadId) return;
+      yield* store.setSettled(delegation.id, null);
+      yield* publishSettlement(delegation, null);
+    }),
+  );
+});
+
 const ReadAllInput = Schema.Struct({
   channelId: Schema.String,
   /** The newest message or run end the client showed, so nothing it did not show is cleared. */

@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
 import { InboxRuntime } from "./InboxRuntime.ts";
-import { settleFromDelegate } from "./operations.ts";
+import { reopenFromThread, settleFromDelegate } from "./operations.ts";
 
 /** Events that change what the inbox shows about a thread; message streaming is left out. */
 const LINKED_THREAD_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -17,6 +17,7 @@ const LINKED_THREAD_EVENT_TYPES: ReadonlySet<string> = new Set([
   "thread.unarchived",
   "thread.deleted",
   "thread.settled",
+  "thread.unsettled",
 ] satisfies ReadonlyArray<OrchestrationV2DomainEvent["type"]>);
 
 export const followLinkedThreads = Effect.fn("ForkInbox.followLinkedThreads")(function* <E, R>(
@@ -27,31 +28,22 @@ export const followLinkedThreads = Effect.fn("ForkInbox.followLinkedThreads")(fu
   const runStatus = new Map<string, string>();
   yield* events.pipe(
     Stream.filter(({ event }) => LINKED_THREAD_EVENT_TYPES.has(event.type)),
-    Stream.runForEach(({ commandId, event }) =>
+    Stream.runForEach(({ event }) =>
       Effect.gen(function* () {
         const channelId = yield* store.channelOfThread(event.threadId);
         if (channelId === null) return;
-        if (event.type === "thread.settled") {
-          const { settledAt, settledOverride } = event.payload;
-          // The persisted auto-settle command ID is also used by the timestamp repair migration.
-          if (
-            settledOverride !== "settled" ||
-            settledAt === null ||
-            commandId === null ||
-            commandId.startsWith("server:auto-settle:") ||
-            commandId.startsWith("server:settle-after-run:") ||
-            commandId.startsWith("mcp:") ||
-            commandId.startsWith("fork-inbox:agent-settle:")
-          )
-            return;
+        if (event.type === "thread.settled" || event.type === "thread.unsettled") {
           const link = (yield* store.listLinks(channelId)).find(
             (candidate) => candidate.threadId === event.threadId && candidate.detachedAt === null,
           );
-          if (link) {
+          if (link === undefined) return;
+          if (event.type === "thread.unsettled") {
+            yield* reopenFromThread(link, event.threadId);
+          } else if (event.payload.settledAt !== null) {
             yield* settleFromDelegate(
               link,
               { threadId: event.threadId },
-              DateTime.formatIso(settledAt),
+              DateTime.formatIso(event.payload.settledAt),
             );
           }
           return;

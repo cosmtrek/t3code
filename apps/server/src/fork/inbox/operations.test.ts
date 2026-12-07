@@ -1151,7 +1151,7 @@ describe("linked threads and their files", () => {
 
 describe("following linked threads", () => {
   it.effect(
-    "settles from the current thread's manual override, leaving auto-settle and reopen alone",
+    "follows the current thread's settle and unsettle, automatic or not, and ignores older threads",
     () =>
       Effect.gen(function* () {
         const h = yield* harness(() => []);
@@ -1180,6 +1180,10 @@ describe("following linked threads", () => {
           followLinkedThreads(Stream.fromIterable(result.storedEvents)).pipe(
             Effect.provide(h.layer),
           );
+        const settledAt = Effect.map(
+          h.runtime.store.getDelegation(delegationId),
+          (delegation) => delegation?.settledAt ?? null,
+        );
         yield* follow(
           yield* orchestrator.dispatch({
             type: "thread.settle",
@@ -1187,22 +1191,16 @@ describe("following linked threads", () => {
             threadId: ThreadId.make("thread-old"),
           }),
         );
-        const automatic = yield* orchestrator.dispatch({
-          type: "thread.auto-settle",
-          commandId: CommandId.make(`server:auto-settle:${threadId}:test`),
-          threadId,
-          snapshotAt: yield* DateTime.now,
-        });
-        expect(automatic.storedEvents).toContainEqual(
-          expect.objectContaining({
-            event: expect.objectContaining({
-              type: "thread.settled",
-              payload: expect.objectContaining({ settledOverride: "settled" }),
-            }),
+        expect(yield* settledAt).toBeNull();
+        yield* follow(
+          yield* orchestrator.dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make(`server:auto-settle:${threadId}:test`),
+            threadId,
+            snapshotAt: yield* DateTime.now,
           }),
         );
-        yield* follow(automatic);
-        expect((yield* h.runtime.store.getDelegation(delegationId))?.settledAt).toBeNull();
+        expect(yield* settledAt).not.toBeNull();
         yield* follow(
           yield* orchestrator.dispatch({
             type: "thread.unsettle",
@@ -1211,6 +1209,7 @@ describe("following linked threads", () => {
             reason: "user",
           }),
         );
+        expect(yield* settledAt).toBeNull();
         yield* follow(
           yield* orchestrator.dispatch({
             type: "thread.settle",
@@ -1218,15 +1217,7 @@ describe("following linked threads", () => {
             threadId,
           }),
         );
-        yield* follow(
-          yield* orchestrator.dispatch({
-            type: "thread.unsettle",
-            commandId: CommandId.make("reopen-current"),
-            threadId,
-            reason: "user",
-          }),
-        );
-        expect((yield* h.runtime.store.getDelegation(delegationId))?.settledAt).not.toBeNull();
+        expect(yield* settledAt).not.toBeNull();
         expect(h.settledThreads).toEqual([]);
       }).pipe(
         Effect.provide(
