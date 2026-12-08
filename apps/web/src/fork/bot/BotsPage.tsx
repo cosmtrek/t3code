@@ -2197,7 +2197,7 @@ function RuntimeModeSelect({
         if (mode) onChange(mode);
       }}
     >
-      <SelectTrigger aria-label="Permission mode" size="sm" className="w-40">
+      <SelectTrigger aria-label="Permission mode" size="sm" className="w-full min-w-0">
         <SelectValue>{resolveRuntimeModeOption(value).label}</SelectValue>
       </SelectTrigger>
       <SelectPopup>
@@ -2287,6 +2287,7 @@ function CountField({
 
 const CONNECTOR_OFF: BotConnectorSettings = { enabled: false, permissions: {}, config: {} };
 
+/** Label left, a control filling the right share; one line at the panel's default width. */
 function ProfileSettingRow({
   title,
   description,
@@ -2297,15 +2298,35 @@ function ProfileSettingRow({
   readonly control: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-      <div className="min-w-32 flex-1">
+    <div className="grid min-h-8 grid-cols-[minmax(min-content,1fr)_minmax(0,1.25fr)] items-center gap-3">
+      <div className="min-w-0">
         <p className="text-sm">{title}</p>
         {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
       </div>
-      <div className="ml-auto flex max-w-full min-w-0 items-center gap-1">{control}</div>
+      <div className="relative flex min-w-0 items-center justify-end">{control}</div>
     </div>
   );
 }
+
+function ProfileSettingGroup({
+  title,
+  children,
+}: {
+  readonly title: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="text-xs font-medium text-muted-foreground">{title}</p>
+      {children}
+    </div>
+  );
+}
+
+const PROFILE_PICKER_TRIGGER = cn(
+  SETTINGS_PICKER_TRIGGER_CLASSNAME,
+  "w-full flex-1 text-left sm:max-w-none",
+);
 
 interface BotProfileControls {
   readonly bot: BotChatView["bot"] & BotWorkspace["bot"];
@@ -2397,11 +2418,11 @@ function BotProfile({
         onCollapsedChange={(collapsed) => onSettingsShownChange(!collapsed)}
         card
       >
-        <fieldset className="contents" disabled={saving !== null}>
-          <ProfileSettingRow
-            title="Name"
-            control={
-              <div className="w-40 max-w-full">
+        <fieldset className="flex flex-col gap-4" disabled={saving !== null}>
+          <ProfileSettingGroup title="General">
+            <ProfileSettingRow
+              title="Name"
+              control={
                 <Input
                   key={current.name}
                   size="sm"
@@ -2418,132 +2439,120 @@ function BotProfile({
                     event.currentTarget.blur();
                   }}
                 />
-              </div>
-            }
-          />
-          <ProfileSettingRow
-            title="Model"
-            description="Its own turns: reading, planning, and replying to you."
-            control={
-              <DelegateModelPicker
-                environmentId={environmentId}
-                projectId={null}
-                selection={current.modelSelection}
-                triggerClassName={cn(
-                  SETTINGS_PICKER_TRIGGER_CLASSNAME,
-                  "max-w-40 shrink sm:max-w-40",
-                )}
-                onChange={(modelSelection) => void save({ modelSelection })}
-              />
-            }
-          />
-          <ProfileSettingRow
-            title="Threads it starts"
-            description={
-              settings.threadModel === null
-                ? "Same as its own model. It can still pick another for a thread."
-                : "It can still pick another for a thread."
-            }
-            control={
-              <>
-                {settings.threadModel !== null ? (
-                  <SettingResetButton
-                    ariaLabel="Use its own model for threads it starts"
-                    onClick={() => void save({ threadModel: null })}
+              }
+            />
+            <ProfileSettingRow
+              title="Running"
+              {...(bot.paused ? { description: "Paused. It runs nothing until resumed." } : {})}
+              control={
+                <SharedTooltipTrigger
+                  label={pauseLabel}
+                  render={<span className="flex shrink-0" />}
+                >
+                  <Switch
+                    aria-label={pauseLabel}
+                    checked={!bot.paused}
+                    disabled={pausePending}
+                    onCheckedChange={(running) => void pause(!running)}
                   />
-                ) : null}
+                </SharedTooltipTrigger>
+              }
+            />
+            {pauseError ? (
+              <p role="alert" className="text-xs text-destructive-foreground">
+                {pauseError}
+              </p>
+            ) : null}
+          </ProfileSettingGroup>
+          <ProfileSettingGroup title="Models">
+            <ProfileSettingRow
+              title="Bot"
+              control={
                 <DelegateModelPicker
                   environmentId={environmentId}
                   projectId={null}
-                  selection={settings.threadModel ?? current.modelSelection}
-                  triggerClassName={cn(
-                    SETTINGS_PICKER_TRIGGER_CLASSNAME,
-                    "max-w-40 shrink sm:max-w-40",
-                  )}
-                  onChange={(threadModel) => void save({ threadModel })}
+                  selection={current.modelSelection}
+                  triggerClassName={PROFILE_PICKER_TRIGGER}
+                  onChange={(modelSelection) => void save({ modelSelection })}
                 />
-              </>
-            }
-          />
-          <ProfileSettingRow
-            title="Memory"
-            {...(settings.memoryModel == null ? { description: "Same as its own model." } : {})}
-            control={
-              <>
-                {settings.memoryModel != null ? (
-                  <SettingResetButton
-                    ariaLabel="Use its own model for memory"
-                    onClick={() => void save({ memoryModel: null })}
+              }
+            />
+            <ProfileSettingRow
+              title="Threads"
+              control={
+                <>
+                  {settings.threadModel !== null ? (
+                    <span className="absolute right-full mr-1 flex">
+                      <SettingResetButton
+                        ariaLabel="Use the bot's model for threads it starts"
+                        onClick={() => void save({ threadModel: null })}
+                      />
+                    </span>
+                  ) : null}
+                  <DelegateModelPicker
+                    environmentId={environmentId}
+                    projectId={null}
+                    selection={settings.threadModel ?? current.modelSelection}
+                    triggerClassName={PROFILE_PICKER_TRIGGER}
+                    onChange={(threadModel) => void save({ threadModel })}
                   />
-                ) : null}
-                <DelegateModelPicker
-                  environmentId={environmentId}
-                  projectId={null}
-                  selection={settings.memoryModel ?? current.modelSelection}
-                  triggerClassName={cn(
-                    SETTINGS_PICKER_TRIGGER_CLASSNAME,
-                    "max-w-40 shrink sm:max-w-40",
-                  )}
-                  onChange={(memoryModel) => void save({ memoryModel })}
+                </>
+              }
+            />
+            <ProfileSettingRow
+              title="Memory"
+              control={
+                <>
+                  {settings.memoryModel != null ? (
+                    <span className="absolute right-full mr-1 flex">
+                      <SettingResetButton
+                        ariaLabel="Use the bot's model for memory"
+                        onClick={() => void save({ memoryModel: null })}
+                      />
+                    </span>
+                  ) : null}
+                  <DelegateModelPicker
+                    environmentId={environmentId}
+                    projectId={null}
+                    selection={settings.memoryModel ?? current.modelSelection}
+                    triggerClassName={PROFILE_PICKER_TRIGGER}
+                    onChange={(memoryModel) => void save({ memoryModel })}
+                  />
+                </>
+              }
+            />
+          </ProfileSettingGroup>
+          <ProfileSettingGroup title="Limits">
+            <ProfileSettingRow
+              title="Permission mode"
+              control={
+                <RuntimeModeSelect
+                  modes={modes}
+                  value={runtimeModeWithin(settings.runtimeMode, modes)}
+                  onChange={(runtimeMode) => void save({ runtimeMode })}
                 />
-              </>
-            }
-          />
-          <ProfileSettingRow
-            title="Permission mode"
-            description={resolveRuntimeModeOption(settings.runtimeMode).description}
-            control={
-              <RuntimeModeSelect
-                modes={modes}
-                value={runtimeModeWithin(settings.runtimeMode, modes)}
-                onChange={(runtimeMode) => void save({ runtimeMode })}
-              />
-            }
-          />
-          <ProfileSettingRow
-            title="Turns a day"
-            description={`${bot.turnsToday} used today.`}
-            control={
-              <CountField
-                key={settings.turnsPerDay}
-                label="turns a day"
-                value={settings.turnsPerDay}
-                min={1}
-                max={10_000}
-                onCommit={(turnsPerDay) => void save({ turnsPerDay })}
-              />
-            }
-          />
+              }
+            />
+            <ProfileSettingRow
+              title="Turns a day"
+              description={`${bot.turnsToday} used today`}
+              control={
+                <CountField
+                  key={settings.turnsPerDay}
+                  label="turns a day"
+                  value={settings.turnsPerDay}
+                  min={1}
+                  max={10_000}
+                  onCommit={(turnsPerDay) => void save({ turnsPerDay })}
+                />
+              }
+            />
+          </ProfileSettingGroup>
           {error ? (
             <p role="alert" className="text-xs text-destructive-foreground">
               {error}
             </p>
           ) : null}
-        </fieldset>
-        <ProfileSettingRow
-          title="Running"
-          description={
-            bot.paused
-              ? "Paused. It runs nothing until resumed."
-              : "Replies to you and runs its routines."
-          }
-          control={
-            <SharedTooltipTrigger label={pauseLabel} render={<span className="flex shrink-0" />}>
-              <Switch
-                aria-label={pauseLabel}
-                checked={!bot.paused}
-                disabled={pausePending}
-                onCheckedChange={(running) => void pause(!running)}
-              />
-            </SharedTooltipTrigger>
-          }
-        />
-        {pauseError ? (
-          <p role="alert" className="text-xs text-destructive-foreground">
-            {pauseError}
-          </p>
-        ) : null}
-        <div className="mt-1 border-t border-border/60 pt-3">
           <ProfileSettingRow
             title="Delete bot"
             description="Deletes its chat, workspace, and instructions."
@@ -2558,7 +2567,7 @@ function BotProfile({
               </Button>
             }
           />
-        </div>
+        </fieldset>
       </WorkspaceSection>
     </>
   );

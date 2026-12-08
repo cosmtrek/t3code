@@ -266,8 +266,8 @@ at once is the bot's call, guided by its instructions ("one at a time on this ma
 A paused bot keeps its events and runs nothing until resumed.
 
 On the web, click the bot's name to open Workspace on Profile, where Connectors sit below Skills.
-Expand Settings there to rename the bot or change models, permissions, or the daily turn limit;
-pausing and deleting the bot sit under it. Memory can use its own model. Its Profile row opens the
+Expand Settings there to rename, pause, or delete the bot, or change its models (its own, threads
+it starts, memory), permissions, or the daily turn limit. The Memory row in Profile opens the
 memory thread and shows how the last run ended. The Workspace header opens the bot's work thread. The
 top-right panel toggle opens and closes Workspace.
 
