@@ -369,8 +369,8 @@ it("pauses and applies changes in folding Settings", async () => {
     expect(text.element().getBoundingClientRect().left).toBeCloseTo(left, 0);
   }
   const mode = screen.getByLabelText("Permission mode", { exact: true });
-  expect(mode.element().getBoundingClientRect().top).toBeGreaterThan(
-    permission.element().getBoundingClientRect().bottom,
+  expect(mode.element().getBoundingClientRect().left).toBeGreaterThan(
+    permission.element().getBoundingClientRect().right,
   );
   expect(mode.element().getBoundingClientRect().right).toBeCloseTo(
     pause.element().getBoundingClientRect().right,
