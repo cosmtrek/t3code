@@ -160,6 +160,9 @@ function BotWorkspaceScreen({
           onAction={run}
           onOpenThread={openThread}
           onOpenFile={openFile}
+          onOpenSettings={() =>
+            navigation.dispatch(StackActions.push("BotSettings", { environmentId, botId }))
+          }
         />
       ) : !profile.error ? (
         <AppActivityIndicator className="my-8" colorClassName="accent-icon" />
@@ -399,6 +402,7 @@ function WorkspaceSections({
   onAction,
   onOpenThread,
   onOpenFile,
+  onOpenSettings,
 }: {
   readonly environmentId: EnvironmentId;
   readonly profile: BotWorkspace;
@@ -407,6 +411,7 @@ function WorkspaceSections({
   readonly onAction: (action: BotWorkspaceAction) => void;
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenFile: (file: WorkspaceFile) => void;
+  readonly onOpenSettings: () => void;
 }) {
   const [tab, setTab] = useState<BotWorkspaceTab>("work");
   const [doneExpanded, setDoneExpanded] = useState(false);
@@ -440,6 +445,7 @@ function WorkspaceSections({
           profile={profile}
           onOpenFile={onOpenFile}
           onOpenThread={onOpenThread}
+          onOpenSettings={onOpenSettings}
         />
       )}
     </>
@@ -790,11 +796,13 @@ function ProfileTab({
   profile,
   onOpenFile,
   onOpenThread,
+  onOpenSettings,
 }: {
   readonly connectors: ReturnType<typeof botWorkspaceView>["connectors"];
   readonly profile: BotWorkspace;
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenFile: (file: WorkspaceFile) => void;
+  readonly onOpenSettings: () => void;
 }) {
   const { memory, skills } = profile;
   const { threadId, lastRun } = memory;
@@ -886,6 +894,16 @@ function ProfileTab({
             );
           })
         )}
+      </SettingsSection>
+      <SettingsSection>
+        <WorkspaceRow>
+          <FileRow
+            title="Settings"
+            icon="gearshape"
+            detail="Name, models, permission mode, and daily turns"
+            onPress={onOpenSettings}
+          />
+        </WorkspaceRow>
       </SettingsSection>
     </>
   );
@@ -1057,7 +1075,7 @@ function ClampedNote({ text }: { readonly text: string }) {
 
 function FileRow(props: {
   readonly title: string;
-  readonly icon?: "doc.text" | "bubble.left";
+  readonly icon?: "doc.text" | "bubble.left" | "gearshape";
   readonly detail?: string;
   readonly trailing?: ReactNode;
   readonly onPress: () => void;

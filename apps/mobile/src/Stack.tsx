@@ -165,6 +165,7 @@ import {
   BotWorkspaceRouteScreen,
 } from "./fork/bots/BotWorkspaceRouteScreen";
 import { BotRouteScreen } from "./fork/bots/BotRouteScreen";
+import { BotModelRouteScreen, BotSettingsRouteScreen } from "./fork/bots/BotSettingsRouteScreen";
 import { immersiveRoute, modalRoute, pageRoute, sheetRoute } from "./features/layout/route-options";
 import { deriveLayout } from "./lib/layout";
 import { useNativeLayoutMetrics } from "./native/native-layout-metrics";
@@ -663,6 +664,14 @@ const RootStackConfig = createWorkspaceStackNavigator({
     BotWorkspaceFile: createNativeStackScreen({
       screen: BotWorkspaceFileRouteScreen,
       options: pageRoute(),
+    }),
+    BotSettings: createNativeStackScreen({
+      screen: BotSettingsRouteScreen,
+      options: pageRoute(),
+    }),
+    BotModel: createNativeStackScreen({
+      screen: BotModelRouteScreen,
+      options: THREAD_SETTINGS_ROUTE,
     }),
     Issue: createNativeStackScreen({
       screen: IssueRouteScreen,
