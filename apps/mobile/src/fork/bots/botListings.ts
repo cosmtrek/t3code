@@ -118,12 +118,14 @@ const subscribe = (listener: () => void) => {
 const getListings = () => listings;
 
 export function useListedBotName(environmentId: EnvironmentId, botId: string) {
-  return useSyncExternalStore(
-    subscribe,
-    () =>
-      getListings()
-        .get(environmentId)
-        ?.bots.find((bot) => bot.id === botId)?.name,
+  return useListedBot(environmentId, botId)?.name;
+}
+
+export function useListedBot(environmentId: EnvironmentId, botId: string) {
+  return useSyncExternalStore(subscribe, () =>
+    getListings()
+      .get(environmentId)
+      ?.bots.find((bot) => bot.id === botId),
   );
 }
 
