@@ -146,11 +146,13 @@ each group. An item includes its work threads and the bot's next step. Routines 
 under their schedule. Running threads show how long the current run has been active when its start
 time is available. Done starts folded and groups finished work into Today, This week and Older.
 
-Profile shows Instructions, Memory, Skills and Connectors. The Memory thread row opens the bot's memory thread and shows the latest run result. The Memory row opens the bot's memory
+Profile shows Instructions, Memory, Skills, Connectors and a Settings row. The Memory thread row opens the bot's memory thread and shows the latest run result. The Memory row opens the bot's memory
 index. The index, linked memory files, and skills open in the read-only viewer.
 
 You can open a work thread, hand a thread back to the bot, reopen a set-aside item, and run a
-routine now. Edit instructions, connectors, and settings in the web Profile. Workspace follows chat and profile events for the bot on the environment's existing event
+routine now. Settings renames, pauses or deletes the bot and sets its models, permission mode and
+turns a day, each change saving at once; a model row opens the thread model sheet. Edit
+instructions and connectors in the web Profile. Workspace follows chat and profile events for the bot on the environment's existing event
 stream.
 
 ## Live updates
