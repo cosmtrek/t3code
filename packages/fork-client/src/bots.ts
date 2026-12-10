@@ -564,6 +564,53 @@ export function botWorkThreadKeys(
   );
 }
 
+const BOT_INTERNAL_WORKTREE =
+  /(?:^|[\\/])bots[\\/]bot_[^\\/]+[\\/]workspace(?:[\\/]memory)?[\\/]*$/;
+
+/**
+ * Fallback check for a bot's own work or memory thread before `/api/fork/bots` has loaded.
+ * Visible threads a bot starts also carry `fork-bot_`, so only the bot's own workspace/memory
+ * worktree or the exclusive `fork-bot-memory_` prefix matches.
+ */
+function isBotInternalThread(thread: {
+  readonly id: string;
+  readonly worktreePath?: string | null | undefined;
+}): boolean {
+  if (thread.id.startsWith("fork-bot-memory_")) return true;
+  return (
+    thread.id.startsWith("fork-bot_") &&
+    typeof thread.worktreePath === "string" &&
+    BOT_INTERNAL_WORKTREE.test(thread.worktreePath)
+  );
+}
+
+/**
+ * Removes bot work and memory threads from a thread list, combining loaded `/bots` ids with
+ * the shell-level fallback. Returns `threads` unchanged when nothing is filtered out.
+ */
+export function filterBotInternalThreads<
+  Thread extends {
+    readonly environmentId: string;
+    readonly id: string;
+    readonly worktreePath?: string | null | undefined;
+  },
+>(threads: ReadonlyArray<Thread>, hiddenKeys: string): ReadonlyArray<Thread> {
+  const keys = hiddenKeys === "" ? null : new Set(hiddenKeys.split("\n"));
+  let filtered: Thread[] | null = null;
+  for (let index = 0; index < threads.length; index++) {
+    const thread = threads[index]!;
+    const hidden =
+      isBotInternalThread(thread) ||
+      (keys !== null && keys.has(`${thread.environmentId}:${thread.id}`));
+    if (hidden) {
+      filtered ??= threads.slice(0, index);
+    } else if (filtered !== null) {
+      filtered.push(thread);
+    }
+  }
+  return filtered ?? threads;
+}
+
 /** Posts made together, such as a reply and the pages it showed, read as one. */
 const SAME_POST_MS = 5_000;
 const LONG_GAP_MS = 10 * 60_000;
