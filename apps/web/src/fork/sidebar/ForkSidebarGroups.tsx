@@ -28,6 +28,7 @@ import {
   botAttention,
   botRowStatus,
   botWorkThreadKeys,
+  filterBotInternalThreads,
   mergeBotListings,
   type BotRowStatus,
   type BotSummary,
@@ -97,14 +98,7 @@ export function useBotSidebar(threads: ReadonlyArray<EnvironmentThreadShell>): {
 } {
   const botListings = useBotListings();
   const hidden = botWorkThreadKeys(botListings).join("\n");
-  return { botListings, threads: withoutThreads(threads, hidden) };
-}
-
-/** Keyed on the joined string, so the compiler's memo holds while the listing only re-reads. */
-function withoutThreads(threads: ReadonlyArray<EnvironmentThreadShell>, hidden: string) {
-  if (hidden === "") return threads;
-  const keys = new Set(hidden.split("\n"));
-  return threads.filter((thread) => !keys.has(`${thread.environmentId}:${thread.id}`));
+  return { botListings, threads: filterBotInternalThreads(threads, hidden) };
 }
 
 type GroupDot = "attention" | "failed" | "unread" | "working";

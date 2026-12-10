@@ -1,11 +1,16 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { botWorkThreadKeys, type BotSummary } from "@t3tools/fork-client/bots";
+import {
+  botWorkThreadKeys,
+  filterBotInternalThreads,
+  type BotSummary,
+} from "@t3tools/fork-client/bots";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import type { ForkEvent } from "@t3tools/fork-client/sse";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { useEnvironments } from "../../state/environments";
 import { forkRequest, subscribeToForkEvents } from "../forkApi";
+import { readCachedBotListings, writeCachedBotListings } from "./botListingsCache";
 
 export interface BotListing {
   readonly environmentId: EnvironmentId;
@@ -20,20 +25,54 @@ const RETRY_MS = [2_000, 5_000, 10_000] as const;
 const isBotEvent = (event: ForkEvent) => event.type === "bots" || event.type === "reconnect";
 
 /**
- * Each environment's `/bots`, read once however many views show it. An environment whose server
- * has no bots route (404) or no bots drops out; a blip keeps what was last read.
+ * Each environment's `/bots`, read once however many views show it and cached on disk so the
+ * Bots group and work-thread filter apply on cold launch before the network returns. An
+ * environment whose server has no bots route (404) or no bots drops out; a blip keeps what was
+ * last read.
  */
+let hydrated = false;
 let listings: ReadonlyMap<EnvironmentId, BotListing> = new Map();
 const changeListeners = new Set<() => void>();
 const watchers = new Map<EnvironmentId, { count: number; label: string; stop: () => void }>();
 
+function hydrate() {
+  if (hydrated) return;
+  hydrated = true;
+  const cached = readCachedBotListings();
+  if (cached.size === 0) return;
+  const next = new Map<EnvironmentId, BotListing>();
+  for (const [environmentId, bots] of cached) {
+    next.set(environmentId, { environmentId, label: "", bots });
+  }
+  listings = next;
+}
+
+function persistListings() {
+  writeCachedBotListings(
+    new Map(Array.from(listings, ([environmentId, listing]) => [environmentId, listing.bots])),
+  );
+}
+
 function setListing(environmentId: EnvironmentId, listing: BotListing | null) {
-  if (listing === null && !listings.has(environmentId)) return;
+  hydrate();
+  const previous = listings.get(environmentId);
+  if (listing === null) {
+    if (previous === undefined) return;
+    const next = new Map(listings);
+    next.delete(environmentId);
+    listings = next;
+    for (const listener of changeListeners) listener();
+    persistListings();
+    return;
+  }
+  const sameBots =
+    previous !== undefined && JSON.stringify(previous.bots) === JSON.stringify(listing.bots);
+  if (sameBots && previous.label === listing.label) return;
   const next = new Map(listings);
-  if (listing === null) next.delete(environmentId);
-  else next.set(environmentId, listing);
+  next.set(environmentId, listing);
   listings = next;
   for (const listener of changeListeners) listener();
+  if (!sameBots) persistListings();
 }
 
 function startWatching(environmentId: EnvironmentId): () => void {
@@ -115,7 +154,10 @@ const subscribe = (listener: () => void) => {
   changeListeners.add(listener);
   return () => changeListeners.delete(listener);
 };
-const getListings = () => listings;
+const getListings = () => {
+  hydrate();
+  return listings;
+};
 
 export function useListedBotName(environmentId: EnvironmentId, botId: string) {
   return useListedBot(environmentId, botId)?.name;
@@ -155,25 +197,17 @@ export function useBotListings(): ReadonlyArray<BotListing> {
 }
 
 /**
- * The thread list without the bots' own work threads: each bot's row stands for its thread.
- * Keyed on the joined keys, so the compiler's memo holds while the listing only re-reads.
+ * The thread list without the bots' own work and memory threads: each bot's row stands for its
+ * thread. Keyed on the joined keys, so the compiler's memo holds while the listing only re-reads.
  */
 export function useWithoutBotWorkThreads<Thread extends ThreadLike>(
   threads: ReadonlyArray<Thread>,
 ): ReadonlyArray<Thread> {
-  return withoutThreads(threads, botWorkThreadKeys(useBotListings()).join("\n"));
+  return filterBotInternalThreads(threads, botWorkThreadKeys(useBotListings()).join("\n"));
 }
 
 interface ThreadLike {
   readonly environmentId: EnvironmentId;
   readonly id: string;
-}
-
-function withoutThreads<Thread extends ThreadLike>(
-  threads: ReadonlyArray<Thread>,
-  hidden: string,
-): ReadonlyArray<Thread> {
-  if (hidden === "") return threads;
-  const keys = new Set(hidden.split("\n"));
-  return threads.filter((thread) => !keys.has(`${thread.environmentId}:${thread.id}`));
+  readonly worktreePath?: string | null | undefined;
 }
