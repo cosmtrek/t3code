@@ -19,6 +19,7 @@ import {
   botInitial,
   botRowStatus,
   botWorkThreadKeys,
+  filterBotInternalThreads,
   mergeBotChat,
   mergeBotListings,
   pendingBotMessage,
@@ -202,6 +203,60 @@ describe("botWorkThreadKeys", () => {
       { environmentId: "e2", bots: [bot({ workThreadId: "t2" })] },
     ];
     expect(botWorkThreadKeys(listings)).toEqual(["e1:t1", "e1:m1", "e2:t2"]);
+  });
+});
+
+describe("filterBotInternalThreads", () => {
+  it("hides bot work and memory threads by shell traits without hiding bot-spawned project threads", () => {
+    const kept = [
+      // Visible sub-threads started by a bot share `fork-bot_` but run in a project repo.
+      { environmentId: "e1", id: "fork-bot_root", worktreePath: null },
+      { environmentId: "e1", id: "fork-bot_wt", worktreePath: "/data/repos/app-worktree" },
+      {
+        environmentId: "e1",
+        id: "thread_user",
+        worktreePath: "/root/.t3/userdata/bots/bot_abc/workspace",
+      },
+    ];
+    const hidden = [
+      {
+        environmentId: "e1",
+        id: "fork-bot_work",
+        worktreePath: "/root/.t3/userdata/bots/bot_abc/workspace",
+      },
+      {
+        environmentId: "e1",
+        id: "fork-bot_win_mem",
+        worktreePath: "C:\\Users\\me\\.t3\\bots\\bot_abc\\workspace\\memory\\",
+      },
+      { environmentId: "e1", id: "fork-bot-memory_mem", worktreePath: null },
+    ];
+    expect(filterBotInternalThreads([...kept, ...hidden], "")).toEqual(kept);
+  });
+
+  it("combines fallback traits with loaded keys and preserves array identity when untouched", () => {
+    const visible = {
+      environmentId: "e1",
+      id: "fork-bot_visible",
+      worktreePath: "/data/repos/project",
+    };
+    const work = {
+      environmentId: "e1",
+      id: "fork-bot_work",
+      worktreePath: "/state/bots/bot_1/workspace",
+    };
+    const memory = { environmentId: "e1", id: "fork-bot-memory_mem", worktreePath: null };
+    const legacy = { environmentId: "e1", id: "legacy-work", worktreePath: null };
+
+    const onlyVisible = [visible];
+    expect(filterBotInternalThreads(onlyVisible, "")).toBe(onlyVisible);
+    expect(filterBotInternalThreads([visible, work, memory, legacy], "")).toEqual([
+      visible,
+      legacy,
+    ]);
+    expect(filterBotInternalThreads([visible, work, memory, legacy], "e1:legacy-work")).toEqual([
+      visible,
+    ]);
   });
 });
 
