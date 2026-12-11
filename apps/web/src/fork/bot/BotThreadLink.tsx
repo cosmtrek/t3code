@@ -4,7 +4,7 @@ import type { ComponentProps } from "react";
 
 import { ThreadContextChip } from "../../components/ThreadContextChip";
 import { cn } from "../../lib/utils";
-import { SIDEBAR_STATUS, useInboxThreadStatus } from "../inbox/DelegationPane";
+import { SIDEBAR_STATUS, useInboxThreadStatus } from "../inbox/followUpStatus";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 
 import type { BotThreadTarget } from "./botWorkspacePanelActions";

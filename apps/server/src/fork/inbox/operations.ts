@@ -423,6 +423,21 @@ const inspectLink = Effect.fn("ForkInbox.inspectLink")(function* (link: Link) {
 /** The newest link still attached; older ones were replaced or lost their thread. */
 const activeLinkOf = (links: ReadonlyArray<Link>) => links.find((link) => link.detachedAt === null);
 
+/** Stored link identity for a settled delegation, without polling the thread or disk. */
+const settledThreadOf = (links: ReadonlyArray<Link>): LinkedThreadView | null => {
+  const shown = activeLinkOf(links) ?? links[0];
+  if (!shown) return null;
+  return {
+    threadId: shown.threadId,
+    projectId: shown.projectId,
+    title: null,
+    status: shown.detachedAt !== null && shown.detachedReason === "deleted" ? "deleted" : "idle",
+    runCompletedAt: null,
+    createdAt: shown.createdAt,
+    detachedAt: shown.detachedAt,
+  };
+};
+
 const isCurrent = (thread: LinkedThreadView | null): thread is LinkedThreadView =>
   thread !== null && thread.detachedAt === null && thread.status !== "deleted";
 
@@ -629,7 +644,7 @@ const viewDelegation = Effect.fn("ForkInbox.viewDelegation")(function* (
   const { thread, lastSentAt } =
     delegation.settledAt === null || includeSettledThread
       ? yield* inspectDelegation(delegation, links)
-      : { thread: null, lastSentAt: null };
+      : { thread: settledThreadOf(links), lastSentAt: null };
   const current = delegation.handler === null && isCurrent(thread) ? thread : null;
   return {
     id: delegation.id,
