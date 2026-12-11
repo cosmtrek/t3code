@@ -253,24 +253,6 @@ export interface SendResult {
   readonly failedAttachments: ReadonlyArray<string>;
 }
 
-export interface DelegationDetail {
-  readonly delegation: InboxDelegation;
-  readonly conversation: {
-    readonly id: string;
-    readonly name: string;
-    readonly kind: ConversationKind;
-  };
-  /** What the delegation covers, oldest first. */
-  readonly messages: ReadonlyArray<InboxMessage>;
-  /** False when the messages run past what T3 Code reads. */
-  readonly complete: boolean;
-  /** The reply thread's first message is gone from the adapter. */
-  readonly rootMissing: boolean;
-  readonly stale: boolean;
-  readonly skipped: number;
-  readonly previousThreads: ReadonlyArray<LinkedThread>;
-}
-
 export type WorkspaceStrategy =
   | { readonly type: "root" }
   | { readonly type: "existing_worktree"; readonly worktreePath: string }

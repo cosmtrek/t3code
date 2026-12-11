@@ -4,7 +4,8 @@ import {
   type ReplyMode,
   withMention,
 } from "@t3tools/fork-client/inbox-draft";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
 import {
   ArrowDownIcon,
   ArrowLeftIcon,
@@ -44,11 +45,11 @@ import type {
 } from "../types";
 import { useForkResource, type ForkRefreshFilter } from "../useForkResource";
 import { FollowUpMarker } from "./FollowUpMarker";
+import { FollowUpsPopover } from "./FollowUpsPopover";
 import { IconAction } from "./IconAction";
 import { useFormatTimestamp } from "../presentation";
 import { ConversationMenu } from "./InboxList";
 import {
-  topFollowUp,
   conversationRows,
   gistOf,
   mentionSuggestions,
@@ -70,7 +71,8 @@ import { loadReply, replyDraftKey, saveReply } from "./replyDrafts";
 
 export interface ConversationPaneHandlers {
   readonly onBack: () => void;
-  readonly onSelectDelegation: (delegation: InboxDelegation) => void;
+  readonly onOpenDelegation: (delegation: InboxDelegation) => void;
+  readonly onSettleDelegation: (delegation: InboxDelegation, settled: boolean) => Promise<void>;
   /** Delegate, to a bot or an Agent, starting at `message`; `later` is what the chat shows after it. */
   readonly onDelegate: (message: InboxMessage, later: ReadonlyArray<InboxMessage>) => void;
   /** The user acts in the conversation, such as starting a reply: what arrived since is read. */
@@ -198,8 +200,6 @@ export function ConversationPane({
   environmentId,
   conversation,
   delegations,
-  selectedDelegationId,
-  onCloseDelegation,
   focus,
   newSince,
   readOnly,
@@ -211,8 +211,6 @@ export function ConversationPane({
   readonly environmentId: EnvironmentId;
   readonly conversation: InboxConversation;
   readonly delegations: ReadonlyArray<InboxDelegation>;
-  readonly selectedDelegationId: string | null;
-  readonly onCloseDelegation: () => void;
   /** A message the user asked to see, scrolled to and marked; null opens at the reading place. */
   readonly focus: FocusRequest | null;
   /** The read mark when the reader opened the conversation; what came after it is new. */
@@ -263,11 +261,11 @@ export function ConversationPane({
             />
           ) : null}
         </div>
-        <FollowUpsControl
+        <FollowUpsPopover
+          environmentId={environmentId}
           delegations={delegations}
-          expanded={selectedDelegationId !== null}
-          onSelect={handlers.onSelectDelegation}
-          onClose={onCloseDelegation}
+          onOpen={handlers.onOpenDelegation}
+          onSettle={handlers.onSettleDelegation}
         />
         <ConversationMenu conversation={conversation} />
       </PaneHeader>
@@ -298,31 +296,6 @@ export function ConversationPane({
         onEngage={handlers.onEngage}
       />
     </section>
-  );
-}
-
-function FollowUpsControl({
-  delegations,
-  expanded,
-  onSelect,
-  onClose,
-}: {
-  readonly delegations: ReadonlyArray<InboxDelegation>;
-  readonly expanded: boolean;
-  readonly onSelect: (delegation: InboxDelegation) => void;
-  readonly onClose: () => void;
-}) {
-  const top = topFollowUp(delegations);
-  if (!top) return null;
-  return (
-    <IconAction
-      label="Follow-ups"
-      aria-expanded={expanded}
-      data-pressed={expanded ? "" : undefined}
-      onClick={() => (expanded ? onClose() : onSelect(top))}
-    >
-      <BotIcon />
-    </IconAction>
   );
 }
 
@@ -531,9 +504,11 @@ function ConversationMessages({
       (row.message.rootId ? chainedFollowUps.get(row.message.rootId) : undefined);
     return (
       <MessageToolbar
+        environmentId={environmentId}
         message={row.message}
         readOnly={readOnly}
-        openFollowUp={existing ? () => handlers.onSelectDelegation(existing) : undefined}
+        followUp={existing}
+        onOpenFollowUp={handlers.onOpenDelegation}
         replyModes={replyModesOf(row.message)}
         onReply={(mode) => onReply(row.message, mode)}
         onDelegate={onDelegate}
@@ -547,7 +522,7 @@ function ConversationMessages({
             key={delegation.id}
             environmentId={environmentId}
             delegation={delegation}
-            onSelect={handlers.onSelectDelegation}
+            onOpen={handlers.onOpenDelegation}
           />
         ))
       : null;
@@ -874,21 +849,56 @@ function TopicHeading({ heading }: { readonly heading: Topic["heading"] }) {
 }
 
 function MessageToolbar({
+  environmentId,
   message,
   readOnly,
   replyModes: modes,
   onReply,
   onDelegate,
-  openFollowUp,
+  followUp,
+  onOpenFollowUp,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly message: InboxMessage;
   readonly readOnly: boolean;
   readonly replyModes: ReadonlyArray<ReplyMode> | null;
   readonly onReply: (mode: ReplyMode | null) => void;
   readonly onDelegate: () => void;
-  readonly openFollowUp: (() => void) | undefined;
+  readonly followUp: InboxDelegation | undefined;
+  readonly onOpenFollowUp: (delegation: InboxDelegation) => void;
 }) {
   const both = modes !== null && modes.length > 1;
+  const followUpAction = followUp?.handler ? (
+    <IconAction
+      label={`Open in ${followUp.handler.name}`}
+      render={
+        <Link
+          to="/bots"
+          search={{ environmentId, botId: followUp.handler.id }}
+          onClick={() => onOpenFollowUp(followUp)}
+        />
+      }
+    >
+      <BotIcon />
+    </IconAction>
+  ) : followUp?.thread && followUp.thread.status !== "deleted" ? (
+    <IconAction
+      label="Open thread"
+      render={
+        <Link
+          to="/$environmentId/$threadId"
+          params={{ environmentId, threadId: ThreadId.make(followUp.thread.threadId) }}
+          onClick={() => onOpenFollowUp(followUp)}
+        />
+      }
+    >
+      <BotIcon />
+    </IconAction>
+  ) : (
+    <IconAction label="Delegate" disabled={readOnly} onClick={onDelegate}>
+      <BotIcon />
+    </IconAction>
+  );
   return (
     <div className="pointer-events-none flex gap-0.5 rounded-full border bg-popover px-1 py-0.5 opacity-0 shadow-sm group-focus-within/message:pointer-events-auto group-focus-within/message:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 has-data-popup-open:pointer-events-auto has-data-popup-open:opacity-100">
       <IconAction
@@ -904,15 +914,7 @@ function MessageToolbar({
           <MessageSquareReplyIcon />
         </IconAction>
       ) : null}
-      {openFollowUp ? (
-        <IconAction label="Open follow-up" onClick={openFollowUp}>
-          <BotIcon />
-        </IconAction>
-      ) : (
-        <IconAction label="Delegate" disabled={readOnly} onClick={onDelegate}>
-          <BotIcon />
-        </IconAction>
-      )}
+      {followUpAction}
       {message.openUrl ? (
         <IconAction
           label="Open in app"

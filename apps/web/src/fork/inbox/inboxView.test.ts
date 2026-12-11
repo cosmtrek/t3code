@@ -27,10 +27,10 @@ import {
   needsYou,
   minuteToMs,
   matchesFilter,
+  partitionFollowUps,
   quoteOf,
   quoteOfMessage,
   shortLink,
-  topFollowUp,
   topicsOf,
   withoutMention,
 } from "./inboxView";
@@ -81,6 +81,9 @@ describe("followUpMarkerState", () => {
       "done",
     );
     expect(followUpMarkerState({ ...base, settledAt: "2026-11-30T11:00:00.000Z" }, quiet)).toBe(
+      "done",
+    );
+    expect(followUpMarkerState({ ...base, settledAt: "2026-11-30T11:00:00.000Z" }, "failed")).toBe(
       "done",
     );
     expect(followUpMarkerState(base, quiet)).toBe("delegated");
@@ -135,7 +138,7 @@ describe("needsYou", () => {
   });
 });
 
-describe("topFollowUp", () => {
+describe("partitionFollowUps", () => {
   const delegation = (id: string, extra: Partial<InboxDelegation> = {}) =>
     ({
       id,
@@ -145,15 +148,15 @@ describe("topFollowUp", () => {
       ...extra,
     }) as InboxDelegation;
 
-  it("shows the newest open follow-up and skips settled ones", () => {
-    expect(
-      topFollowUp([delegation("done", { settledAt: "2026-11-26T00:00:00Z" }), delegation("new")])
-        ?.id,
-    ).toBe("new");
-    expect(topFollowUp([delegation("new"), delegation("old")])?.id).toBe("new");
-    expect(topFollowUp([delegation("done", { settledAt: "2026-11-26T00:00:00Z" })])).toBe(
-      undefined,
-    );
+  it("splits open and settled follow-ups while keeping each group in server order", () => {
+    const result = partitionFollowUps([
+      delegation("done-1", { settledAt: "2026-11-26T00:00:00Z" }),
+      delegation("open-1"),
+      delegation("done-2", { settledAt: "2026-11-25T00:00:00Z" }),
+      delegation("open-2"),
+    ]);
+    expect(result.open.map((item) => item.id)).toEqual(["open-1", "open-2"]);
+    expect(result.done.map((item) => item.id)).toEqual(["done-1", "done-2"]);
   });
 });
 
