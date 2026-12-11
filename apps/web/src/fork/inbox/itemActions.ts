@@ -4,9 +4,6 @@ import { toastManager } from "../../components/ui/toast";
 import { forkRequest } from "../forkApiAccess";
 import type { InboxConversation, InboxDelegation } from "../types";
 
-export const delegationPath = (channelId: string, delegationId: string) =>
-  `/inbox/delegation?${new URLSearchParams({ channelId, delegationId }).toString()}`;
-
 function fail(title: string, error: unknown) {
   toastManager.add({
     type: "error",

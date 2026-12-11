@@ -43,22 +43,26 @@ starts an Agent thread with the messages and the project as context. **Hand to B
 messages to a [Bot](#bot-follow-ups). The Bot icon on the message opens one **Delegate** dialog
 for both: pick the handler (a bot, or an Agent thread), the messages, and optional instructions,
 then send. Every handoff goes through this dialog, so a stray click never hands anything off, and
-leaving the instructions blank keeps it to one keystroke. The dialog starts on the handler chosen
-last, or the channel's first running bot. Each creates a marker under the first message. The marker and the message's Bot icon open its
-follow-up in the same drawer.
+leaving the instructions blank keeps it to one keystroke. The dialog starts on the handler chosen last, or the channel's first running bot. Each creates a
+marker under the first message. Clicking the marker or the message's Bot icon jumps straight to
+that Bot chat or Agent thread; hovering the marker shows a read-only preview of the latest note or
+result.
 
-- **Settle** closes the follow-up and its drawer. If a reply goes out and settlement fails, use
-  **Settle** to finish closing the follow-up.
+- **Settle** and **Reopen** live in the conversation header's Follow-ups popover (and mirror the
+  linked Agent thread or Bot work item). If a reply goes out and settlement fails, use **Settle**
+  there to finish closing the follow-up.
 - An Agent follow-up mirrors its current thread: settling either one settles the other, including
   automatic thread settlement, and un-settling the thread reopens the follow-up. Reopening the
   follow-up in Inbox leaves the thread alone, since writing to it wakes it anyway. **Send and
   settle** from the running Agent thread schedules its thread settlement for the end of the turn.
-- A settled follow-up stays in its conversation history with a **Done** marker.
+- A settled follow-up stays in its conversation history with a **Done** marker and under the
+  popover's **Done** section.
 
 ### Bot follow-ups
 
 Choose the bot in the Delegate dialog; the instructions become its note. Once the message has a
-follow-up, the same icon opens its drawer. **Open in Bot** leads to the Bot chat and its worker threads.
+follow-up, the marker and the message's Bot icon jump straight to the Bot chat and its worker
+threads.
 
 The bot requests approval in Bot chat when sending to a conversation with an open follow-up.
 **Decline** skips the send. **Approve** sends the text shown on the card. **Approve and settle**
@@ -80,23 +84,23 @@ place while open. The sidebar counts qualifying conversations once each. The fil
 the list by kind (DMs, groups, topic groups).
 
 The message preview takes the whole second line. Opening a conversation reads it. A
-follow-up's message marker shows **Delegated**, **Working**, **Done**, or the linked thread
-status when work is blocked or has failed. Its accessible label includes the handler. A Bot icon next to the conversation menu opens the newest unsettled
-follow-up.
+follow-up's message marker names its handler (Bot or Agent thread title) alongside **Delegated**,
+**Working**, **Done**, or the linked thread status when work is blocked or has failed. A Bot icon
+next to the conversation menu opens the conversation's Follow-ups popover whenever the conversation
+has any open or settled follow-ups.
 
 ### Where things open
 
 - A conversation opens at its usual reading position, with a marker under each follow-up's
-  first message. Open the drawer from a marker or the conversation's follow-up button.
-- The drawer header aligns with the conversation header. It shows the handler's avatar or icon and
-  name, with icon actions for **Open in Bot** or **Open thread**, **Settle** (or **Reopen** for
-  history), and **Close**.
-- The source card shows the sender, time, and a two-line preview. The follow-up card below shows
-  status and, when work is done, the Bot's result note or the Agent thread's last reply.
-  Approvals and requests for input are handled in the linked thread or Bot chat.
-- Selecting the source card scrolls to the original message and highlights it. On narrower
-  layouts it returns to the conversation first. Handing off or delegating keeps the user in the
-  conversation. A successful **Settle** closes the drawer.
+  first message. Clicking a marker or the message's Bot icon navigates directly to the Bot chat or
+  Agent thread; a deleted Agent thread renders as a disabled **Deleted** marker.
+- Hovering a marker opens a read-only preview card with the handler, status, latest note or result,
+  and relative time.
+- The conversation header's Follow-ups button opens a lightweight popover listing **Open** and
+  collapsible **Done** follow-ups (expanded automatically when none are open). Selecting a row jumps
+  straight to the Bot or thread; hovering a row swaps its relative time for **Settle** or **Reopen**.
+- Handing off or delegating keeps the user in the conversation. Approvals and requests for input are
+  handled directly in the linked thread or Bot chat.
 
 For direct replies, the conversation's reply box sends on Enter unless the user's **Send
 shortcut** setting uses Cmd/Ctrl+Enter. In an Agent thread, a requested draft or revision appears

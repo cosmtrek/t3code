@@ -32,6 +32,16 @@ export const followLinkedThreads = Effect.fn("ForkInbox.followLinkedThreads")(fu
       Effect.gen(function* () {
         const channelId = yield* store.channelOfThread(event.threadId);
         if (channelId === null) return;
+        if (event.type === "thread.deleted") {
+          const at = DateTime.formatIso(yield* DateTime.now);
+          for (const link of yield* store.listLinks(channelId)) {
+            if (link.threadId === event.threadId && link.detachedAt === null) {
+              yield* store.detachLink(link.delegationId, link.threadId, "deleted", at);
+            }
+          }
+          yield* hub.publish({ type: "inbox", channelId });
+          return;
+        }
         if (event.type === "thread.settled" || event.type === "thread.unsettled") {
           const link = (yield* store.listLinks(channelId)).find(
             (candidate) => candidate.threadId === event.threadId && candidate.detachedAt === null,

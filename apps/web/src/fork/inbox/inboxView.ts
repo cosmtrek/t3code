@@ -62,12 +62,12 @@ export function followUpMarkerState(
   >,
   status: ForkThreadStatus | null,
 ): FollowUpMarkerState {
+  if (delegation.settledAt !== null) return "done";
   const live = delegation.thread?.detachedAt === null && delegation.thread.status !== "deleted";
   if (live && !delegation.handler) {
     const attention = attentionThreadStatuses.find((candidate) => candidate === status);
     if (attention) return attention;
   }
-  if (delegation.settledAt !== null) return "done";
   if (delegation.handler) {
     if (delegation.handlerStatus === "done") return "done";
     return delegation.handlerStatus === "waiting" ? "delegated" : "working";
@@ -78,9 +78,18 @@ export function followUpMarkerState(
     : "delegated";
 }
 
-/** The newest open follow-up for the conversation header. */
-export function topFollowUp(delegations: ReadonlyArray<InboxDelegation>) {
-  return delegations.find((delegation) => delegation.settledAt === null);
+/** Splits a conversation's follow-ups into open and done, preserving server order. */
+export function partitionFollowUps(delegations: ReadonlyArray<InboxDelegation>): {
+  readonly open: ReadonlyArray<InboxDelegation>;
+  readonly done: ReadonlyArray<InboxDelegation>;
+} {
+  const open: InboxDelegation[] = [];
+  const done: InboxDelegation[] = [];
+  for (const delegation of delegations) {
+    if (delegation.settledAt === null) open.push(delegation);
+    else done.push(delegation);
+  }
+  return { open, done };
 }
 
 export function needsYou(

@@ -721,7 +721,10 @@ describe("inbox listing", () => {
         yield* h.inbox
           .settle({ channelId: h.channelId, delegationId, settled: true })
           .pipe(Effect.provide(h.layer));
-        expect(yield* item()).toMatchObject({ agentUnseen: false, thread: null });
+        expect(yield* item()).toMatchObject({
+          agentUnseen: false,
+          thread: { threadId: "thread-1", status: "idle", title: null, runCompletedAt: null },
+        });
         expect((yield* item())?.settledAt).not.toBeNull();
         expect(h.settledThreads).toEqual(["thread-1"]);
         // Opening it still shows its thread.
@@ -1179,6 +1182,20 @@ describe("following linked threads", () => {
         );
         expect(yield* settledAt).not.toBeNull();
         expect(h.settledThreads).toEqual([]);
+
+        // Deleting a thread after it was settled detaches its link so the settled listing reflects deletion.
+        yield* follow(
+          yield* orchestrator.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("delete-settled"),
+            threadId,
+          }),
+        );
+        const listed = yield* listOf(h);
+        expect(listed.delegations[0]?.thread).toMatchObject({
+          threadId: "thread-current",
+          status: "deleted",
+        });
       }).pipe(
         Effect.provide(
           layerWithRegistry(

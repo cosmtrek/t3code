@@ -57,14 +57,14 @@ flowchart TB
 
 ## Layers
 
-| Layer   | Web (`apps/web/src/fork`)                                    | Server (`apps/server/src/fork`)                                       |
-| ------- | ------------------------------------------------------------ | --------------------------------------------------------------------- |
-| Seam    | sidebar, settings nav and search, two route files            | `server.ts` → `layer.ts` (routes, linked threads, `InboxRuntime`)     |
-| Entry   | `InboxPage`, `ConversationPane`, `DelegationPane`, dialogs   | `http.ts`: auth scope, one operation, error mapping                   |
-| Logic   | `useForkResource`, `inboxView.ts`                            | `inbox/operations.ts`; pure `derive.ts`, `context.ts`, `artifacts.ts` |
-| State   | one SSE stream per environment                               | `InboxRuntime.ts` (hub, `store.ts`, `fs.watch`), `linkedThreads.ts`   |
-| Channel | —                                                            | `channels/hub.ts`: per-channel status, cache, paging, last good data  |
-| Wire    | `forkApiAccess.ts`: per-environment address and media ticket | `channels/transport.ts`, `protocol.ts`; example channel in process    |
+| Layer   | Web (`apps/web/src/fork`)                                                      | Server (`apps/server/src/fork`)                                       |
+| ------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| Seam    | sidebar, settings nav and search, two route files                              | `server.ts` → `layer.ts` (routes, linked threads, `InboxRuntime`)     |
+| Entry   | `InboxPage`, `ConversationPane`, `FollowUpMarker`, `FollowUpsPopover`, dialogs | `http.ts`: auth scope, one operation, error mapping                   |
+| Logic   | `useForkResource`, `inboxView.ts`                                              | `inbox/operations.ts`; pure `derive.ts`, `context.ts`, `artifacts.ts` |
+| State   | one SSE stream per environment                                                 | `InboxRuntime.ts` (hub, `store.ts`, `fs.watch`), `linkedThreads.ts`   |
+| Channel | —                                                                              | `channels/hub.ts`: per-channel status, cache, paging, last good data  |
+| Wire    | `forkApiAccess.ts`: per-environment address and media ticket                   | `channels/transport.ts`, `protocol.ts`; example channel in process    |
 
 ## One request: listing the inbox
 
@@ -93,8 +93,8 @@ and mention summary. The other routes go through the same layers. `conversation`
 of a conversation's messages for the chat view. `delegation` reads what a delegation covers: a
 reply thread through `?root=`, or a range by paging the conversation back to its first message.
 `delegate` ends in `launchThread`, in the checkout the dialog chose; `send` ends in the adapter's
-`POST /messages`. The delegation drawer links to the thread's own chat for Agent requests and
-approvals, or to the Bot chat for a Bot's worker threads.
+`POST /messages`. Follow-up markers and the conversation's Follow-ups popover link directly to the
+thread's own chat for Agent work, or to the Bot chat for a Bot's worker threads.
 
 ## Change signals
 

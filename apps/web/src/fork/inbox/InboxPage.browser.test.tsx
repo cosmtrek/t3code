@@ -8,7 +8,6 @@ import { act, render } from "../../../test/render";
 import { forkRequest } from "../forkApiAccess";
 import type {
   ConversationResponse,
-  DelegationDetail,
   InboxConversation,
   InboxDelegation,
   InboxResponse,
@@ -77,6 +76,22 @@ const followUp = {
   settledAt: null,
 } satisfies InboxDelegation;
 
+const agentFollowUp = {
+  ...followUp,
+  id: "d2",
+  handler: null,
+  handlerStatus: null,
+  thread: {
+    threadId: "t1",
+    projectId: "p1",
+    title: "Release check",
+    status: "idle",
+    runCompletedAt: null,
+    createdAt: when,
+    detachedAt: null,
+  },
+} satisfies InboxDelegation;
+
 function setup(testId: string, initial: ReadonlyArray<InboxDelegation>) {
   const environmentId = EnvironmentId.make(testId);
   const access = { read: true, send: true, stale: false };
@@ -112,7 +127,9 @@ function setup(testId: string, initial: ReadonlyArray<InboxDelegation>) {
     };
   };
   const read = () => delegations;
+  const requestedPaths: string[] = [];
   const useTestResource: typeof useForkResource = (_environmentId, path) => {
+    if (path) requestedPaths.push(path);
     const currentDelegations = useSyncExternalStore(subscribe, read);
     let data: unknown = null;
     if (path?.startsWith("/inbox/conversations?")) {
@@ -132,31 +149,36 @@ function setup(testId: string, initial: ReadonlyArray<InboxDelegation>) {
         stale: false,
         skipped: 0,
       } satisfies ConversationResponse;
-    } else if (path?.startsWith("/inbox/delegation?")) {
-      const id = new URLSearchParams(path.split("?")[1]).get("delegationId");
-      const delegation = currentDelegations.find((item) => item.id === id);
-      if (delegation) {
-        data = {
-          delegation,
-          conversation,
-          messages: [message],
-          complete: true,
-          rootMissing: false,
-          stale: false,
-          skipped: 0,
-          previousThreads: [],
-        } satisfies DelegationDetail;
-      }
     } else if (path?.startsWith("/bots/handlers?")) {
       data = { default: bot, bots: [{ ...bot, paused: false }] };
+    } else if (path?.startsWith("/bots/profile?")) {
+      data = {
+        items: [
+          {
+            id: 1,
+            title: "Which one?",
+            status: "open",
+            note: "Checked both builds.\nThe second one is the fix.",
+            initialInstructions: "Check both builds.",
+            updatedAt: "2026-11-30T10:05:00.000Z",
+            setAside: false,
+            followUp: { delegationId: followUp.id },
+          },
+        ],
+        threads: [],
+        routines: [],
+      };
     }
     return { data, loading: false, error: null, refresh: async () => {} } as never;
   };
   vi.mocked(useForkResource).mockImplementation(useTestResource);
   vi.mocked(forkRequest).mockReset().mockResolvedValue({});
-  return (next: ReadonlyArray<InboxDelegation>) => {
-    delegations = next;
-    for (const notify of subscribers) notify();
+  return {
+    setDelegations: (next: ReadonlyArray<InboxDelegation>) => {
+      delegations = next;
+      for (const notify of subscribers) notify();
+    },
+    requestedPaths,
   };
 }
 
@@ -166,93 +188,90 @@ function inboxContainer(width: number) {
   return container;
 }
 
-describe("Inbox follow-up drawer", () => {
-  it("opens the drawer as a full-height column, opens from the marker, and highlights the source", async () => {
+describe("Inbox follow-ups", () => {
+  it("links markers straight to the Bot or thread without opening a drawer", async () => {
     await page.viewport(1280, 800);
-    const setDelegations = setup("inbox-header", []);
+    const { setDelegations } = setup("inbox-links", []);
     await using screen = await render(<InboxPage />, { container: inboxContainer(1150) });
     const list = screen.getByRole("region", { name: "Conversations" });
     await list.getByRole("button", { name: /\bTeam\b/ }).click();
     const header = screen.getByRole("button", { name: "Follow-ups" });
-    const drawer = screen.getByRole("region", { name: "Delegation", exact: true });
-    await expect.element(header).not.toBeInTheDocument();
-    await act(() => setDelegations([{ ...followUp, settledAt: when }]));
     await expect.element(header).not.toBeInTheDocument();
 
-    await act(() => setDelegations([followUp]));
+    await act(() => setDelegations([followUp, agentFollowUp]));
     await expect.element(header).toHaveAttribute("aria-expanded", "false");
-    const dot = () => screen.container.querySelector("[data-follow-up-attention]");
-    expect(dot()).not.toBeInTheDocument();
-    await header.click();
-    await expect.element(drawer).toBeVisible();
-    await expect.element(header).toHaveAttribute("aria-expanded", "true");
-    // The drawer is a full-height column: its header shares the top row with the chat's.
-    const topOf = (region: string) =>
-      screen
-        .getByRole("region", { name: region, exact: true })
-        .element()
-        .querySelector("header")!
-        .getBoundingClientRect().top;
-    await vi.waitFor(() => expect(topOf("Delegation")).toBe(topOf("Conversation")));
-    await header.click();
-    await expect.element(drawer).not.toBeInTheDocument();
+    expect(screen.container.querySelector("[data-follow-up-attention]")).not.toBeInTheDocument();
 
-    await act(() => setDelegations([followUp]));
-    expect(dot()).not.toBeInTheDocument();
-    await expect.element(drawer).not.toBeInTheDocument();
-    await screen.getByRole("button", { name: "Ops: Working" }).click();
-    await drawer.getByRole("button", { name: "Show source message" }).click();
-    await vi.waitFor(() =>
-      expect(screen.container.querySelector('[data-message-id="m1"]')).toHaveClass("bg-primary/6"),
+    const botMarker = screen.getByRole("link", { name: "Ops: Working" });
+    await expect
+      .element(botMarker)
+      .toHaveAttribute("href", "/bots?environmentId=inbox-links&botId=ops");
+    const agentMarker = screen.getByRole("link", { name: "Release check: Delegated" });
+    await expect.element(agentMarker).toHaveAttribute("href", "/inbox-links/t1");
+
+    await act(() =>
+      setDelegations([
+        {
+          ...agentFollowUp,
+          thread: { ...agentFollowUp.thread, status: "deleted" },
+        },
+      ]),
     );
+    await expect
+      .element(screen.getByRole("button", { name: "Release check: Deleted" }))
+      .toBeDisabled();
   });
 
-  it("opens when requested on wide layouts and closes only after Settle succeeds", async () => {
+  it("lists open and done follow-ups in the header popover and settles/reopens them", async () => {
     await page.viewport(1280, 800);
-    const setDelegations = setup("inbox-settle", [followUp]);
+    const { setDelegations } = setup("inbox-popover", [followUp]);
     await using screen = await render(<InboxPage />, { container: inboxContainer(1150) });
     const list = screen.getByRole("region", { name: "Conversations" });
     await list.getByRole("button", { name: /\bTeam\b/ }).click();
-    const drawer = screen.getByRole("region", { name: "Delegation", exact: true });
-    await expect.element(drawer).not.toBeInTheDocument();
+
     await screen.getByRole("button", { name: "Follow-ups" }).click();
-    const settle = drawer.getByRole("button", { name: "Settle", exact: true });
-    await expect.element(settle).toBeVisible();
-    const result = Promise.withResolvers<object>();
-    vi.mocked(forkRequest).mockReturnValueOnce(result.promise);
-    await settle.click();
-    await expect.element(settle).toBeVisible();
-    expect(forkRequest).toHaveBeenCalledWith(EnvironmentId.make("inbox-settle"), "/inbox/settle", {
-      method: "POST",
-      body: { channelId: conversation.channelId, delegationId: followUp.id, settled: true },
-    });
-    result.reject(new Error("Failed to settle"));
-    await expect.element(settle).toBeVisible();
+    const popover = page.getByRole("dialog", { name: "Follow-ups" });
+    await expect.element(popover).toBeVisible();
+    await expect
+      .element(popover.getByRole("link", { name: /Ops/ }))
+      .toHaveAttribute("href", "/bots?environmentId=inbox-popover&botId=ops");
+
+    const settle = popover.getByRole("button", { name: "Settle", exact: true });
     vi.mocked(forkRequest).mockImplementationOnce(async () => {
       setDelegations([{ ...followUp, settledAt: when }]);
       return {} as never;
     });
     await settle.click();
-    await expect.element(drawer).not.toBeInTheDocument();
-    await expect
-      .element(screen.getByRole("button", { name: "Follow-ups" }))
-      .not.toBeInTheDocument();
+    expect(forkRequest).toHaveBeenCalledWith(EnvironmentId.make("inbox-popover"), "/inbox/settle", {
+      method: "POST",
+      body: { channelId: conversation.channelId, delegationId: followUp.id, settled: true },
+    });
 
-    await list.getByRole("button", { name: /\bOther\b/ }).click();
-    await list.getByRole("button", { name: /\bTeam\b/ }).click();
-    await expect.element(drawer).not.toBeInTheDocument();
+    // Settled follow-ups keep the header control available so they can be reopened.
+    const reopen = popover.getByRole("button", { name: "Reopen", exact: true });
+    await expect.element(reopen).toBeVisible();
+    vi.mocked(forkRequest).mockImplementationOnce(async () => {
+      setDelegations([followUp]);
+      return {} as never;
+    });
+    await reopen.click();
+    expect(forkRequest).toHaveBeenLastCalledWith(
+      EnvironmentId.make("inbox-popover"),
+      "/inbox/settle",
+      {
+        method: "POST",
+        body: { channelId: conversation.channelId, delegationId: followUp.id, settled: false },
+      },
+    );
   });
 
-  it("leaves the conversation visible on narrow selection and handoff", async () => {
+  it("keeps the conversation visible on narrow layouts when handing off", async () => {
     await page.viewport(700, 800);
-    const setDelegations = setup("inbox-narrow", [followUp]);
+    const { setDelegations } = setup("inbox-narrow", []);
     await using screen = await render(<InboxPage />, { container: inboxContainer(650) });
     const list = screen.getByRole("region", { name: "Conversations" });
     await list.getByRole("button", { name: /\bTeam\b/ }).click();
-    const drawer = screen.getByRole("region", { name: "Delegation", exact: true });
-    await expect.element(drawer).not.toBeInTheDocument();
 
-    await act(() => setDelegations([]));
     await screen
       .getByRole("region", { name: "Conversation", exact: true })
       .getByText(message.text)
@@ -265,7 +284,37 @@ describe("Inbox follow-up drawer", () => {
     await page.getByRole("button", { name: `Hand to ${bot.name}` }).click();
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
 
-    await expect.element(screen.getByRole("button", { name: "Ops: Working" })).toBeVisible();
-    await expect.element(drawer).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("link", { name: "Ops: Working" })).toBeVisible();
+  });
+
+  it("loads bot preview lazily on hover without action buttons and shows Deleted on settled deleted threads", async () => {
+    await page.viewport(1280, 800);
+    const deletedSettled: InboxDelegation = {
+      ...agentFollowUp,
+      id: "d-deleted-settled",
+      settledAt: when,
+      thread: { ...agentFollowUp.thread, status: "deleted", detachedAt: when },
+    };
+    const { requestedPaths } = setup("inbox-preview", [
+      { ...followUp, handlerStatus: "done", settledAt: when },
+      deletedSettled,
+    ]);
+    await using screen = await render(<InboxPage />, { container: inboxContainer(1150) });
+    const list = screen.getByRole("region", { name: "Conversations" });
+    await list.getByRole("button", { name: /\bTeam\b/ }).click();
+
+    expect(requestedPaths.some((path) => path.startsWith("/bots/profile?"))).toBe(false);
+    await screen.getByRole("link", { name: "Ops: Done" }).hover();
+    await expect.element(page.getByText(/The second one is the fix\./)).toBeVisible();
+    expect(requestedPaths.some((path) => path.startsWith("/bots/profile?"))).toBe(true);
+    const previewPopup = page
+      .getByText(/The second one is the fix\./)
+      .element()
+      .closest('[data-slot="preview-card-popup"]')!;
+    expect(previewPopup.querySelectorAll("button")).toHaveLength(0);
+
+    await screen.getByRole("button", { name: "Follow-ups" }).click();
+    const popover = page.getByRole("dialog", { name: "Follow-ups" });
+    await expect.element(popover.getByText("Deleted", { exact: true })).toBeVisible();
   });
 });
