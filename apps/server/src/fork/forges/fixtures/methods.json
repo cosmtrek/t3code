@@ -1,0 +1,415 @@
+[
+  {
+    "method": "initialize",
+    "params": {
+      "protocol": 1,
+      "instanceId": "fixture"
+    },
+    "fixture": "initialize"
+  },
+  {
+    "method": "url.resolve",
+    "params": {
+      "url": "https://forge.example.com/git/a/b/c/tree/main"
+    },
+    "result": {
+      "title": "Repository",
+      "body": null
+    }
+  },
+  {
+    "method": "repo.resolve",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c"
+    },
+    "result": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "webUrl": "https://forge.example.com/git/a/b/c",
+      "httpsUrl": "https://forge.example.com/git/a/b/c.git",
+      "sshUrl": "git@git.example.com:a/b/c.git",
+      "defaultBranch": "main"
+    }
+  },
+  {
+    "method": "changeRequest.get",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42,
+      "view": "summary"
+    },
+    "fixture": "change-request"
+  },
+  {
+    "method": "changeRequest.list",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "state": "open",
+      "limit": 20
+    },
+    "result": {
+      "items": [
+        {
+          "number": 42,
+          "title": "Add documentation",
+          "url": "https://forge.example.com/git/a/b/c/changes/42",
+          "state": "open",
+          "source": {
+            "ref": "docs",
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "target": {
+            "ref": "main",
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "author": {
+            "login": "dev",
+            "name": null,
+            "avatarUrl": null,
+            "isBot": false
+          },
+          "draft": false,
+          "body": "An example change.",
+          "createdAt": "2026-12-11T00:00:00Z",
+          "updatedAt": "2026-12-11T00:00:00Z"
+        }
+      ],
+      "truncated": false,
+      "nextCursor": null
+    }
+  },
+  {
+    "method": "reviewThreads.list",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42
+    },
+    "result": {
+      "threads": [],
+      "comments": [],
+      "commits": [],
+      "commentCount": 0,
+      "complete": true
+    }
+  },
+  {
+    "method": "reviewThreads.comments",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42,
+      "threadId": "discussion",
+      "cursor": "older"
+    },
+    "result": {
+      "comments": [],
+      "nextCursor": null
+    }
+  },
+  {
+    "method": "checks.list",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42
+    },
+    "fixture": "checks"
+  },
+  {
+    "method": "diff.read",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42
+    },
+    "result": {
+      "patch": "diff --git a/a.txt b/a.txt\n",
+      "truncated": false,
+      "nextCursor": null
+    }
+  },
+  {
+    "method": "issue.get",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "key": "1"
+    },
+    "result": {
+      "key": "1",
+      "displayKey": "#1",
+      "title": "Add installation instructions",
+      "url": "https://forge.example.com/git/a/b/c/issues/1",
+      "author": {
+        "login": "dev",
+        "name": null,
+        "avatarUrl": null,
+        "isBot": false
+      },
+      "state": {
+        "category": "open",
+        "name": "Open"
+      },
+      "createdAt": "2026-12-11T00:00:00Z",
+      "updatedAt": "2026-12-11T00:00:00Z",
+      "closedAt": null,
+      "assignees": [],
+      "labels": [],
+      "commentCount": 0,
+      "body": "Document prerequisites.",
+      "comments": [],
+      "commentsCursor": null
+    }
+  },
+  {
+    "method": "issue.list",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "state": "open",
+      "sort": "updated",
+      "limit": 20,
+      "involvement": "all"
+    },
+    "result": {
+      "items": [
+        {
+          "key": "1",
+          "displayKey": "#1",
+          "title": "Add installation instructions",
+          "url": "https://forge.example.com/git/a/b/c/issues/1",
+          "author": {
+            "login": "dev",
+            "name": null,
+            "avatarUrl": null,
+            "isBot": false
+          },
+          "state": {
+            "category": "open",
+            "name": "Open"
+          },
+          "createdAt": "2026-12-11T00:00:00Z",
+          "updatedAt": "2026-12-11T00:00:00Z",
+          "closedAt": null,
+          "assignees": [],
+          "labels": [],
+          "commentCount": 0,
+          "body": "Document prerequisites.",
+          "comments": [],
+          "commentsCursor": null
+        }
+      ],
+      "nextCursor": null
+    }
+  },
+  {
+    "method": "issue.comments",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "key": "1",
+      "cursor": "older"
+    },
+    "result": {
+      "comments": [],
+      "nextCursor": null
+    }
+  },
+  {
+    "method": "capabilities.get",
+    "params": {},
+    "fixture": "capabilities"
+  },
+  {
+    "method": "changeRequest.create",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "source": {
+        "ref": "docs",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "target": {
+        "ref": "main",
+        "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "title": "Add documentation",
+      "body": "An example change."
+    },
+    "fixture": "change-request"
+  },
+  {
+    "method": "changeRequest.update",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42,
+      "title": "Update installation instructions"
+    },
+    "result": null
+  },
+  {
+    "method": "changeRequest.act",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42,
+      "action": "merge",
+      "expectedHeadSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "operationId": "merge-42"
+    },
+    "result": null
+  },
+  {
+    "method": "reviewThreads.comment",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42,
+      "body": "Looks good."
+    },
+    "result": null
+  },
+  {
+    "method": "reviewThreads.reply",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42,
+      "threadId": "discussion",
+      "body": "Done."
+    },
+    "result": null
+  },
+  {
+    "method": "reviewThreads.resolve",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42,
+      "threadId": "discussion",
+      "resolved": true
+    },
+    "result": null
+  },
+  {
+    "method": "reviews.submit",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42,
+      "verdict": "approve",
+      "body": "Looks good.",
+      "comments": []
+    },
+    "result": null
+  },
+  {
+    "method": "reviewers.list",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42
+    },
+    "result": {
+      "candidates": [],
+      "truncated": false
+    }
+  },
+  {
+    "method": "reviewers.set",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42,
+      "reviewers": [
+        {
+          "id": "dev",
+          "kind": "user"
+        }
+      ],
+      "requested": true
+    },
+    "result": null
+  },
+  {
+    "method": "checks.logs",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "checks": [
+        {
+          "name": "CI",
+          "url": null,
+          "nativeId": "ci"
+        }
+      ],
+      "tailLines": 100
+    },
+    "result": [
+      {
+        "name": "CI",
+        "url": null,
+        "log": "Tests passed.\n",
+        "truncated": false,
+        "detail": null
+      }
+    ]
+  },
+  {
+    "method": "checks.rerun",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "checks": [
+        {
+          "name": "CI",
+          "url": null,
+          "nativeId": "ci"
+        }
+      ]
+    },
+    "result": [
+      {
+        "name": "CI",
+        "rerun": true,
+        "detail": null
+      }
+    ]
+  },
+  {
+    "method": "watch.fingerprint",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42
+    },
+    "result": {
+      "status": "state-1",
+      "remarks": "comments-1",
+      "coversDetail": false
+    }
+  },
+  {
+    "method": "watch.subscribe",
+    "params": {
+      "host": "forge.example.com",
+      "repository": "a/b/c",
+      "number": 42
+    },
+    "result": {
+      "subscriptionId": "fixture-watch"
+    }
+  },
+  {
+    "method": "watch.unsubscribe",
+    "params": {
+      "subscriptionId": "fixture-watch"
+    },
+    "result": null
+  }
+]

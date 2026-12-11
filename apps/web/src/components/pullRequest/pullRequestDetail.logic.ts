@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import {
   parsePullRequestAnchor,
   pullRequestAnchorMatchesUrl,
@@ -11,6 +12,7 @@ import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { markdownHtmlComments, markdownTree } from "~/markdown/wordsHast";
 import {
   sourceControlClients,
+  sourceControlClientsForEnvironment,
   type ChangeRequestTerminology,
 } from "@t3tools/client-runtime/source-control-clients";
 import { projectChangeRequestUrl } from "@t3tools/client-runtime/change-request-links";
@@ -133,8 +135,13 @@ export function pullRequestCheckoutCommand(
   headBranch: string,
   headRepositoryNameWithOwner?: string | null,
   repositoryUrl?: string | null,
+  environmentId?: EnvironmentId,
 ): string | null {
-  return sourceControlClients
+  const registry =
+    environmentId === undefined
+      ? sourceControlClients
+      : sourceControlClientsForEnvironment(environmentId);
+  return registry
     .get(provider)
     .checkoutCommand({ number, headBranch, headRepositoryNameWithOwner, repositoryUrl });
 }
@@ -142,19 +149,24 @@ export function pullRequestCheckoutCommand(
 export function loadingPullRequestCheckoutCommand(
   reference: PullRequestRef,
   identity: RepositoryIdentity | null | undefined,
+  environmentId?: EnvironmentId,
 ): string | null {
+  const registry =
+    environmentId === undefined
+      ? sourceControlClients
+      : sourceControlClientsForEnvironment(environmentId);
   const host = reference.host?.trim().toLowerCase();
   const definition = identity?.provider
-    ? sourceControlClients.find(identity.provider)
+    ? registry.find(identity.provider)
     : host
-      ? sourceControlClients.findByPublicHost(host)
+      ? registry.findByPublicHost(host)
       : undefined;
   const command = definition?.checkoutCommand({ number: reference.number, headBranch: "" });
   if (!definition || !command) return null;
   if (
     identity?.provider !== undefined &&
     host &&
-    sourceControlClients.changeRequestHost(identity, definition.kind) !== host
+    registry.changeRequestHost(identity, definition.kind) !== host
   ) {
     return null;
   }
@@ -1681,6 +1693,7 @@ export function resolvePullRequestReferenceHost(
 export function pullRequestReferenceHostTarget(
   reference: PullRequestRef,
   identity: RepositoryIdentity | null | undefined,
+  environmentId?: EnvironmentId,
 ): { readonly provider: SourceControlProviderKind | undefined; readonly url: string | null } {
   // Only another forge's own public host is foreign: a self-hosted project host has no public
   // definition, and stays the project's.
@@ -1691,7 +1704,7 @@ export function pullRequestReferenceHostTarget(
   if (reference.host === undefined || !definition || definition.kind === identity?.provider) {
     return {
       provider: identity?.provider,
-      url: projectChangeRequestUrl(identity, reference.repository, reference.number),
+      url: projectChangeRequestUrl(identity, reference.repository, reference.number, environmentId),
     };
   }
   return {

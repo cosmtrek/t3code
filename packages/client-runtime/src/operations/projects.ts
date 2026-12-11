@@ -120,9 +120,6 @@ export type AddProjectCloneFlow =
       readonly remoteUrl: string;
     };
 
-const ADD_PROJECT_REMOTE_PROVIDER_SOURCES: ReadonlyArray<SourceControlProviderKind> =
-  sourceControlClients.definitions.map((definition) => definition.kind);
-
 export function addProjectRemoteSourceLabel(
   source: AddProjectRemoteSource,
   resolve: M = mFallback,
@@ -213,9 +210,9 @@ export function sortAddProjectProviderSources(
   offered: OfferedSourceControlProviders | undefined,
 ): ReadonlyArray<SourceControlProviderKind> {
   return Arr.sort(
-    ADD_PROJECT_REMOTE_PROVIDER_SOURCES.filter((source) =>
-      isSourceControlProviderOffered(offered, source),
-    ),
+    sourceControlClients.definitions
+      .map(({ kind }) => kind)
+      .filter((source) => isSourceControlProviderOffered(offered, source)),
     Order.mapInput(
       Order.Struct({
         ready: Order.flip(Order.Boolean),

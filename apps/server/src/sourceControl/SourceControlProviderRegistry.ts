@@ -353,11 +353,29 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
     timeToLive: (exit) => (Exit.isSuccess(exit) ? PROVIDER_DETECTION_CACHE_TTL : Duration.zero),
   });
 
+  let externalRevision = BuiltInDrivers.externalDriverRevision();
+  const refreshExternalRouting = Effect.suspend(() => {
+    const revision = BuiltInDrivers.externalDriverRevision();
+    if (revision === externalRevision) return Effect.void;
+    return Cache.invalidateAll(providerContextCache).pipe(
+      Effect.andThen(Cache.invalidateAll(unknownRemoteCache)),
+      Effect.tap(() =>
+        Effect.sync(() => {
+          externalRevision = revision;
+        }),
+      ),
+    );
+  });
+
   const resolveHandle: SourceControlProviderRegistry["Service"]["resolveHandle"] = (input) =>
-    (input.context === undefined
-      ? Cache.get(providerContextCache, input.cwd)
-      : refineContext(input.cwd, input.context)
-    ).pipe(
+    refreshExternalRouting.pipe(
+      Effect.andThen(
+        Effect.suspend(() =>
+          input.context === undefined
+            ? Cache.get(providerContextCache, input.cwd)
+            : refineContext(input.cwd, input.context),
+        ),
+      ),
       Effect.flatMap((context) => {
         const kind = context?.provider.kind ?? SourceControlProviderKind.make("unknown");
         return get(kind).pipe(
@@ -387,7 +405,7 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
     resolve: Effect.fn("SourceControlProviderRegistry.resolve")(function (input) {
       return resolveHandle(input).pipe(Effect.map((handle) => handle.provider));
     }),
-    discover: input.discoverySpecs().pipe(
+    discover: Effect.suspend(() => input.discoverySpecs()).pipe(
       Effect.flatMap((discoverySpecs) =>
         Effect.forEach(
           discoverySpecs,

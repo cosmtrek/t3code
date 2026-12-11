@@ -1,6 +1,20 @@
 import { expect, it } from "@effect/vitest";
+import {
+  buildExternalSourceControlDefinition,
+  ForgeClientDescriptor,
+} from "@t3tools/fork-client/forges";
+import * as Schema from "effect/Schema";
+import initializeFixture from "../fork/forges/fixtures/initialize.json" with { type: "json" };
 
-import { changeRequestsClosedBy, sourceControlDefinitions } from "./sourceControlDefinitions.ts";
+import {
+  changeRequestsClosedBy,
+  externalSourceControlDefinitions as registryOverlay,
+  sourceControlDefinitions,
+} from "./sourceControlDefinitions.ts";
+
+const forgeDescriptor = Schema.decodeUnknownSync(ForgeClientDescriptor)(
+  initializeFixture.descriptor,
+);
 
 it.each([
   ["https://github.com/Acme/Web/issues/42", "github", "github.com", "acme/web", "42"],
@@ -43,4 +57,22 @@ it.each([
 ] as const)("%s closes %j", (command, expected) => {
   const closed = changeRequestsClosedBy(command);
   expect(closed === "any" ? closed : [...closed]).toEqual(expected);
+});
+
+it("reads only the target named by an external close command", () => {
+  const definition = buildExternalSourceControlDefinition({
+    ...forgeDescriptor,
+    routes: { changeRequestPaths: ["/{repo}/changes/{number}"] },
+    cli: { closeCommandPattern: "forge-tool changes close" },
+  });
+  registryOverlay.update("close-test", [definition]);
+  try {
+    const close = (args: string) => changeRequestsClosedBy(`forge-tool changes close ${args}`);
+    expect(close("https://forge.example.com/git/team/repo/changes/7")).toEqual(new Set([7]));
+    expect(close("https://forge.example.com/git/team/repo/other/7")).toEqual(new Set());
+    expect(close("release-branch")).toEqual(new Set());
+    expect(close("")).toBe("any");
+  } finally {
+    registryOverlay.clear("close-test");
+  }
 });

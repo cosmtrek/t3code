@@ -687,7 +687,9 @@ export default function DiffPanel({
   const commitLinkIdentity =
     gitRepository === null && !gitRepositoryResolving ? activeProject?.repositoryIdentity : null;
   const selectedCommitUrl =
-    headerCommitSha !== null ? projectCommitUrl(commitLinkIdentity, headerCommitSha) : null;
+    headerCommitSha !== null
+      ? projectCommitUrl(commitLinkIdentity, headerCommitSha, activeThread?.environmentId)
+      : null;
   const openLink = useOpenLink(routeThreadRef);
   // A SHA link goes to the code host; it must not route back into this pane's commit selection.
   const openCommitUrl = (event: MouseEvent<HTMLElement>, url: string) => {
@@ -1375,7 +1377,11 @@ export default function DiffPanel({
                     onValueChange={selectScopeValue}
                   >
                     {branchCommits?.commits.map((commit) => {
-                      const commitUrl = projectCommitUrl(commitLinkIdentity, commit.sha);
+                      const commitUrl = projectCommitUrl(
+                        commitLinkIdentity,
+                        commit.sha,
+                        activeThread?.environmentId,
+                      );
                       return (
                         <div
                           key={commit.sha}

@@ -4,6 +4,7 @@
  */
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
@@ -15,7 +16,12 @@ import { startConnectors } from "./bot/connectors/registry.ts";
 import { followThreads, reconcileThreads } from "./bot/events.ts";
 import * as Bots from "./bot/operations.ts";
 import * as ChannelHub from "./channels/hub.ts";
-import { routesLayer } from "./http.ts";
+import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import { externalDriverRevision } from "../sourceControl/builtInDrivers.ts";
+import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
+import * as ForgeHub from "./forges/hub.ts";
+import { routesWithForgesLayer } from "./http.ts";
 import * as Artifacts from "./inbox/artifacts.ts";
 import * as InboxRuntime from "./inbox/InboxRuntime.ts";
 import { followLinkedThreads } from "./inbox/linkedThreads.ts";
@@ -75,8 +81,49 @@ const botsLayer = Layer.effectDiscard(
   }),
 );
 
+const forgeIdentitiesLayer = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const forges = yield* ForgeHub.ForgeHub;
+    const projects = yield* ProjectService.ProjectService;
+    const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+    const refreshAll = projects.listShells().pipe(
+      Effect.flatMap((shells) => {
+        const roots = new Set<string>();
+        for (const shell of shells) {
+          roots.add(shell.workspaceRoot);
+          for (const folder of shell.trackedFolders ?? []) roots.add(folder.path);
+        }
+        return Effect.forEach(
+          roots,
+          (root) => enrichment.refreshRepositoryIdentity(root).pipe(Effect.ignore),
+          { concurrency: 4, discard: true },
+        );
+      }),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not refresh project repository identities after forge change.", {
+          cause,
+        }),
+      ),
+    );
+    const trigger = yield* Queue.sliding<void>(1);
+    let lastRevision = externalDriverRevision();
+    const checkRevision = () => {
+      const current = externalDriverRevision();
+      if (current === lastRevision) return;
+      lastRevision = current;
+      Queue.offerUnsafe(trigger, undefined);
+    };
+    const unsubscribe = forges.subscribe(checkRevision);
+    yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+    yield* Queue.take(trigger).pipe(Effect.andThen(refreshAll), Effect.forever, Effect.forkScoped);
+    checkRevision();
+  }),
+);
+
+const forgeLayer = ForgeHub.layer.pipe(Layer.provide(ServerSourceControlHost.layer));
+
 export const layer = Layer.mergeAll(
-  routesLayer,
+  Layer.merge(routesWithForgesLayer, forgeIdentitiesLayer).pipe(Layer.provide(forgeLayer)),
   linkedThreadsLayer,
   Layer.effectDiscard(Inbox.followBotFollowUps()),
   Layer.effectDiscard(

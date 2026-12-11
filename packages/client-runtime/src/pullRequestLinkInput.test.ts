@@ -1,6 +1,11 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { sourceControlClients } from "./sourceControlClients.ts";
+import {
+  clearForgeDescriptors,
+  sourceControlClients,
+  updateForgeDescriptors,
+} from "./sourceControlClients.ts";
 
 import { parsePullRequestReference, resolveLinkPullRequestInput } from "./pullRequestLinkInput.ts";
 
@@ -134,4 +139,47 @@ describe("parsePullRequestReference", () => {
   it("rejects non-pull-request input", () => {
     expect(parsePullRequestReference("feature/my-branch")).toBeNull();
   });
+});
+
+it("validates pasted and generated links against the thread's environment", () => {
+  const first = EnvironmentId.make("first-forge");
+  const second = EnvironmentId.make("second-forge");
+  const configure = (id: EnvironmentId, route: string) =>
+    updateForgeDescriptors(id, [
+      {
+        instanceId: "shared",
+        label: "Example Forge",
+        webAuthorities: ["forge.example.com"],
+        sshAuthorities: [],
+        defaultCloneTransport: "https",
+        repositoryPathHint: "team/repo",
+        terminology: project.terminology,
+        routes: { changeRequestPaths: [route] },
+        actions: [],
+      },
+    ]);
+  configure(first, "/{repo}/changes/{number}");
+  configure(second, "/{repo}/reviews/{number}");
+  try {
+    const url = "https://forge.example.com/team/repo/changes/7";
+    const input = { project: { ...project, webUrl: () => url }, hasProject: () => true };
+    for (const reference of [url, "#7"]) {
+      expect(
+        resolveLinkPullRequestInput({ ...input, reference, environmentId: first }),
+      ).toMatchObject({
+        link: { url, number: 7 },
+      });
+    }
+    expect(
+      resolveLinkPullRequestInput({ ...input, reference: url, environmentId: second }),
+    ).toBeNull();
+    expect(
+      resolveLinkPullRequestInput({ ...input, reference: "#7", environmentId: second }),
+    ).toMatchObject({
+      error: expect.any(String),
+    });
+  } finally {
+    clearForgeDescriptors(first);
+    clearForgeDescriptors(second);
+  }
 });

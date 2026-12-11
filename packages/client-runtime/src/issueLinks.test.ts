@@ -1,4 +1,5 @@
 import {
+  type RepositoryIdentity,
   EnvironmentId,
   IssueTrackerAccountId,
   IssueTrackerKind,
@@ -8,6 +9,11 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import { mayContainStandaloneIssueLink, resolveIssueLinkTarget } from "./issueLinks.ts";
+import {
+  clearForgeDescriptors,
+  sourceControlClients,
+  updateForgeDescriptors,
+} from "./sourceControlClients.ts";
 
 const project = (id: string, repository: string, origin?: string) =>
   ({
@@ -126,4 +132,66 @@ describe("mayContainStandaloneIssueLink", () => {
   ])("classifies %s as %s", (text, expected) => {
     expect(mayContainStandaloneIssueLink(text)).toBe(expected);
   });
+});
+
+it("caches issue bindings by environment and refreshes them after descriptor updates", () => {
+  const first = EnvironmentId.make("first-forge");
+  const second = EnvironmentId.make("second-forge");
+  const identity: RepositoryIdentity = {
+    canonicalKey: "git.example.com/team/repo",
+    displayName: "team/repo",
+    provider: SourceControlProviderKind.make("ext-shared"),
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: "git@git.example.com:team/repo.git",
+    },
+  };
+  const projects = [
+    { id: ProjectId.make("first"), environmentId: first, repositoryIdentity: identity },
+    { id: ProjectId.make("second"), environmentId: second, repositoryIdentity: identity },
+  ];
+  const configure = (environmentId: EnvironmentId, host: string) =>
+    updateForgeDescriptors(environmentId, [
+      {
+        instanceId: "shared",
+        label: "Example Forge",
+        webAuthorities: [host],
+        sshAuthorities: ["git.example.com"],
+        defaultCloneTransport: "ssh",
+        repositoryPathHint: "team/repo",
+        terminology: sourceControlClients.get("github").changeRequest,
+        routes: {
+          changeRequestPaths: ["/{repo}/changes/{number}"],
+          issuePaths: ["/{repo}/issues/{number}"],
+        },
+        actions: [],
+      },
+    ]);
+  const resolve = (host: string) =>
+    resolveIssueLinkTarget({
+      url: `https://${host}/team/repo/issues/7`,
+      projects,
+    });
+  try {
+    configure(first, "forge.example.com");
+    configure(second, "code.example.test");
+    expect(resolve("forge.example.com")?.ref).toMatchObject({
+      projectId: "first",
+      scope: "team/repo",
+      key: "7",
+    });
+    expect(resolve("code.example.test")?.ref).toMatchObject({
+      projectId: "second",
+      scope: "team/repo",
+      key: "7",
+    });
+    configure(first, "new.forge.example.com");
+    expect(resolve("forge.example.com")).toBeNull();
+    expect(resolve("new.forge.example.com")?.ref).toMatchObject({ projectId: "first", key: "7" });
+    expect(resolve("code.example.test")?.ref.projectId).toBe("second");
+  } finally {
+    clearForgeDescriptors(first);
+    clearForgeDescriptors(second);
+  }
 });

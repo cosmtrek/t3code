@@ -1,3 +1,8 @@
+import {
+  buildExternalSourceControlDefinition,
+  createOverlaySourceControlRegistry,
+  type ForgeClientDescriptor,
+} from "@t3tools/fork-client/forges";
 import { builtInSourceControlDefinitions } from "@t3tools/source-control-definitions/registry";
 import {
   HostCredentialSettings,
@@ -6,12 +11,15 @@ import {
   type SourceControlDefinition,
 } from "@t3tools/source-control-core/shared/definition";
 import type {
+  EnvironmentId,
+  RepositoryIdentity,
   ServerSettings,
   SourceControlAppAccessInput,
   SourceControlProviderDiscoveryItem,
 } from "@t3tools/contracts";
 import { parseGitRemoteRepository } from "@t3tools/shared/git";
 import * as Option from "effect/Option";
+import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { mFallback, msg, type M } from "gt-i18n";
 
@@ -32,7 +40,83 @@ export {
   type SourceControlIcon,
 } from "@t3tools/source-control-core/shared/definition";
 
-export const sourceControlClients = builtInSourceControlDefinitions;
+const overlay = createOverlaySourceControlRegistry(builtInSourceControlDefinitions);
+const descriptorSnapshots = new Map<EnvironmentId, string>();
+const descriptorRevisions = new Map<EnvironmentId | null, number>();
+const descriptorListeners = new Map<EnvironmentId | null, Set<() => void>>();
+
+function bumpDescriptorRevision(environmentId: EnvironmentId) {
+  for (const key of [environmentId, null] as const) {
+    const next = (descriptorRevisions.get(key) ?? 0) + 1;
+    descriptorRevisions.set(key, next);
+    const listeners = descriptorListeners.get(key);
+    if (listeners !== undefined) {
+      for (const notify of listeners) notify();
+    }
+  }
+}
+
+export const externalForgeRevisionForEnvironment = (environmentId: EnvironmentId | null) =>
+  descriptorRevisions.get(environmentId) ?? 0;
+
+export const forgeDescriptorsRevisionAtom = Atom.family((environmentId: EnvironmentId | null) =>
+  Atom.make((get) => {
+    const notify = () => get.setSelf(externalForgeRevisionForEnvironment(environmentId));
+    let listeners = descriptorListeners.get(environmentId);
+    if (listeners === undefined) {
+      listeners = new Set();
+      descriptorListeners.set(environmentId, listeners);
+    }
+    listeners.add(notify);
+    const owned = listeners;
+    get.addFinalizer(() => {
+      owned.delete(notify);
+      if (owned.size === 0 && descriptorListeners.get(environmentId) === owned) {
+        descriptorListeners.delete(environmentId);
+      }
+    });
+    return externalForgeRevisionForEnvironment(environmentId);
+  }).pipe(Atom.withLabel(`forge-descriptors-revision:${environmentId ?? "all"}`)),
+);
+
+export const sourceControlClients = overlay.registry;
+export const sourceControlClientsForEnvironment = (environmentId: EnvironmentId) =>
+  overlay.forScope(environmentId);
+
+export function sourceControlDefinitionForProject(
+  identity: Pick<RepositoryIdentity, "provider" | "webUrl" | "locator">,
+  environmentId?: EnvironmentId,
+): SourceControlDefinition | undefined {
+  const kind = identity.provider;
+  if (kind === undefined) return undefined;
+  if (kind.startsWith("ext-")) {
+    return overlay.findExternalForRemote(
+      kind,
+      [identity.webUrl, identity.locator.remoteUrl],
+      environmentId,
+    );
+  }
+  return sourceControlClients.get(kind);
+}
+
+export function updateForgeDescriptors(
+  environmentId: EnvironmentId,
+  descriptors: ReadonlyArray<ForgeClientDescriptor>,
+) {
+  if (descriptors.length === 0) return clearForgeDescriptors(environmentId);
+  const signature = JSON.stringify(descriptors);
+  if (descriptorSnapshots.get(environmentId) === signature) return;
+  overlay.update(environmentId, descriptors.map(buildExternalSourceControlDefinition));
+  descriptorSnapshots.set(environmentId, signature);
+  bumpDescriptorRevision(environmentId);
+}
+
+export function clearForgeDescriptors(environmentId: EnvironmentId) {
+  if (descriptorSnapshots.delete(environmentId)) {
+    overlay.clear(environmentId);
+    bumpDescriptorRevision(environmentId);
+  }
+}
 
 /** The saved per-hostname accounts and tokens of a host whose definition has `credentials`. */
 export function readHostCredentialSettings(

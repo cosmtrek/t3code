@@ -69,7 +69,11 @@ export function useOpenPanelPullRequestUrl(threadRef: ScopedThreadRef | null) {
       : null;
   const fallbackUrl = reference
     ? (requestedReference?.url ??
-      pullRequestReferenceHostTarget(reference, project?.repositoryIdentity).url)
+      pullRequestReferenceHostTarget(
+        reference,
+        project?.repositoryIdentity,
+        environmentId ?? undefined,
+      ).url)
     : undefined;
   const detail = useEnvironmentQuery(
     reference && environmentId

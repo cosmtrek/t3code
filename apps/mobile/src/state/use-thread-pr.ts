@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { forgeDescriptorsRevisionAtom } from "@t3tools/client-runtime/source-control-clients";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   createLinkedPullRequestSummaryAtomFamily,
@@ -95,6 +96,7 @@ export function useThreadPr(thread: EnvironmentThreadShell | null): ThreadPrPres
       : serverEnvironment.configValueAtom(thread.environmentId),
     (config) => config !== null,
   );
+  const forgeRevision = useAtomValue(forgeDescriptorsRevisionAtom(thread?.environmentId ?? null));
   const pullRequests = useReconciledThreadPullRequests(
     thread?.environmentId ?? null,
     thread?.pullRequests ?? EMPTY_PULL_REQUESTS,
@@ -111,8 +113,9 @@ export function useThreadPr(thread: EnvironmentThreadShell | null): ThreadPrPres
             },
             supportsLinks,
             resolve,
+            forgeRevision,
           ),
-    [pullRequests, thread, supportsLinks, resolve],
+    [forgeRevision, pullRequests, thread, supportsLinks, resolve],
   );
   const key =
     thread === null || pullRequestRef === null

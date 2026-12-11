@@ -1,3 +1,4 @@
+import { useForgeDescriptorSync } from "../forges/useForgeDescriptorSync";
 import {
   DndContext,
   MouseSensor,
@@ -96,6 +97,7 @@ export function useBotSidebar(threads: ReadonlyArray<EnvironmentThreadShell>): {
   readonly botListings: ReadonlyArray<EnvironmentBots>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
 } {
+  useForgeDescriptorSync();
   const botListings = useBotListings();
   const hidden = botWorkThreadKeys(botListings).join("\n");
   return { botListings, threads: filterBotInternalThreads(threads, hidden) };

@@ -1,21 +1,25 @@
 import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import { sourceControlClientsForEnvironment } from "@t3tools/client-runtime/source-control-clients";
 import type { BotSummary } from "@t3tools/fork-client/bots";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { useEnvironmentProviders } from "../../state/environments";
+import { useEnvironments, useEnvironmentProviders } from "../../state/environments";
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
 import { refreshBotListing } from "../bot/botListings";
 import { forkRequest } from "../forkApiAccess";
 import { useInboxOverviews } from "../inbox/useInboxOverviews";
-import { ForkSidebarGroups } from "./ForkSidebarGroups";
+import { ForkSidebarGroups, useBotSidebar } from "./ForkSidebarGroups";
 import { SIDEBAR_INBOX_ROWS } from "./sidebarAttention";
 
 vi.mock("../inbox/useInboxOverviews", () => ({ useInboxOverviews: vi.fn() }));
-vi.mock("../bot/botListings", () => ({ refreshBotListing: vi.fn() }));
-vi.mock("../forkApiAccess", () => ({ forkRequest: vi.fn() }));
+vi.mock("../bot/botListings", () => ({ refreshBotListing: vi.fn(), useBotListings: () => [] }));
+vi.mock("../forkApiAccess", () => ({
+  forkRequest: vi.fn(),
+  subscribeForkEvents: () => () => undefined,
+}));
 vi.mock("../../state/session", async (original) => ({
   ...(await original<typeof import("../../state/session")>()),
   useEnvironmentsWithScope: (listings: { environmentId: EnvironmentId }[]) =>
@@ -24,6 +28,7 @@ vi.mock("../../state/session", async (original) => ({
 vi.mock("../../state/entities", () => ({ useQuietThreadShells: () => [] }));
 vi.mock("../../state/environments", () => ({
   useEnvironmentProviders: vi.fn(),
+  useEnvironments: vi.fn(() => ({ environments: [] })),
   useEnvironmentMachines: () => new Map(),
 }));
 vi.mock("../../components/ui/sidebar", () => ({
@@ -385,4 +390,55 @@ it("opens a clicked bot and optimistically drags bots across environments", asyn
   expect(screen.router?.state.location.search).toEqual({ environmentId, botId: bot.id });
   saved.resolve({});
   await expect.poll(() => vi.mocked(refreshBotListing).mock.calls.length).toBe(2);
+});
+
+it("keeps Forge descriptors when thread search removes the fork groups and clears on sidebar unmount", async () => {
+  const url = "https://forge.example.com/team/repo/changes/42";
+  const registry = sourceControlClientsForEnvironment(environmentId);
+  vi.mocked(useInboxOverviews).mockReturnValue([]);
+  vi.mocked(useEnvironments).mockReturnValue({
+    environments: [{ environmentId, connection: { phase: "connected" } }],
+  } as ReturnType<typeof useEnvironments>);
+  vi.mocked(forkRequest)
+    .mockReset()
+    .mockResolvedValue([
+      {
+        instanceId: "fixture",
+        label: "Example Forge",
+        webAuthorities: ["forge.example.com"],
+        sshAuthorities: [],
+        defaultCloneTransport: "https",
+        repositoryPathHint: "team/repo",
+        terminology: {
+          shortLabel: "CR",
+          shortLabelWithArticle: "a CR",
+          singular: "change request",
+          plural: "change requests",
+        },
+        routes: { changeRequestPaths: ["/{repo}/changes/{number}"] },
+        actions: [],
+      },
+    ]);
+  function SidebarFixture({ searching }: { readonly searching: boolean }) {
+    const { botListings } = useBotSidebar([]);
+    return searching ? (
+      <span>Search results</span>
+    ) : (
+      <ForkSidebarGroups bots={botListings} projectScope={[]} />
+    );
+  }
+  try {
+    await using screen = await render(<SidebarFixture searching={false} />);
+    await vi.waitFor(() =>
+      expect(registry.parseChangeRequestUrl(url)?.definition.kind).toBe("ext-fixture"),
+    );
+    await screen.rerender(<SidebarFixture searching />);
+    await expect.element(screen.getByText("Search results")).toBeVisible();
+    expect(registry.parseChangeRequestUrl(url)?.definition.kind).toBe("ext-fixture");
+    expect(forkRequest).toHaveBeenCalledTimes(1);
+    await screen.unmount();
+    expect(registry.parseChangeRequestUrl(url)).toBeNull();
+  } finally {
+    vi.mocked(useEnvironments).mockReset();
+  }
 });

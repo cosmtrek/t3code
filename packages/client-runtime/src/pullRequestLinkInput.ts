@@ -1,20 +1,30 @@
-import type { RepositoryIdentity } from "@t3tools/contracts";
+import type { EnvironmentId, RepositoryIdentity } from "@t3tools/contracts";
+import { projectChangeRequestHost } from "@t3tools/source-control-core/shared/definition";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 
-import { sourceControlClients, type ChangeRequestTerminology } from "./sourceControlClients.ts";
+import {
+  sourceControlClients,
+  sourceControlClientsForEnvironment,
+  sourceControlDefinitionForProject,
+  UNKNOWN_SOURCE_CONTROL_CLIENT,
+  type ChangeRequestTerminology,
+} from "./sourceControlClients.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 const PULL_REQUEST_NUMBER_PATTERN = /^#?(\d+)$/;
 
-export function parsePullRequestReference(input: string): string | null {
+export function parsePullRequestReference(
+  input: string,
+  registry = sourceControlClients,
+): string | null {
   const trimmed = input.trim();
   if (trimmed.length === 0) {
     return null;
   }
 
   const normalizedInput =
-    sourceControlClients.definitions
+    registry.definitions
       .map((definition) => definition.checkoutCommandArgument(trimmed))
       .find((argument) => argument !== null) ?? trimmed;
   if (normalizedInput.length === 0) {
@@ -22,9 +32,7 @@ export function parsePullRequestReference(input: string): string | null {
   }
 
   if (
-    sourceControlClients.definitions.some((definition) =>
-      definition.isChangeRequestReference(normalizedInput),
-    )
+    registry.definitions.some((definition) => definition.isChangeRequestReference(normalizedInput))
   ) {
     return normalizedInput;
   }
@@ -38,14 +46,19 @@ export function parsePullRequestReference(input: string): string | null {
 }
 
 /** The thread project's repository, so a bare number resolves to one of its pull requests. */
-export function pullRequestLinkProject(identity: RepositoryIdentity | null | undefined) {
+export function pullRequestLinkProject(
+  identity: RepositoryIdentity | null | undefined,
+  environmentId?: EnvironmentId,
+) {
   if (!identity) return null;
   const repository =
     identity.displayName ??
     (identity.owner && identity.name ? `${identity.owner}/${identity.name}` : null);
   if (repository === null) return null;
-  const definition = sourceControlClients.get(identity.provider ?? "unknown");
-  const host = sourceControlClients.changeRequestHost(identity, definition.kind);
+  const definition =
+    sourceControlDefinitionForProject(identity, environmentId) ?? UNKNOWN_SOURCE_CONTROL_CLIENT;
+  const host =
+    definition.changeRequestHost?.(identity) ?? projectChangeRequestHost(identity, definition.kind);
   return {
     host,
     repository,
@@ -71,6 +84,7 @@ interface ResolvedLink {
 export function resolveLinkPullRequestInput(
   input: {
     readonly reference: string;
+    readonly environmentId?: EnvironmentId;
     readonly project: {
       readonly host: string;
       readonly repository: string;
@@ -81,12 +95,16 @@ export function resolveLinkPullRequestInput(
   },
   resolve: M = mFallback,
 ): { link: ResolvedLink } | { error: string } | null {
+  const registry =
+    input.environmentId === undefined
+      ? sourceControlClients
+      : sourceControlClientsForEnvironment(input.environmentId);
   const parsed =
-    sourceControlClients.parseChangeRequestUrl(input.reference.trim()) !== null
+    registry.parseChangeRequestUrl(input.reference.trim()) !== null
       ? input.reference.trim()
-      : parsePullRequestReference(input.reference);
+      : parsePullRequestReference(input.reference, registry);
   if (parsed === null) return null;
-  const url = sourceControlClients.parseChangeRequestUrl(parsed)?.link;
+  const url = registry.parseChangeRequestUrl(parsed)?.link;
   if (url !== undefined) {
     if (!input.hasProject({ ...url, url: parsed })) {
       return {
@@ -116,8 +134,7 @@ export function resolveLinkPullRequestInput(
     };
   }
   const webUrl = input.project.webUrl(number);
-  const webReference =
-    webUrl === null ? undefined : sourceControlClients.parseChangeRequestUrl(webUrl)?.link;
+  const webReference = webUrl === null ? undefined : registry.parseChangeRequestUrl(webUrl)?.link;
   if (webUrl === null || webReference === undefined) {
     return {
       error: resolve(

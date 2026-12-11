@@ -92,7 +92,7 @@ export type ThreadPullRequestBadge = {
 export function makeThreadPullRequests(
   registry: Pick<
     SourceControlDefinitionRegistry,
-    "parseChangeRequestUrl" | "canonicalRepositoryKey" | "findByRepositoryKey"
+    "definitions" | "parseChangeRequestUrl" | "canonicalRepositoryKey" | "findByRepositoryKey"
   >,
 ) {
   const parse = (url: string) => registry.parseChangeRequestUrl(url)?.link ?? null;
@@ -153,21 +153,32 @@ export function makeThreadPullRequests(
 
   // Clients re-derive chains and badges on each render, and normalizing parses the
   // link's URL. Both links and their arrays keep identity until a link changes.
-  const normalizedKeys = new WeakMap<ThreadPullRequestKeySource, ThreadPullRequestKey>();
-  const chainsByLinks = new WeakMap<
+  let normalizedKeys = new WeakMap<ThreadPullRequestKeySource, ThreadPullRequestKey>();
+  let chainsByLinks = new WeakMap<
     ReadonlyArray<ThreadPullRequestLink>,
     ReadonlyArray<ThreadPullRequestChain>
   >();
-  const currentByLinks = new WeakMap<
+  let currentByLinks = new WeakMap<
     ReadonlyArray<ThreadPullRequestLink>,
     ThreadCurrentPullRequest | null
   >();
-  const badgeByLinks = new WeakMap<
+  let badgeByLinks = new WeakMap<
     ReadonlyArray<ThreadPullRequestLink>,
     ThreadPullRequestBadge | null
   >();
 
+  let definitions = registry.definitions;
+  function refreshDefinitionCaches() {
+    if (definitions === registry.definitions) return;
+    definitions = registry.definitions;
+    normalizedKeys = new WeakMap();
+    chainsByLinks = new WeakMap();
+    currentByLinks = new WeakMap();
+    badgeByLinks = new WeakMap();
+  }
+
   function normalizedKeyOf(key: ThreadPullRequestKeySource): ThreadPullRequestKey {
+    refreshDefinitionCaches();
     let normalized = normalizedKeys.get(key);
     if (normalized === undefined) {
       normalized = normalizeThreadPullRequestKey(key);
@@ -184,6 +195,7 @@ export function makeThreadPullRequests(
   function resolveThreadCurrentPullRequest(
     links: ReadonlyArray<ThreadPullRequestLink>,
   ): ThreadCurrentPullRequest | null {
+    refreshDefinitionCaches();
     if (currentByLinks.has(links)) return currentByLinks.get(links)!;
     const result = computeThreadCurrentPullRequest(links);
     currentByLinks.set(links, result);
@@ -247,6 +259,7 @@ export function makeThreadPullRequests(
   function resolveThreadPullRequestChains(
     links: ReadonlyArray<ThreadPullRequestLink>,
   ): ReadonlyArray<ThreadPullRequestChain> {
+    refreshDefinitionCaches();
     const cached = chainsByLinks.get(links);
     if (cached !== undefined) return cached;
     const visible = visibleThreadPullRequests(links);
@@ -359,6 +372,7 @@ export function makeThreadPullRequests(
     if (pullRequests === undefined || pullRequests.length === 0) return null;
     // A caller-supplied status reads live state, so only the snapshot-based badge is cacheable.
     if (status !== undefined) return computeThreadPullRequestBadge(pullRequests, status);
+    refreshDefinitionCaches();
     if (badgeByLinks.has(pullRequests)) return badgeByLinks.get(pullRequests)!;
     const badge = computeThreadPullRequestBadge(pullRequests, (link) => link.snapshot);
     badgeByLinks.set(pullRequests, badge);

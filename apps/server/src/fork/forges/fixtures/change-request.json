@@ -1,0 +1,24 @@
+{
+  "number": 42,
+  "title": "Add documentation",
+  "url": "https://forge.example.com/git/a/b/c/changes/42",
+  "state": "open",
+  "source": {
+    "ref": "docs",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "target": {
+    "ref": "main",
+    "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "author": {
+    "login": "dev",
+    "name": null,
+    "avatarUrl": null,
+    "isBot": false
+  },
+  "draft": false,
+  "body": "An example change.",
+  "createdAt": "2026-12-11T00:00:00Z",
+  "updatedAt": "2026-12-11T00:00:00Z"
+}

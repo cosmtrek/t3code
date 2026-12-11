@@ -82,7 +82,10 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { PullRequestStackMenu } from "./PullRequestStackMenu";
 import { pullRequestCompletionScope } from "./PullRequestMarkdownTextarea";
 import { PullRequestChangeBreakdownStat } from "./PullRequestChangeBreakdownStat";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import {
+  sourceControlClients,
+  sourceControlClientsForEnvironment,
+} from "@t3tools/client-runtime/source-control-clients";
 import { PullRequestThreadLinks } from "./PullRequestThreadLinks";
 import { vcsEnvironment } from "~/state/vcs";
 import { RelativeTime } from "~/components/RelativeTime";
@@ -447,8 +450,16 @@ export function PullRequestDetailPanel({
   const reference = internPullRequestReference(
     resolvePullRequestReference(requestedReference, repositoryIdentity, supportsThreadPullRequests),
   );
-  const loadingCheckoutCommand = loadingPullRequestCheckoutCommand(reference, repositoryIdentity);
-  const referenceHost = pullRequestReferenceHostTarget(reference, repositoryIdentity);
+  const loadingCheckoutCommand = loadingPullRequestCheckoutCommand(
+    reference,
+    repositoryIdentity,
+    environmentId,
+  );
+  const referenceHost = pullRequestReferenceHostTarget(
+    reference,
+    repositoryIdentity,
+    environmentId,
+  );
   const unavailableHostUrl = referenceHost.url;
   const matchingListEntry =
     listEntry?.projectId === reference.projectId &&
@@ -754,7 +765,9 @@ export function PullRequestDetailPanel({
         handoffSummary.number,
         handoffSummary.headBranch,
         detail?.headRepositoryNameWithOwner,
-        sourceControlClients.parseChangeRequestUrl(handoffSummary.url)?.link.repositoryUrl ?? null,
+        sourceControlClientsForEnvironment(environmentId).parseChangeRequestUrl(handoffSummary.url)
+          ?.link.repositoryUrl ?? null,
+        environmentId,
       )
     : loadingCheckoutCommand;
   const branchRefsQuery = useEnvironmentQuery(

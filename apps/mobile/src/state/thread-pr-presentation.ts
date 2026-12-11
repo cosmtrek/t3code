@@ -355,6 +355,7 @@ export function resolveThreadPrSource(
   /** False until the server config loads; the stored references serve until then. */
   supportsSnapshots: boolean,
   resolve: MessageResolver = m,
+  _descriptorRevision?: number,
 ) {
   const linkedPresentation = supportsSnapshots
     ? presentThreadLinkedPullRequests(thread.pullRequests, resolve)
