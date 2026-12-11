@@ -13,6 +13,7 @@ import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 
 import { withoutParentSpan } from "../serverActivation.ts";
+import { externalDriverRevision } from "../sourceControl/builtInDrivers.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 
@@ -268,9 +269,20 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
     }).pipe(Effect.withSpan("ProjectEnrichmentService.requestLane"));
   });
 
+  let seenExternalRevision = externalDriverRevision();
+  const syncExternalRevision = Effect.suspend(() => {
+    const currentExternalRevision = externalDriverRevision();
+    if (seenExternalRevision === currentExternalRevision) return Effect.void;
+    seenExternalRevision = currentExternalRevision;
+    lookupsInFlight.clear();
+    lastRepositoryIdentities.clear();
+    return Cache.invalidateAll(repositoryIdentityCache);
+  });
+
   // peek/request/getAvailable run per project on every shell read, inside the caller's span; own spans were ~0ms noise.
   const peek: ProjectEnrichmentService["Service"]["peek"] = Effect.fnUntraced(
     function* (workspaceRoot) {
+      yield* syncExternalRevision;
       const [repositoryIdentity, faviconPath] = yield* Effect.all(
         [
           Cache.getSuccess(repositoryIdentityCache, workspaceRoot),
@@ -291,6 +303,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
 
   const request: ProjectEnrichmentService["Service"]["request"] = Effect.fnUntraced(
     function* (workspaceRoot) {
+      yield* syncExternalRevision;
       const [hasRepositoryIdentity, hasFaviconPath] = yield* Effect.all(
         [Cache.has(repositoryIdentityCache, workspaceRoot), Cache.has(faviconCache, workspaceRoot)],
         { concurrency: "unbounded" },
@@ -317,6 +330,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
 
   const readRepositoryIdentity: ProjectEnrichmentService["Service"]["readRepositoryIdentity"] =
     Effect.fn("ProjectEnrichmentService.readRepositoryIdentity")(function* (workspaceRoot) {
+      yield* syncExternalRevision;
       const resolved = yield* Cache.get(repositoryIdentityCache, workspaceRoot);
       return Exit.isSuccess(resolved) ? resolved.value : null;
     });

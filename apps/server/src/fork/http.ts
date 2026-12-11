@@ -9,6 +9,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  AuthProvidersManageScope,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
@@ -31,6 +32,14 @@ import * as Bots from "./bot/operations.ts";
 import { BotOperationError, BotRejection, describeBotError } from "./bot/errors.ts";
 import { isChannelConfigError } from "./channels/config.ts";
 import { isAdapterRequestError, isChannelUnavailableError, type HubEvent } from "./channels/hub.ts";
+import {
+  ForgeConfigEntry,
+  ForgeConfigError,
+  ForgeIdInput,
+  ForgeSaveInput,
+  ForgeSimulateInput,
+} from "./forges/config.ts";
+import { ForgeHub, type ForgeEvent } from "./forges/hub.ts";
 import { InboxRuntime, type InboxRuntimeShape } from "./inbox/InboxRuntime.ts";
 import * as Artifacts from "./inbox/artifacts.ts";
 import * as Inbox from "./inbox/operations.ts";
@@ -38,6 +47,7 @@ import type * as BotStore from "./bot/store.ts";
 import type * as InboxStore from "./inbox/store.ts";
 
 const FORK_ROUTE_PREFIX = "/api/fork";
+const FORGES = `${FORK_ROUTE_PREFIX}/forges`;
 const CHANNELS = `${FORK_ROUTE_PREFIX}/channels`;
 const INBOX = `${FORK_ROUTE_PREFIX}/inbox`;
 const BOTS = `${FORK_ROUTE_PREFIX}/bots`;
@@ -145,6 +155,14 @@ export const botErrorResponse = (error: BotRejection | BotOperationError) => {
   }
 };
 
+const forgeErrors = {
+  invalid: { status: 400, detail: "Send a valid forge configuration or request." },
+  "not-found": { status: 404, detail: "The forge instance was not found." },
+  conflict: { status: 409, detail: "A forge instance already uses this id." },
+  managed: { status: 403, detail: "A managed policy locks provider configuration." },
+  storage: { status: 500, detail: "The forge configuration could not be saved." },
+} as const;
+
 const forkErrorHandlers = {
   ForkRequestError: (error: ForkRequestError) => Effect.succeed(errorResponse(error)),
   BotRejection: (error: BotRejection) => Effect.succeed(botErrorResponse(error)),
@@ -234,6 +252,7 @@ export const makeRoute =
     handle: Effect.Effect<
       A,
       | ForkRequestError
+      | ForgeConfigError
       | BotRejection
       | BotOperationError
       | Inbox.InboxContextError
@@ -263,7 +282,16 @@ export const makeRoute =
                 ? okRevalidated(value, request.headers["if-none-match"])
                 : ok(value),
           ),
-          Effect.catchTags(forkErrorHandlers),
+          Effect.catchTags({
+            ...forkErrorHandlers,
+            ForgeConfigError: (error: ForgeConfigError) =>
+              Effect.succeed(
+                errorResponse({
+                  ...forgeErrors[error.reason],
+                  code: error.reason,
+                }),
+              ),
+          }),
         );
       }),
     );
@@ -276,19 +304,33 @@ const channelIdOf = (input: unknown) =>
       );
 
 /** One stream for every fork view: inbox and channel changes, and which bot changed. */
-const eventsRoute = (runtime: InboxRuntimeShape, bots: BotRuntime["Service"]) =>
+const eventsRoute = (
+  runtime: InboxRuntimeShape,
+  bots: BotRuntime["Service"],
+  forges?: ForgeHub["Service"],
+) =>
   HttpRouter.add(
     "GET",
     `${INBOX}/events`,
     Effect.gen(function* () {
       yield* authenticateMediaRequest(AuthOrchestrationReadScope);
-      const events = Stream.callback<HubEvent | BotEvent>((queue) =>
+      const events = Stream.callback<HubEvent | BotEvent | ForgeEvent>((queue) =>
         Effect.acquireRelease(
           Effect.gen(function* () {
-            const offer = (event: HubEvent | BotEvent) => Queue.offerUnsafe(queue, event);
+            const offer = (event: HubEvent | BotEvent | ForgeEvent) =>
+              Queue.offerUnsafe(queue, event);
             const stopInbox = yield* runtime.subscribe(offer);
             const stopBots = bots.subscribe(offer);
-            return stopInbox.pipe(Effect.andThen(Effect.sync(stopBots)));
+            const stopForges = forges?.subscribe(offer);
+            if (forges !== undefined) offer({ type: "forges" });
+            return stopInbox.pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  stopBots();
+                  stopForges?.();
+                }),
+              ),
+            );
           }),
           (unsubscribe) => unsubscribe,
         ),
@@ -358,12 +400,61 @@ const mediaRoute = (route: ReturnType<typeof makeRoute>, inbox: Inbox.InboxOpera
     }),
   );
 
+const forgeBody = <S extends Schema.ConstraintDecoder<unknown>>(schema: S) => {
+  const decode = Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" });
+  return body.pipe(
+    Effect.flatMap(decode),
+    Effect.catchTags({
+      SchemaError: (cause) => new ForgeConfigError({ reason: "invalid", cause }),
+    }),
+  );
+};
+
+const forgeRoutes = (route: ReturnType<typeof makeRoute>, forges: ForgeHub["Service"]) =>
+  Layer.mergeAll(
+    route("GET", FORGES, AuthProvidersManageScope, forges.list().pipe(Effect.map(ok))),
+    route("GET", `${FORGES}/descriptors`, AuthOrchestrationReadScope, forges.descriptors()),
+    route(
+      "POST",
+      `${FORGES}/save`,
+      AuthProvidersManageScope,
+      forgeBody(ForgeSaveInput).pipe(
+        Effect.flatMap(({ forge, create }) => forges.save(forge, create === true)),
+      ),
+    ),
+    route(
+      "POST",
+      `${FORGES}/remove`,
+      AuthProvidersManageScope,
+      forgeBody(ForgeIdInput).pipe(Effect.flatMap(({ instanceId }) => forges.remove(instanceId))),
+    ),
+    route(
+      "POST",
+      `${FORGES}/test`,
+      AuthProvidersManageScope,
+      forgeBody(ForgeIdInput).pipe(Effect.flatMap(({ instanceId }) => forges.test(instanceId))),
+    ),
+    route(
+      "POST",
+      `${FORGES}/probe`,
+      AuthProvidersManageScope,
+      forgeBody(ForgeConfigEntry).pipe(Effect.flatMap(forges.probe)),
+    ),
+    route(
+      "POST",
+      `${FORGES}/simulate`,
+      AuthProvidersManageScope,
+      forgeBody(ForgeSimulateInput).pipe(Effect.flatMap(({ state }) => forges.simulate(state))),
+    ),
+  );
+
 const routes = (
   bot: Bots.BotOperations["Service"],
   inbox: Inbox.InboxOperations["Service"],
   runtime: InboxRuntimeShape,
   bots: BotRuntime["Service"],
   contextFiles: Artifacts.Artifacts["Service"],
+  forges?: ForgeHub["Service"],
 ) => {
   const route = makeRoute(runtime, bots, contextFiles);
   return Layer.mergeAll(
@@ -628,18 +719,24 @@ const routes = (
         }),
       ),
     ),
-    eventsRoute(runtime, bots),
+    eventsRoute(runtime, bots, forges),
+    forges === undefined ? Layer.empty : forgeRoutes(route, forges),
   );
 };
 
-export const routesLayer = Layer.unwrap(
-  Effect.gen(function* () {
-    return routes(
-      yield* Bots.BotOperations,
-      yield* Inbox.InboxOperations,
-      yield* InboxRuntime,
-      yield* BotRuntime,
-      yield* Artifacts.Artifacts,
-    );
-  }),
-).pipe(Layer.provide(Layer.merge(Inbox.layer, Bots.layer)));
+const makeRoutesLayer = (forges?: ForgeHub["Service"]) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      return routes(
+        yield* Bots.BotOperations,
+        yield* Inbox.InboxOperations,
+        yield* InboxRuntime,
+        yield* BotRuntime,
+        yield* Artifacts.Artifacts,
+        forges,
+      );
+    }),
+  ).pipe(Layer.provide(Layer.merge(Inbox.layer, Bots.layer)));
+
+export const routesLayer = makeRoutesLayer();
+export const routesWithForgesLayer = Layer.unwrap(Effect.map(ForgeHub, makeRoutesLayer));

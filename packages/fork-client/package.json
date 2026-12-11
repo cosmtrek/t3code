@@ -3,6 +3,18 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./forges": {
+      "types": "./src/forges/index.ts",
+      "import": "./src/forges/index.ts"
+    },
+    "./forges/sync": {
+      "types": "./src/forges/sync.ts",
+      "import": "./src/forges/sync.ts"
+    },
+    "./forges/admin": {
+      "types": "./src/forges/admin.ts",
+      "import": "./src/forges/admin.ts"
+    },
     "./bots": {
       "types": "./src/bots.ts",
       "import": "./src/bots.ts"
@@ -35,6 +47,7 @@
   "dependencies": {
     "@t3tools/contracts": "workspace:*",
     "@t3tools/shared": "workspace:*",
+    "@t3tools/source-control-core": "workspace:*",
     "effect": "catalog:",
     "react": "catalog:"
   },

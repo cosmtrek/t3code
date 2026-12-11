@@ -7,7 +7,13 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { buildExternalSourceControlDefinition } from "@t3tools/fork-client/forges";
+import type { SourceControlDriverInstance } from "@t3tools/source-control-core/server/driver";
+import * as Layer from "effect/Layer";
 import * as ProcessRunner from "../processRunner.ts";
+import { registerExternalDrivers } from "../sourceControl/builtInDrivers.ts";
+import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
+import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 
 const normalizePathSeparators = (value: string) => value.replaceAll("\\", "/");
@@ -297,5 +303,73 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       expect(identity?.owner).toBe("T3Tools");
       expect(identity?.name).toBe("t3code");
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
+  it.effect(
+    "invalidates cached unknown repository identities when an external forge is enabled later",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-external-forge-",
+        });
+
+        yield* git(cwd, ["init"]);
+        yield* git(cwd, ["remote", "add", "origin", "git@git.example.com:Platform/service.git"]);
+
+        const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+        const before = yield* enrichment.readRepositoryIdentity(cwd);
+        expect(before?.provider).toBe("unknown");
+        expect(before?.canonicalKey).toBe("git.example.com/platform/service");
+
+        const registration = registerExternalDrivers("repository-identity-test");
+        try {
+          const definition = buildExternalSourceControlDefinition({
+            instanceId: "demo",
+            label: "Example Forge",
+            webAuthorities: ["forge.example.com"] as const,
+            sshAuthorities: ["git.example.com"] as const,
+            basePath: "/git",
+            defaultCloneTransport: "ssh",
+            repositoryPathHint: "group/repo",
+            terminology: {
+              shortLabel: "MR",
+              shortLabelWithArticle: "an MR",
+              singular: "merge request",
+              plural: "merge requests",
+            },
+            routes: { changeRequestPaths: ["/{repo}/changes/{number}"] as const },
+            actions: [],
+          });
+          registration.update([
+            {
+              definition,
+              instance: {
+                sourceControl: { kind: definition.kind } as never,
+                discovery: {} as never,
+                pullRequests: null,
+              } satisfies SourceControlDriverInstance,
+            },
+          ]);
+
+          const after = yield* enrichment.readRepositoryIdentity(cwd);
+          expect(after?.provider).toBe("ext-demo");
+          expect(after?.canonicalKey).toBe("forge.example.com/platform/service");
+        } finally {
+          registration.clear();
+        }
+      }).pipe(
+        Effect.provide(
+          ProjectEnrichmentService.layer.pipe(
+            Layer.provideMerge(RepositoryIdentityResolver.layer),
+            Layer.provideMerge(
+              Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+                resolvePath: () => Effect.succeed(null),
+                invalidate: () => Effect.void,
+              }),
+            ),
+          ),
+        ),
+      ),
   );
 });
