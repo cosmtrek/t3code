@@ -75,7 +75,7 @@ import { environmentThreadShells } from "../../state/threads";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { CreateBotDialog, rememberBot } from "../bot/BotsPage";
 import { forkRequest } from "../forkApiAccess";
-import { SIDEBAR_STATUS, StatusLabel } from "../inbox/DelegationPane";
+import { SIDEBAR_STATUS, StatusLabel } from "../inbox/followUpStatus";
 import { NEEDS_YOU_STATUSES, agoLabel, lastMessageLine, minuteToMs } from "../inbox/inboxView";
 import { useInboxOverviews } from "../inbox/useInboxOverviews";
 import { UnreadCount } from "../presentation";

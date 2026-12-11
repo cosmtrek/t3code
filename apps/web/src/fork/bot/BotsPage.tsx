@@ -145,7 +145,7 @@ import { isTerminalFocused } from "../../lib/terminalFocus";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import { forkRequest } from "../forkApiAccess";
 import { DelegateModelPicker } from "../inbox/DelegateDialog";
-import { SIDEBAR_STATUS } from "../inbox/DelegationPane";
+import { SIDEBAR_STATUS } from "../inbox/followUpStatus";
 import { IconAction } from "../inbox/IconAction";
 import { Collapsed, useShownRows } from "../ui/disclosure";
 import { CARD, CARD_ROW, PILL, SURFACE } from "../ui/styles";
@@ -258,6 +258,7 @@ export function BotsPage() {
             key={environment.environmentId}
             environmentId={environment.environmentId}
             botId={search.botId ?? readStored(BOT_STORAGE_KEY)}
+            explicitBotId={search.botId ?? null}
           />
         ) : (
           <>
@@ -298,15 +299,23 @@ function BotsEmpty({
 function EnvironmentBots({
   environmentId,
   botId,
+  explicitBotId,
 }: {
   readonly environmentId: EnvironmentId;
   readonly botId: string | null;
+  readonly explicitBotId: string | null;
 }) {
   const navigate = useNavigate();
   const listing = useBotListing(environmentId);
   const [creating, setCreating] = useState(false);
   const bots = listing.data?.bots ?? [];
-  const bot = bots.find((candidate) => candidate.id === botId) ?? bots[0] ?? null;
+  const requestedMissing =
+    explicitBotId !== null &&
+    listing.data !== null &&
+    !bots.some((candidate) => candidate.id === explicitBotId);
+  const bot = requestedMissing
+    ? null
+    : (bots.find((candidate) => candidate.id === botId) ?? bots[0] ?? null);
   const unsupported = listing.error?.status === 404;
 
   if (bot) {
@@ -320,6 +329,7 @@ function EnvironmentBots({
       </div>
     );
   }
+  const fallbackBot = bots[0] ?? null;
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <PaneHeader edge="list">
@@ -336,6 +346,28 @@ function EnvironmentBots({
         />
       ) : listing.error ? (
         <BotsEmpty title="Bots could not load" description={listing.error.message} />
+      ) : requestedMissing ? (
+        <BotsEmpty
+          title="Bot not found"
+          description="This bot is no longer available in this environment."
+        >
+          {fallbackBot ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                rememberBot(environmentId, fallbackBot.id);
+                void navigate({
+                  to: "/bots",
+                  search: { environmentId, botId: fallbackBot.id },
+                  replace: true,
+                });
+              }}
+            >
+              Open {fallbackBot.name}
+            </Button>
+          ) : null}
+        </BotsEmpty>
       ) : (
         <BotsEmpty
           title="No bots yet"

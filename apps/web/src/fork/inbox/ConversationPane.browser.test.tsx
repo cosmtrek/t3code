@@ -59,7 +59,7 @@ vi.mock(import("../forkApiAccess"), async (original) => ({
     return earlierPage.current;
   }) as never,
 }));
-vi.mock(import("./DelegationPane"), async (original) => ({
+vi.mock(import("./followUpStatus"), async (original) => ({
   ...(await original()),
 }));
 
@@ -80,22 +80,21 @@ const pane = (
   shown: InboxConversation,
   delegations: ReadonlyArray<InboxDelegation> = [],
   onDelegate: ConversationPaneHandlers["onDelegate"] = () => {},
-  onSelectDelegation: ConversationPaneHandlers["onSelectDelegation"] = () => {},
+  onOpenDelegation: ConversationPaneHandlers["onOpenDelegation"] = () => {},
+  onSettleDelegation: ConversationPaneHandlers["onSettleDelegation"] = async () => {},
 ) => (
   <ConversationPane
     environmentId={EnvironmentId.make("env")}
     conversation={shown}
     delegations={delegations}
-    selectedDelegationId={null}
-    onCloseDelegation={() => {}}
     focus={null}
     newSince={null}
     readOnly={false}
     capabilities={["mentions", "quotes"]}
     handlers={{
       onBack: () => {},
-
-      onSelectDelegation,
+      onOpenDelegation,
+      onSettleDelegation,
       onDelegate,
       onEngage: () => {},
     }}
@@ -246,18 +245,37 @@ describe("ConversationPane follow-ups", () => {
     await expect.element(browserPage.getByRole("menu")).not.toBeInTheDocument();
   });
 
+  const agentThread = {
+    threadId: "t1",
+    projectId: "p1",
+    title: "Fix CORS 502",
+    status: "idle",
+    runCompletedAt: null,
+    createdAt: message.createdAt,
+    detachedAt: null,
+  } as const;
+
   it.each([
-    ["Bot", handoff, "Ops: Working"],
-    ["Agent", { ...handoff, handler: null }, "Delegation: Delegated"],
+    ["Bot", handoff, "Ops: Working", "Open in Ops", "/bots?environmentId=env&botId=primary"],
+    [
+      "Agent",
+      { ...handoff, handler: null, thread: agentThread },
+      "Fix CORS 502: Delegated",
+      "Open thread",
+      "/env/t1",
+    ],
   ] as const)(
-    "opens an existing %s follow-up from the hover control",
-    async (_kind, followUp, marker) => {
-      const onSelect = vi.fn();
-      await using screen = await render(pane(conversation, [followUp], undefined, onSelect));
-      await expect.element(screen.getByRole("button", { name: marker })).toBeVisible();
+    "links an existing %s follow-up from both the marker and hover toolbar",
+    async (_kind, followUp, marker, toolbarLabel, href) => {
+      const onOpen = vi.fn();
+      await using screen = await render(pane(conversation, [followUp], undefined, onOpen));
+      const markerLink = screen.getByRole("link", { name: marker });
+      await expect.element(markerLink).toHaveAttribute("href", href);
       await screen.getByText(message.text).hover();
-      await screen.getByRole("button", { name: "Open follow-up" }).click();
-      expect(onSelect).toHaveBeenCalledWith(followUp);
+      const toolbarLink = screen.getByRole("link", { name: toolbarLabel });
+      await expect.element(toolbarLink).toHaveAttribute("href", href);
+      await toolbarLink.click();
+      expect(onOpen).toHaveBeenCalledWith(followUp);
     },
   );
 
@@ -272,15 +290,15 @@ describe("ConversationPane follow-ups", () => {
       ...handoff,
       id: "agent-follow-up",
       handler: null,
-
+      thread: agentThread,
       createdAt: "2026-11-30T10:01:00.000Z",
     } satisfies InboxDelegation;
     pages.current = { ...page, messages: [reacted] };
-    const onSelect = vi.fn();
+    const onOpen = vi.fn();
     try {
-      await using screen = await render(pane(conversation, [handoff, agent], undefined, onSelect));
-      const bot = screen.getByRole("button", { name: "Ops: Working" });
-      const agentMarker = screen.getByRole("button", { name: "Delegation: Delegated" });
+      await using screen = await render(pane(conversation, [handoff, agent], undefined, onOpen));
+      const bot = screen.getByRole("link", { name: "Ops: Working" });
+      const agentMarker = screen.getByRole("link", { name: "Fix CORS 502: Delegated" });
       const reactions = screen.getByRole("list", { name: "Reactions" });
       await expect.element(bot).toBeVisible();
       await expect.element(reactions).toHaveTextContent("👍Bo, Cy");
@@ -290,7 +308,7 @@ describe("ConversationPane follow-ups", () => {
       // Reactions sit in their own row below the message text.
       expect(row.contains(screen.getByText("Which one?").element())).toBe(false);
       await agentMarker.click();
-      expect(onSelect).toHaveBeenCalledWith(agent);
+      expect(onOpen).toHaveBeenCalledWith(agent);
     } finally {
       pages.current = page;
     }
