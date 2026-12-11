@@ -1,5 +1,10 @@
 import { builtInSourceControlDefinitions } from "@t3tools/source-control-definitions/registry";
-export const sourceControlDefinitions = builtInSourceControlDefinitions;
+import { createOverlaySourceControlRegistry } from "@t3tools/fork-client/forges";
+
+export const externalSourceControlDefinitions = createOverlaySourceControlRegistry(
+  builtInSourceControlDefinitions,
+);
+export const sourceControlDefinitions = externalSourceControlDefinitions.registry;
 
 /** A host CLI command that merges or closes a change request, such as `gh pr merge`. */
 export const isChangeRequestCloseCommand = (command: string) =>
@@ -21,6 +26,37 @@ const NAMED_CHANGE_REQUEST = /^(?:--id=)?#?(\d+)$|^(?!-)\S*\/(?:pulls?|merge_req
 // `"gh pr merge --body \"it's done"'!"'`, so the words are read from the script the shell gets.
 const SHELL_WRAPPER = /^\S+ -l?c ((?:"(?:\\[\s\S]|[^"\\])*"|'[^']*')+)$/u;
 
+const CLOSE_OPTIONS_WITH_VALUE = new Set([
+  "--body",
+  "--body-file",
+  "--subject",
+  "--message",
+  "--repo",
+  "--match-head-commit",
+  "--merge-commit-message",
+  "--squash-commit-message",
+  "--status",
+  "-R",
+  "-m",
+  "-F",
+]);
+
+function changeRequestNumberInArgument(
+  word: string,
+  definition: (typeof sourceControlDefinitions.definitions)[number],
+): number | undefined {
+  let link = null;
+  if (/^https?:\/\//iu.test(word)) {
+    try {
+      link = definition.parseChangeRequestUrl(new URL(word));
+    } catch {}
+  }
+  if (link !== null) return link.number;
+  const [, number, urlNumber] = NAMED_CHANGE_REQUEST.exec(word) ?? [];
+  const target = number ?? urlNumber;
+  return target === undefined ? undefined : Number(target);
+}
+
 /**
  * The change request numbers a merge or close command names, or "any" when one names none, as a
  * bare `gh pr merge` on the checked-out branch or `gh stack merge` does.
@@ -35,13 +71,17 @@ export function changeRequestsClosedBy(input: string): ReadonlySet<number> | "an
           ([, double, single]) => double?.replace(/\\([\\"$`])/gu, "$1") ?? single,
         ).join("");
   const named = new Set<number>();
-  for (const { changeRequestCloseCommand: close } of sourceControlDefinitions.definitions) {
+  let explicitTarget = false;
+  for (const definition of sourceControlDefinitions.definitions) {
+    const close = definition.changeRequestCloseCommand;
     if (close === undefined) continue;
     for (const match of command.matchAll(new RegExp(close.source, `${close.flags}g`))) {
       // From the match's start, since Azure's match runs through `--id` to `--status`.
       const args = command.slice(match.index).split(/[;&|\n]/u, 1)[0] ?? "";
       // Every host's merge and close takes one change request, so any later one is option text.
-      let target: string | undefined;
+      let target: number | undefined;
+      let skipValue = false;
+      let hasArgument = false;
       let end = -1;
       for (const { 0: fragment, 1: double, 2: single, 3: bare, index } of args.matchAll(
         SHELL_WORD,
@@ -53,13 +93,22 @@ export function changeRequestsClosedBy(input: string): ReadonlySet<number> | "an
         // A comment ends the command.
         if (bare !== undefined && /^#(?!\d+$)/u.test(bare)) break;
         const word = double ?? single ?? bare?.replace(/\\([\s\S])|["']/gu, "$1") ?? "";
-        const [, number, url] = NAMED_CHANGE_REQUEST.exec(word) ?? [];
-        target = number ?? url;
+        if (skipValue) {
+          skipValue = false;
+          continue;
+        }
+        if (CLOSE_OPTIONS_WITH_VALUE.has(word)) {
+          skipValue = true;
+          continue;
+        }
+        target = changeRequestNumberInArgument(word, definition);
         if (target !== undefined) break;
+        if (index >= match[0].length && !word.startsWith("-")) hasArgument = true;
       }
-      if (target === undefined) return "any";
-      named.add(Number(target));
+      if (target === undefined && !hasArgument) return "any";
+      explicitTarget = true;
+      if (target !== undefined) named.add(target);
     }
   }
-  return named.size === 0 ? "any" : named;
+  return explicitTarget ? named : "any";
 }

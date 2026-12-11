@@ -36,6 +36,25 @@ const SEAM_FILES = [
   "apps/web/src/components/settings/SettingsSidebarNav.tsx",
   "apps/web/src/components/Sidebar.tsx",
   "apps/web/src/routeTree.gen.ts",
+  "apps/server/src/sourceControl/builtInDrivers.ts",
+  "apps/server/src/sourceControl/sourceControlDefinitions.ts",
+  "apps/server/src/sourceControl/SourceControlProviderRegistry.ts",
+  "packages/client-runtime/src/sourceControlClients.ts",
+  "packages/client-runtime/src/changeRequestLinks.ts",
+  "packages/client-runtime/src/pullRequestLinkInput.ts",
+  "packages/client-runtime/src/issueLinks.ts",
+  "apps/server/src/orchestration-v2/PullRequestSyncReactor.ts",
+  "packages/client-runtime/src/operations/projects.ts",
+  "packages/source-control-core/src/shared/threadPullRequests.ts",
+  "apps/server/src/project/RepositoryIdentityResolver.ts",
+  "apps/server/src/project/ProjectEnrichmentService.ts",
+  "apps/web/src/state/pullRequests.ts",
+  "apps/web/src/components/pullRequest/LinkPullRequestDialog.tsx",
+  "apps/web/src/components/pullRequest/pullRequestDetail.logic.ts",
+  "apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx",
+  "apps/mobile-nitro/src/features/thread/ThreadPullRequestsScreen.tsx",
+  "apps/mobile/src/features/threads/useLinkedPullRequestActions.ts",
+  "apps/mobile/src/state/use-thread-pr.ts",
   "package.json",
 ];
 
@@ -58,6 +77,11 @@ const OUR_ROUTES = [
     fullPath: "/settings/channels",
     file: "_chat.settings.channels",
     importName: "ChatSettingsChannelsRouteImport",
+  },
+  {
+    fullPath: "/settings/forges",
+    file: "_chat.settings.forges",
+    importName: "ChatSettingsForgesRouteImport",
   },
 ] as const;
 
@@ -116,6 +140,181 @@ const seams: ReadonlyArray<Check> = [
       text.includes("../fork/channels/ChannelsSettingsPanel") &&
       quoted("/_chat/settings/channels").test(text),
     fix: 'Restore the thin route: createFileRoute("/_chat/settings/channels") with the panel.',
+  },
+  {
+    name: "The /settings/forges route renders the panel and is registered",
+    file: "apps/web/src/routes/_chat.settings.forges.tsx",
+    ok: (text) =>
+      text.includes("../fork/forges/ForgesSettingsPanel") &&
+      quoted("/_chat/settings/forges").test(text),
+    fix: 'Restore the thin route: createFileRoute("/_chat/settings/forges") with ForgesSettingsPanel.',
+  },
+  {
+    name: "The Forges settings route is in the fork registry",
+    file: "apps/web/src/fork/registry.ts",
+    ok: (text) =>
+      quoted("/settings/forges").test(
+        between(text, "FORK_SETTINGS_NAV_PATHS", "FORK_SETTINGS_ICONS"),
+      ),
+    fix: "Register Forges in FORK_SETTINGS_NAV_PATHS.",
+  },
+  {
+    name: "Server source control definitions expose the external overlay",
+    file: "apps/server/src/sourceControl/sourceControlDefinitions.ts",
+    ok: (text) =>
+      /createOverlaySourceControlRegistry\(\s*builtInSourceControlDefinitions/.test(text) &&
+      text.includes("externalSourceControlDefinitions.registry"),
+    fix: "Expose the fork overlay over the built-in definitions.",
+  },
+  {
+    name: "Driver lookup and kinds remain live after ForgeHub registration",
+    file: "apps/server/src/sourceControl/builtInDrivers.ts",
+    ok: (text) =>
+      [
+        "registerExternalDrivers",
+        "get kinds()",
+        "externalInstances().get",
+        "externalInstances().values()",
+        "externalSourceControlDefinitions.update",
+      ].every((part) => text.includes(part)),
+    fix: "Restore the module-level ForgeHub registry and dynamic lookups.",
+  },
+  {
+    name: "Server provider caches follow external driver revisions",
+    file: "apps/server/src/sourceControl/SourceControlProviderRegistry.ts",
+    ok: (text) => {
+      const refresh = between(text, "const refreshExternalRouting =", "const resolveHandle:");
+      return (
+        [
+          "externalDriverRevision",
+          "Cache.invalidateAll(providerContextCache)",
+          "Cache.invalidateAll(unknownRemoteCache)",
+        ].every((part) => refresh.includes(part)) && text.includes("refreshExternalRouting.pipe(")
+      );
+    },
+    fix: "Invalidate both provider context caches before resolving a handle after a registry revision.",
+  },
+  {
+    name: "Client definitions can be updated and cleared per environment",
+    file: "packages/client-runtime/src/sourceControlClients.ts",
+    ok: (text) =>
+      [
+        "createOverlaySourceControlRegistry(builtInSourceControlDefinitions)",
+        "overlay.registry",
+        "overlay.update(environmentId",
+        "overlay.clear(environmentId)",
+      ].every((part) => text.includes(part)),
+    fix: "Restore the scoped client Forge overlay and its update and clear entry points.",
+  },
+  {
+    name: "Change request link routing uses the target environment's definitions",
+    file: "packages/client-runtime/src/changeRequestLinks.ts",
+    ok: (text) =>
+      text.includes("sourceControlClientsForEnvironment(project.environmentId)") &&
+      text.includes("sourceControlClientsForEnvironment(environmentId)"),
+    fix: "Keep URL and project matching scoped when the environment is known.",
+  },
+  {
+    name: "Thread pull request caches refresh together when definitions change",
+    file: "packages/source-control-core/src/shared/threadPullRequests.ts",
+    ok: (text) => {
+      const refresh = between(
+        text,
+        "function refreshDefinitionCaches()",
+        "function normalizedKeyOf",
+      );
+      return (
+        refresh.includes("registry.definitions") &&
+        ["normalizedKeys", "chainsByLinks", "currentByLinks", "badgeByLinks"].every((name) =>
+          refresh.includes(`${name} = new WeakMap()`),
+        )
+      );
+    },
+    fix: "Rotate every thread pull request cache on a definition change.",
+  },
+  {
+    name: "Project clone source choices read current source control definitions",
+    file: "packages/client-runtime/src/operations/projects.ts",
+    ok: (text) =>
+      !text.includes("const ADD_PROJECT_REMOTE_PROVIDER_SOURCES") &&
+      text.includes("sourceControlClients.definitions"),
+    fix: "Read definitions in the source choices function, where the active registry is available.",
+  },
+  {
+    name: "Web and desktop sync Forge descriptors from the unconditional sidebar hook",
+    file: "apps/web/src/fork/sidebar/ForkSidebarGroups.tsx",
+    ok: (text) =>
+      between(text, "export function useBotSidebar(", "type GroupDot").includes(
+        "useForgeDescriptorSync();",
+      ),
+    fix: "Keep Forge descriptor subscriptions in useBotSidebar during thread searches.",
+  },
+  {
+    name: "Mobile follows external Forge descriptors even with an empty thread list",
+    file: "apps/mobile/src/fork/bots/botListings.ts",
+    ok: (text) =>
+      between(
+        text,
+        "export function useBotListings()",
+        "export function useWithoutBotWorkThreads",
+      ).includes("useForgeDescriptorSync();") &&
+      between(text, "export function useWithoutBotWorkThreads", "interface ThreadLike").includes(
+        "useBotListings()",
+      ),
+    fix: "Keep the Forge sync in useBotListings, which the home and navigation hooks call.",
+  },
+  {
+    name: "pullRequestLinkProject scopes external Forge definitions per environment",
+    file: "packages/client-runtime/src/pullRequestLinkInput.ts",
+    ok: (text) => text.includes("sourceControlDefinitionForProject(identity, environmentId)"),
+    fix: "Resolve the thread project's definition via sourceControlDefinitionForProject(identity, environmentId).",
+  },
+  {
+    name: "External create commands are read when the reactor inspects shell output",
+    file: "apps/server/src/orchestration-v2/PullRequestSyncReactor.ts",
+    ok: (text) =>
+      /const createCommands = \(\) =>\s*sourceControlDefinitions\.definitions/u.test(text) &&
+      between(
+        text,
+        "export function changeRequestsCreatedBy(",
+        "const isPullRequestProviderError",
+      ).includes("createCommands()"),
+    fix: "Read the active definitions when evaluating a create command.",
+  },
+  {
+    name: "Pasted and generated change-request links use the target environment",
+    file: "packages/client-runtime/src/pullRequestLinkInput.ts",
+    ok: (text) => text.includes("sourceControlClientsForEnvironment(input.environmentId)"),
+    fix: "Pass the target environment through link validation.",
+  },
+  {
+    name: "Issue link bindings use the project environment and descriptor revision",
+    file: "packages/client-runtime/src/issueLinks.ts",
+    ok: (text) =>
+      text.includes("sourceControlClientsForEnvironment(project.environmentId)") &&
+      text.includes("externalForgeRevisionForEnvironment(environmentId)"),
+    fix: "Resolve project issue bindings against the environment's current definitions.",
+  },
+  {
+    name: "The web PR detail panel passes its environment to both checkout commands",
+    file: "apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx",
+    ok: (text) =>
+      /loadingPullRequestCheckoutCommand\(\s*reference,\s*repositoryIdentity,\s*environmentId/u.test(
+        text,
+      ) && /pullRequestCheckoutCommand\([\s\S]*?\benvironmentId,\s*\)/u.test(text),
+    fix: "Pass the panel's environment to loaded and loading checkout commands.",
+  },
+  {
+    name: "RepositoryIdentityResolver and ProjectEnrichmentService invalidate on external Forge changes",
+    file: "apps/server/src/project/RepositoryIdentityResolver.ts",
+    ok: (text) => text.includes("externalDriverRevision()"),
+    fix: "Invalidate cached repository identities whenever externalDriverRevision() advances.",
+  },
+  {
+    name: "Mounted web thread PR badges subscribe to forgeDescriptorsRevisionAtom",
+    file: "apps/web/src/state/pullRequests.ts",
+    ok: (text) => text.includes("forgeDescriptorsRevisionAtom(environmentId)"),
+    fix: "Read forgeDescriptorsRevisionAtom(environmentId) in threadPullRequestBadges and linkedThreadPullRequestSummaries.",
   },
   ...OUR_ROUTES.map((route): Check => ({
     name: `routeTree.gen.ts has the ${route.fullPath} route`,
@@ -235,10 +434,12 @@ const symbols: ReadonlyArray<Check> = [
 
 const claims: ReadonlyArray<Check> = [
   {
-    name: "/settings/channels is not device-only upstream",
+    name: "Channels and Forges settings are not device-only upstream",
     file: "apps/web/src/components/settings/SettingsScopeSentence.tsx",
     ok: (text) =>
-      !quoted("/settings/channels").test(between(text, "SETTINGS_DEVICE_ONLY_PATHS", "]);")),
+      !["/settings/channels", "/settings/forges"].some((path) =>
+        quoted(path).test(between(text, "SETTINGS_DEVICE_ONLY_PATHS", "]);")),
+      ),
     fix: "Upstream made it device-only, which hides the environment picker Channels needs.",
   },
   ...OUR_ROUTES.map((route): Check => ({
@@ -252,11 +453,13 @@ const claims: ReadonlyArray<Check> = [
 function routeCollisions(root: string): string[] {
   const found: string[] = [];
   const routes = NodeFS.readdirSync(NodePath.join(root, "apps/web/src/routes"));
-  const ours = new Set(["_chat.inbox.tsx", "_chat.settings.channels.tsx"]);
+  const ours = new Set(OUR_ROUTES.map(({ file }) => `${file}.tsx`));
   for (const file of routes) {
     if (ours.has(file)) continue;
-    if (/(^|\.)inbox(\.|$)|settings\.channels/.test(file)) {
-      found.push(`apps/web/src/routes/${file} also claims /inbox or /settings/channels`);
+    if (/(^|\.)inbox(\.|$)|settings\.(channels|forges)/.test(file)) {
+      found.push(
+        `apps/web/src/routes/${file} also claims /inbox, /settings/channels, or /settings/forges`,
+      );
     }
   }
   const output = NodeChildProcess.spawnSync(

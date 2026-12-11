@@ -1,0 +1,75 @@
+{
+  "protocol": 1,
+  "adapterVersion": "test-1",
+  "descriptor": {
+    "instanceId": "fixture",
+    "label": "Fixture Forge",
+    "webAuthorities": ["forge.example.com"],
+    "sshAuthorities": ["git.example.com"],
+    "basePath": "/git",
+    "defaultCloneTransport": "ssh",
+    "repositoryPathHint": "group/project",
+    "terminology": {
+      "shortLabel": "CR",
+      "shortLabelWithArticle": "a CR",
+      "singular": "change request",
+      "plural": "change requests"
+    },
+    "routes": {
+      "changeRequestPaths": ["/{repo}/changes/{number}"],
+      "commitPaths": ["/{repo}/commit/{sha}"],
+      "issuePaths": ["/{repo}/issues/{number}"]
+    },
+    "actions": ["merge"]
+  },
+  "capabilities": {
+    "url": {
+      "resolve": "supported"
+    },
+    "changeRequests": {
+      "read": "supported",
+      "create": "supported",
+      "draft": "supported",
+      "update": "supported",
+      "act": "supported",
+      "search": "supported",
+      "mergeMethods": ["merge"]
+    },
+    "reviewThreads": {
+      "read": "supported",
+      "comment": "supported",
+      "reply": "supported",
+      "resolve": "supported"
+    },
+    "reviews": {
+      "submit": "supported",
+      "verdicts": ["approve", "comment"]
+    },
+    "reviewers": {
+      "list": "supported",
+      "set": "supported"
+    },
+    "checks": {
+      "read": "supported",
+      "logs": "supported",
+      "rerun": "supported"
+    },
+    "diff": {
+      "read": "supported"
+    },
+    "issues": {
+      "read": "supported",
+      "search": "unsupported"
+    },
+    "watch": {
+      "fingerprint": "supported",
+      "subscribe": "supported"
+    }
+  },
+  "viewer": {
+    "login": "dev",
+    "name": null,
+    "avatarUrl": null,
+    "isBot": false
+  }
+}

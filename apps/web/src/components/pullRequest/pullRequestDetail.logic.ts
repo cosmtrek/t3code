@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import {
   parsePullRequestAnchor,
   pullRequestAnchorMatchesUrl,
@@ -17,6 +18,7 @@ import { PREVIEW_BLOCK_TAGS } from "./pullRequestMarkdown.logic";
 import { markdownProseDirection, type TextDirection } from "~/textDirection";
 import {
   sourceControlClients,
+  sourceControlClientsForEnvironment,
   type ChangeRequestTerminology,
 } from "@t3tools/client-runtime/source-control-clients";
 import * as Schema from "effect/Schema";
@@ -138,8 +140,13 @@ export function pullRequestCheckoutCommand(
   headBranch: string,
   headRepositoryNameWithOwner?: string | null,
   repositoryUrl?: string | null,
+  environmentId?: EnvironmentId,
 ): string | null {
-  return sourceControlClients
+  const registry =
+    environmentId === undefined
+      ? sourceControlClients
+      : sourceControlClientsForEnvironment(environmentId);
+  return registry
     .get(provider)
     .checkoutCommand({ number, headBranch, headRepositoryNameWithOwner, repositoryUrl });
 }
@@ -147,19 +154,24 @@ export function pullRequestCheckoutCommand(
 export function loadingPullRequestCheckoutCommand(
   reference: PullRequestRef,
   identity: RepositoryIdentity | null | undefined,
+  environmentId?: EnvironmentId,
 ): string | null {
+  const registry =
+    environmentId === undefined
+      ? sourceControlClients
+      : sourceControlClientsForEnvironment(environmentId);
   const host = reference.host?.trim().toLowerCase();
   const definition = identity?.provider
-    ? sourceControlClients.find(identity.provider)
+    ? registry.find(identity.provider)
     : host
-      ? sourceControlClients.findByPublicHost(host)
+      ? registry.findByPublicHost(host)
       : undefined;
   const command = definition?.checkoutCommand({ number: reference.number, headBranch: "" });
   if (!definition || !command) return null;
   if (
     identity?.provider !== undefined &&
     host &&
-    sourceControlClients.changeRequestHost(identity, definition.kind) !== host
+    registry.changeRequestHost(identity, definition.kind) !== host
   ) {
     return null;
   }

@@ -1,7 +1,28 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type RepositoryIdentity,
+  SourceControlProviderKind,
+  type ThreadPullRequestLink,
+} from "@t3tools/contracts";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
-import { appSignInTargetForRemote, sourceControlClients } from "./sourceControlClients.ts";
+import { pullRequestLinkProject, resolveLinkPullRequestInput } from "./pullRequestLinkInput.ts";
+import {
+  appSignInTargetForRemote,
+  clearForgeDescriptors,
+  forgeDescriptorsRevisionAtom,
+  sourceControlClients,
+  sourceControlClientsForEnvironment,
+  updateForgeDescriptors,
+} from "./sourceControlClients.ts";
+
+import {
+  resolveThreadCurrentPullRequest,
+  resolveThreadPullRequestBadge,
+  resolveThreadPullRequestChains,
+  threadPullRequestKeyOf,
+} from "./threadPullRequests.ts";
 
 const parse = (url: string) => {
   const parsed = sourceControlClients.parseChangeRequestUrl(url);
@@ -234,4 +255,233 @@ describe("appSignInTargetForRemote", () => {
       });
     }
   });
+});
+
+it("recomputes all thread link caches on asynchronous descriptor registration and removal", () => {
+  const environment = EnvironmentId.make("fixture");
+  const other = EnvironmentId.make("other");
+  const link: ThreadPullRequestLink = {
+    number: 42,
+    host: "git.example.com",
+    repository: "group/repo",
+    url: "https://forge.example.com/git/group/repo/changes/42",
+    source: "manual",
+    linkedAt: "2026-01-01T00:00:00.000Z",
+    stack: null,
+    snapshot: {
+      state: "open",
+      isDraft: false,
+      title: "Example change",
+      baseBranch: "main",
+      headBranch: "docs",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      syncedAt: "2026-01-01T00:00:00.000Z",
+    },
+  };
+  const links = [link];
+  const before = {
+    chains: resolveThreadPullRequestChains(links),
+    current: resolveThreadCurrentPullRequest(links),
+    badge: resolveThreadPullRequestBadge(links),
+  };
+  expect(threadPullRequestKeyOf(link)).toBe("git.example.com/group/repo#42");
+  try {
+    const [descriptor] = [
+      {
+        instanceId: "demo",
+        label: "Example Forge",
+        webAuthorities: ["forge.example.com"],
+        sshAuthorities: ["git.example.com"],
+        basePath: "/git",
+        defaultCloneTransport: "ssh",
+        repositoryPathHint: "group/repo",
+        terminology: {
+          shortLabel: "CR",
+          shortLabelWithArticle: "a CR",
+          singular: "change request",
+          plural: "change requests",
+        },
+        routes: { changeRequestPaths: ["/{repo}/changes/{number}"] },
+        actions: [],
+      },
+    ] as const;
+    updateForgeDescriptors(environment, [descriptor]);
+    expect(threadPullRequestKeyOf(link)).toBe("forge.example.com/group/repo#42");
+    expect(resolveThreadPullRequestChains(links)).not.toBe(before.chains);
+    expect(resolveThreadCurrentPullRequest(links)).not.toBe(before.current);
+    expect(resolveThreadPullRequestBadge(links)).not.toBe(before.badge);
+    expect(
+      sourceControlClientsForEnvironment(environment).parseChangeRequestUrl(link.url)?.definition
+        .kind,
+    ).toBe("ext-demo");
+    expect(sourceControlClientsForEnvironment(other).find("ext-demo")).toBeUndefined();
+    updateForgeDescriptors(other, [
+      {
+        ...descriptor,
+        webAuthorities: ["code.example.test"],
+        sshAuthorities: [],
+      },
+    ]);
+    expect(kindOf(link.url)).toBe("ext-demo");
+    expect(kindOf("https://code.example.test/git/group/repo/changes/42")).toBe("ext-demo");
+    expect(
+      sourceControlClients.isSameChangeRequest(
+        link.url,
+        "https://code.example.test/git/group/repo/changes/42",
+      ),
+    ).toBe(false);
+  } finally {
+    clearForgeDescriptors(environment);
+    clearForgeDescriptors(other);
+  }
+  expect(threadPullRequestKeyOf(link)).toBe("git.example.com/group/repo#42");
+});
+
+it("resolves bare #number thread PR links per environment when two environments share an instanceId", () => {
+  const envA = EnvironmentId.make("environment:link-a");
+  const envB = EnvironmentId.make("environment:link-b");
+  const baseDescriptor = {
+    instanceId: "demo",
+    label: "Example Forge",
+    webAuthorities: ["forge-a.example.com"],
+    sshAuthorities: ["git-a.example.com"],
+    basePath: "/git",
+    defaultCloneTransport: "ssh",
+    repositoryPathHint: "group/repo",
+    terminology: {
+      shortLabel: "MR",
+      shortLabelWithArticle: "an MR",
+      singular: "merge request",
+      plural: "merge requests",
+    },
+    routes: { changeRequestPaths: ["/{repo}/changes/{number}"] },
+    actions: [],
+  } as const;
+  const projectA: RepositoryIdentity = {
+    canonicalKey: "forge-a.example.com/team/service",
+    displayName: "team/service",
+    name: "service",
+    owner: "team",
+    provider: SourceControlProviderKind.make("ext-demo"),
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: "git@git-a.example.com:team/service.git",
+    },
+  };
+  try {
+    updateForgeDescriptors(envA, [baseDescriptor]);
+    updateForgeDescriptors(envB, [
+      {
+        ...baseDescriptor,
+        webAuthorities: ["forge-b.example.com"] as const,
+        sshAuthorities: ["git-b.example.com"] as const,
+      },
+    ]);
+    const resolvedWithEnv = resolveLinkPullRequestInput({
+      reference: "#42",
+      project: pullRequestLinkProject(projectA, envA),
+      hasProject: () => true,
+    });
+    const resolvedByRemoteFallback = resolveLinkPullRequestInput({
+      reference: "42",
+      project: pullRequestLinkProject(projectA),
+      hasProject: () => true,
+    });
+    expect(resolvedWithEnv).toEqual({
+      link: {
+        host: "forge-a.example.com",
+        repository: "team/service",
+        number: 42,
+        url: "https://forge-a.example.com/git/team/service/changes/42",
+      },
+    });
+    expect(resolvedByRemoteFallback).toEqual(resolvedWithEnv);
+  } finally {
+    clearForgeDescriptors(envA);
+    clearForgeDescriptors(envB);
+  }
+});
+
+it("recomputes mounted reactive atoms subscribed to forgeDescriptorsRevisionAtom when descriptors arrive", () => {
+  const envA = EnvironmentId.make("environment:reactive-a");
+  const links: ReadonlyArray<ThreadPullRequestLink> = [
+    {
+      host: "git.example.com",
+      repository: "group/repo",
+      number: 1,
+      url: "https://forge.example.com/git/group/repo/changes/1",
+      source: "agent",
+      linkedAt: "2026-12-11T00:00:00.000Z",
+      snapshot: {
+        state: "open",
+        title: "Base",
+        headBranch: "feat/base",
+        baseBranch: "main",
+        isDraft: false,
+        updatedAt: "2026-12-11T00:00:00.000Z",
+        syncedAt: "2026-12-11T00:00:00.000Z",
+      },
+      stack: null,
+    },
+    {
+      host: "forge.example.com",
+      repository: "group/repo",
+      number: 2,
+      url: "https://forge.example.com/git/group/repo/changes/2",
+      source: "agent",
+      linkedAt: "2026-12-11T00:01:00.000Z",
+      snapshot: {
+        state: "open",
+        title: "Top",
+        headBranch: "feat/top",
+        baseBranch: "feat/base",
+        isDraft: false,
+        updatedAt: "2026-12-11T00:01:00.000Z",
+        syncedAt: "2026-12-11T00:01:00.000Z",
+      },
+      stack: null,
+    },
+  ];
+  const derivedBadgeAtom = Atom.make((get) => {
+    get(forgeDescriptorsRevisionAtom(envA));
+    return resolveThreadPullRequestBadge(links);
+  });
+  const registry = AtomRegistry.make();
+  const unmount = registry.mount(derivedBadgeAtom);
+  try {
+    expect(registry.get(derivedBadgeAtom)).toEqual({
+      kind: "pull-request",
+      others: 1,
+      state: "open",
+    });
+    updateForgeDescriptors(envA, [
+      {
+        instanceId: "demo",
+        label: "Example Forge",
+        webAuthorities: ["forge.example.com"],
+        sshAuthorities: ["git.example.com"],
+        basePath: "/git",
+        defaultCloneTransport: "ssh",
+        repositoryPathHint: "group/repo",
+        terminology: {
+          shortLabel: "CR",
+          shortLabelWithArticle: "a CR",
+          singular: "change request",
+          plural: "change requests",
+        },
+        routes: { changeRequestPaths: ["/{repo}/changes/{number}"] },
+        actions: [],
+      },
+    ]);
+    expect(registry.get(derivedBadgeAtom)).toEqual({
+      kind: "stack",
+      layers: 2,
+      state: "open",
+    });
+  } finally {
+    unmount();
+    registry.dispose();
+    clearForgeDescriptors(envA);
+  }
 });

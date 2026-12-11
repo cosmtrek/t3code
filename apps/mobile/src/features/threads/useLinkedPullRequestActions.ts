@@ -16,7 +16,10 @@ import {
   canStartThreadPullRequestWatch,
   planThreadPullRequestMutation,
 } from "@t3tools/client-runtime/thread-pull-request-compatibility";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import {
+  sourceControlClients,
+  sourceControlDefinitionForProject,
+} from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import { AuthOrchestrationOperateScope, type ThreadPullRequestLink } from "@t3tools/contracts";
 import * as Clipboard from "expo-clipboard";
@@ -42,7 +45,13 @@ export function useLinkedPullRequestActions(input: {
   const m = useMessages();
   const gt = useGT();
   const { thread, project, runtime } = input;
-  const terminology = sourceControlClients.get(project?.repositoryIdentity?.provider).changeRequest;
+  const resolvedEnvironmentId = thread?.environmentId ?? project?.environmentId;
+  const terminology = (
+    project?.repositoryIdentity
+      ? (sourceControlDefinitionForProject(project.repositoryIdentity, resolvedEnvironmentId) ??
+        sourceControlClients.get(project.repositoryIdentity.provider))
+      : sourceControlClients.get(undefined)
+  ).changeRequest;
   const capabilities = runtime?.serverConfig?.environment.capabilities;
   const canOperate = useEnvironmentScope(
     thread?.environmentId ?? null,
@@ -135,7 +144,8 @@ export function useLinkedPullRequestActions(input: {
         const resolved = resolveLinkPullRequestInput(
           {
             reference,
-            project: pullRequestLinkProject(project?.repositoryIdentity),
+            environmentId: resolvedEnvironmentId,
+            project: pullRequestLinkProject(project?.repositoryIdentity, resolvedEnvironmentId),
             hasProject: () => true,
           },
           m,

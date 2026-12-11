@@ -13,7 +13,8 @@ import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 
 import * as ServerSourceControlHost from "./ServerSourceControlHost.ts";
-import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
+import { externalSourceControlDefinitions } from "./sourceControlDefinitions.ts";
+import { builtInSourceControlDefinitions } from "@t3tools/source-control-definitions/registry";
 
 /** Every host's driver, built on first use. Everything that reads a host reads it here. */
 export class SourceControlDrivers extends Context.Service<
@@ -63,6 +64,38 @@ export const DriverLoaders = Context.Reference<Readonly<Record<string, DriverImp
 );
 
 /** @public */
+const external = new Map<
+  string,
+  ReadonlyArray<{
+    readonly definition: SourceControlDriver["definition"];
+    readonly instance: SourceControlDriverInstance;
+  }>
+>();
+let generation = 0;
+
+/** @public */
+export const externalDriverRevision = () => generation;
+
+/** @public */
+export function registerExternalDrivers(scope: string) {
+  const update = (drivers: NonNullable<ReturnType<typeof external.get>>) => {
+    if (drivers.length === 0) external.delete(scope);
+    else external.set(scope, drivers);
+    externalSourceControlDefinitions.update(
+      scope,
+      drivers.map(({ definition }) => definition),
+    );
+    generation += 1;
+  };
+  return { update, clear: () => update([]) };
+}
+
+function externalInstances() {
+  return new Map(
+    [...external.values()].flat().map(({ instance }) => [instance.sourceControl.kind, instance]),
+  );
+}
+
 export const make = Effect.gen(function* () {
   const driverLoaders = yield* DriverLoaders;
   const serverScope = yield* Effect.scope;
@@ -93,7 +126,7 @@ export const make = Effect.gen(function* () {
   );
 
   const drivers = new Map(
-    sourceControlDefinitions.definitions.flatMap(({ kind }) => {
+    builtInSourceControlDefinitions.definitions.flatMap(({ kind }) => {
       const load = driverLoaders[kind];
       return load === undefined ? [] : [[kind, { kind, load }] as const];
     }),
@@ -101,12 +134,19 @@ export const make = Effect.gen(function* () {
   const kinds = [...drivers.keys()];
 
   return SourceControlDrivers.of({
-    kinds,
+    get kinds() {
+      return [...kinds, ...externalInstances().keys()];
+    },
     get: Effect.fn("SourceControlDrivers.get")(function* (kind) {
+      const instance = externalInstances().get(kind);
+      if (instance !== undefined) return instance;
       const driver = drivers.get(kind);
       return driver === undefined ? null : yield* Cache.get(builds, driver);
     }),
-    loaded: () => kinds.flatMap((kind) => loaded.get(kind) ?? []),
+    loaded: () => [
+      ...kinds.flatMap((kind) => loaded.get(kind) ?? []),
+      ...externalInstances().values(),
+    ],
   });
 });
 

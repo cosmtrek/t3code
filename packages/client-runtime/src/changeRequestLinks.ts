@@ -8,7 +8,11 @@ import type {
 import { canonicalRepositoryPath } from "@t3tools/shared/git";
 import type { ChangeRequestLink } from "@t3tools/source-control-core/shared/definition";
 
-import { sourceControlClients } from "./sourceControlClients.ts";
+import {
+  sourceControlClients,
+  sourceControlClientsForEnvironment,
+  sourceControlDefinitionForProject,
+} from "./sourceControlClients.ts";
 
 interface ChangeRequestProject {
   readonly id: ProjectId;
@@ -20,12 +24,16 @@ interface ChangeRequestProject {
 export function findProjectForChangeRequest<Project extends ChangeRequestProject>(
   projects: ReadonlyArray<Project>,
   link: ChangeRequestLink,
+  provider?: SourceControlProviderKind,
 ): Project | undefined {
   return projects.find((project) => {
     const identity = project.repositoryIdentity;
     return (
       identity?.provider !== undefined &&
-      sourceControlClients.get(identity.provider).isChangeRequestInRepository(identity, link)
+      (provider === undefined || identity.provider === provider) &&
+      sourceControlClientsForEnvironment(project.environmentId)
+        .get(identity.provider)
+        .isChangeRequestInRepository(identity, link)
     );
   });
 }
@@ -34,14 +42,18 @@ export function findProjectForChangeRequest<Project extends ChangeRequestProject
 export function findProjectOnChangeRequestHost<Project extends ChangeRequestProject>(
   projects: ReadonlyArray<Project>,
   link: ChangeRequestLink,
+  provider?: SourceControlProviderKind,
 ): Project | undefined {
   return (
-    findProjectForChangeRequest(projects, link) ??
+    findProjectForChangeRequest(projects, link, provider) ??
     projects.find((project) => {
       const identity = project.repositoryIdentity;
       return (
         identity?.provider !== undefined &&
-        sourceControlClients.get(identity.provider).canReadChangeRequestOnHost(identity, link)
+        (provider === undefined || identity.provider === provider) &&
+        sourceControlClientsForEnvironment(project.environmentId)
+          .get(identity.provider)
+          .canReadChangeRequestOnHost(identity, link)
       );
     })
   );
@@ -76,8 +88,14 @@ export function resolveChangeRequestLinkTarget<Project extends ChangeRequestProj
   readonly number: number;
   readonly host?: string;
 } | null {
-  const link = sourceControlClients.parseChangeRequestUrl(url)?.link;
-  if (link === undefined) return null;
+  const registry =
+    environmentId === undefined
+      ? sourceControlClients
+      : sourceControlClientsForEnvironment(environmentId);
+  const parsed = registry.parseChangeRequestUrl(url);
+  if (parsed === null) return null;
+  const { definition, link } = parsed;
+  const provider = definition.kind.startsWith("ext-") ? definition.kind : undefined;
   // Matching remotes do not make project ids usable outside the link's environment.
   const candidates = (
     environmentId === undefined
@@ -90,12 +108,16 @@ export function resolveChangeRequestLinkTarget<Project extends ChangeRequestProj
         Number(left.environmentId === primaryEnvironmentId),
   );
   const project =
-    findProjectForChangeRequest(candidates, link) ??
+    findProjectForChangeRequest(candidates, link, provider) ??
     (lendHostProject
-      ? (findProjectOnChangeRequestHost(candidates, link) ??
+      ? (findProjectOnChangeRequestHost(candidates, link, provider) ??
         // A folder of several repositories has no remote of its own; the server reads its
         // pull requests through its tracked folders.
-        candidates.find((candidate) => candidate.id === projectId && !candidate.repositoryIdentity))
+        (provider === undefined
+          ? candidates.find(
+              (candidate) => candidate.id === projectId && !candidate.repositoryIdentity,
+            )
+          : undefined))
       : undefined);
   if (project === undefined || !configLoaded(project.environmentId)) return null;
   return {
@@ -120,20 +142,24 @@ export function resolvePullRequestPreviewTarget({
   projectId?: ProjectId | undefined;
 }): { environmentId: EnvironmentId; input: PullRequestRef } | null {
   if (!pullRequestsEnabled || environmentId === null) return null;
-  const parsed = sourceControlClients.parseChangeRequestUrl(url)?.link;
-  if (parsed === undefined) return null;
+  const registry = sourceControlClientsForEnvironment(environmentId);
+  const result = registry.parseChangeRequestUrl(url);
+  if (result === null) return null;
+  const { definition, link: parsed } = result;
+  const provider = definition.kind.startsWith("ext-") ? definition.kind : undefined;
   const candidates = projects.filter((candidate) => candidate.environmentId === environmentId);
   const project =
-    findProjectForChangeRequest(candidates, parsed) ??
-    candidates.find((candidate) => candidate.id === projectId && !candidate.repositoryIdentity);
+    findProjectForChangeRequest(candidates, parsed, provider) ??
+    (provider === undefined
+      ? candidates.find((candidate) => candidate.id === projectId && !candidate.repositoryIdentity)
+      : undefined);
   if (project === undefined) return null;
   return {
     environmentId,
     input: {
       projectId: project.id,
       host: parsed.authority ?? parsed.host,
-      repository:
-        sourceControlClients.repositorySelector(project.repositoryIdentity) ?? parsed.repository,
+      repository: registry.repositorySelector(project.repositoryIdentity) ?? parsed.repository,
       number: parsed.number,
     },
   };
@@ -158,17 +184,21 @@ export function projectChangeRequestUrl(
   identity: RepositoryIdentity | null | undefined,
   repository: string,
   number: number,
+  environmentId?: EnvironmentId,
 ): string | null {
   if (identity?.provider === undefined) return null;
+  const definition = sourceControlDefinitionForProject(identity, environmentId);
+  if (definition === undefined) return null;
   const [host, ...path] = identity.canonicalKey.split("/");
   if (!host) return null;
   // The RPC selector can be shorter than the browser path (Azure's `web` for
   // `org/project/_git/web`), so the project's own repository uses its full key. A host
   // mounted under a path prefix names it with that prefix, which only its webUrl carries.
   const ownRepository =
-    sourceControlClients.repositorySelector(identity) === repository ||
+    (definition.repositorySelector?.(identity) ??
+      sourceControlClients.repositorySelector(identity)) === repository ||
     webUrlRepositoryPath(identity.webUrl) === trimmedRepositoryPath(repository);
-  return sourceControlClients.get(identity.provider).changeRequestUrl({
+  return definition.changeRequestUrl({
     host,
     repository: ownRepository ? path.join("/") : repository,
     number,
@@ -184,6 +214,7 @@ export function projectChangeRequestUrl(
 export function pullRequestReferenceHostTarget(
   reference: Pick<PullRequestRef, "host" | "repository" | "number">,
   identity: RepositoryIdentity | null | undefined,
+  environmentId?: EnvironmentId,
 ): { readonly provider: SourceControlProviderKind | undefined; readonly url: string | null } {
   // Only another forge's own public host is foreign: a self-hosted project host has no public
   // definition, and stays the project's.
@@ -194,7 +225,7 @@ export function pullRequestReferenceHostTarget(
   if (reference.host === undefined || !definition || definition.kind === identity?.provider) {
     return {
       provider: identity?.provider,
-      url: projectChangeRequestUrl(identity, reference.repository, reference.number),
+      url: projectChangeRequestUrl(identity, reference.repository, reference.number, environmentId),
     };
   }
   return {
@@ -210,12 +241,15 @@ export function pullRequestReferenceHostTarget(
 export function projectCommitUrl(
   identity: RepositoryIdentity | null | undefined,
   sha: string,
+  environmentId?: EnvironmentId,
 ): string | null {
   if (identity?.provider === undefined) return null;
+  const definition = sourceControlDefinitionForProject(identity, environmentId);
+  if (definition === undefined) return null;
   const [host, ...path] = identity.canonicalKey.split("/");
   if (!host) return null;
   return (
-    sourceControlClients.get(identity.provider).commitUrl?.({
+    definition.commitUrl?.({
       host,
       repository: path.join("/"),
       sha,
