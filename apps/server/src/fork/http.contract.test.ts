@@ -4,6 +4,7 @@ import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
+  AuthProvidersManageScope,
   ProviderInstanceId,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
@@ -32,7 +33,8 @@ import * as BotFiles from "./bot/BotFiles.ts";
 import * as BotRuntime from "./bot/BotRuntime.ts";
 import * as BotStore from "./bot/store.ts";
 import * as Path from "effect/Path";
-import { routesLayer } from "./http.ts";
+import { routesLayer, routesWithForgesLayer } from "./http.ts";
+import { ForgeHub, type ForgeEvent } from "./forges/hub.ts";
 
 const channel: Hub.ChannelView = {
   id: "chat",
@@ -54,6 +56,7 @@ const scopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthS
 const fixture = Effect.fn("Test.forkHttp")(function* (
   allowed: ReadonlyArray<AuthEnvironmentScope> = scopes,
   seedBot = false,
+  forgeLayer?: Layer.Layer<ForgeHub>,
 ) {
   const inboxListeners = new Set<(event: Hub.HubEvent) => void>();
   const botListeners = new Set<(event: BotRuntime.BotEvent) => void>();
@@ -184,7 +187,10 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
     NodeServices.layer,
   );
   const { handler, dispose } = HttpRouter.toWebHandler(
-    routesLayer.pipe(Layer.provideMerge(dependencies)),
+    (forgeLayer === undefined
+      ? routesLayer
+      : routesWithForgesLayer.pipe(Layer.provide(forgeLayer))
+    ).pipe(Layer.provideMerge(dependencies)),
     { disableLogger: true },
   );
   yield* Effect.addFinalizer(() => Effect.promise(() => dispose()));
@@ -550,9 +556,45 @@ describe("fork HTTP contract", () => {
       }
     }).pipe(Effect.scoped),
   );
+  it.effect("gates Forge administration separately from its client descriptors", () =>
+    Effect.gen(function* () {
+      const forgeLayer = Layer.mock(ForgeHub)({
+        descriptors: () => Effect.succeed([]),
+        subscribe: () => () => undefined,
+        list: () => Effect.succeed({ forges: [], configError: null }),
+      });
+      const narrow = yield* fixture(scopes, false, forgeLayer);
+      expect((yield* narrow.request("/forges/descriptors")).status).toBe(200);
+      expect((yield* narrow.request("/forges")).status).toBe(403);
+      for (const method of ["save", "remove", "probe", "test", "simulate"]) {
+        expect((yield* narrow.json(`/forges/${method}`, {})).status).toBe(403);
+      }
+      const admin = yield* fixture([AuthProvidersManageScope], false, forgeLayer);
+      expect((yield* admin.request("/forges")).status).toBe(200);
+      expect((yield* admin.request("/forges/descriptors")).status).toBe(403);
+      const extraEnvironment = yield* admin.json("/forges/probe", {
+        id: "fixture",
+        kind: "stdio",
+        enabled: true,
+        command: "/fixture/adapter",
+        args: [],
+        env: {},
+      });
+      expect(extraEnvironment.status).toBe(400);
+    }).pipe(Effect.scoped),
+  );
   it.effect("preserves SSE framing and releases both event subscriptions", () =>
     Effect.gen(function* () {
-      const h = yield* fixture();
+      const forgeListeners = new Set<(event: ForgeEvent) => void>();
+      const forgeLayer = Layer.mock(ForgeHub)({
+        subscribe: (listener) => {
+          forgeListeners.add(listener);
+          return () => {
+            forgeListeners.delete(listener);
+          };
+        },
+      });
+      const h = yield* fixture(scopes, false, forgeLayer);
       const response = yield* h.request("/inbox/events");
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("text/event-stream");
@@ -582,6 +624,7 @@ describe("fork HTTP contract", () => {
         });
       expect(yield* read()).toBe(": open\n\n");
       yield* Effect.promise(() => h.subscribed);
+      expect(yield* read()).toBe('data: {"type":"forges"}\n\n');
       for (const listener of h.inboxListeners) listener({ type: "inbox", channelId: "chat" });
       expect(yield* read()).toBe('data: {"type":"inbox","channelId":"chat"}\n\n');
       for (const listener of h.inboxListeners)
@@ -594,7 +637,10 @@ describe("fork HTTP contract", () => {
       for (const listener of h.botListeners)
         listener({ type: "bots", botId: "bot", scope: "chat" });
       expect(yield* read()).toBe('data: {"type":"bots","botId":"bot","scope":"chat"}\n\n');
+      for (const listener of forgeListeners) listener({ type: "forges" });
+      expect(yield* read()).toBe('data: {"type":"forges"}\n\n');
       yield* Effect.promise(() => reader.cancel());
+      expect(forgeListeners.size).toBe(0);
       expect(h.inboxListeners.size).toBe(0);
       expect(h.botListeners.size).toBe(0);
     }).pipe(Effect.scoped),

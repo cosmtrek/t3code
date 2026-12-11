@@ -1,3 +1,4 @@
+import { useForgeDescriptorSync } from "../forges/useForgeDescriptorSync";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   botWorkThreadKeys,
@@ -173,6 +174,7 @@ export function useListedBot(environmentId: EnvironmentId, botId: string) {
 
 /** Each connected environment's bots, in the order of the environment list. */
 export function useBotListings(): ReadonlyArray<BotListing> {
+  useForgeDescriptorSync();
   const { environments } = useEnvironments();
   const connected = environments
     .filter((environment) => environment.connection.phase === "connected")

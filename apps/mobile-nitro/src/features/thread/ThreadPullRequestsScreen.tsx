@@ -212,7 +212,8 @@ export function ThreadPullRequestsScreen() {
     const resolved = resolveLinkPullRequestInput(
       {
         reference,
-        project: pullRequestLinkProject(project?.repositoryIdentity),
+        environmentId: threadRef.environmentId,
+        project: pullRequestLinkProject(project?.repositoryIdentity, threadRef.environmentId),
         hasProject: () => true,
       },
       mNow,

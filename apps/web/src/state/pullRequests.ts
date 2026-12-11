@@ -6,7 +6,10 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { useAtomValue } from "@effect/atom-react";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import {
+  forgeDescriptorsRevisionAtom,
+  sourceControlClients,
+} from "@t3tools/client-runtime/source-control-clients";
 import {
   applyPullRequestSummaryEdits,
   acceptsObservedMergeability,
@@ -866,8 +869,9 @@ const linkedThreadPullRequestSummaries = Atom.family((key: string) => {
     ProjectId | null,
     LinkedPullRequestIdentity,
   ];
-  return Atom.make((get) =>
-    get(
+  return Atom.make((get) => {
+    get(forgeDescriptorsRevisionAtom(environmentId));
+    return get(
       sharedPullRequestSummaryAtom(
         environmentId,
         linkedThreadPullRequestReference(
@@ -878,8 +882,8 @@ const linkedThreadPullRequestSummaries = Atom.family((key: string) => {
         ),
         true,
       ),
-    ),
-  );
+    );
+  });
 });
 
 function linkedThreadPullRequestSummaryAtom(
@@ -909,13 +913,14 @@ const threadPullRequestBadges = Atom.family((key: string) => {
     ProjectId,
     ReadonlyArray<ThreadPullRequestLink>,
   ];
-  return Atom.make((get) =>
-    resolveThreadPullRequestBadge(
+  return Atom.make((get) => {
+    get(forgeDescriptorsRevisionAtom(environmentId));
+    return resolveThreadPullRequestBadge(
       links,
       (link) =>
         get(linkedThreadPullRequestSummaryAtom(environmentId, projectId, link)) ?? link.snapshot,
-    ),
-  ).pipe(Atom.withEquality((previous, next) => JSON.stringify(previous) === JSON.stringify(next)));
+    );
+  }).pipe(Atom.withEquality((previous, next) => JSON.stringify(previous) === JSON.stringify(next)));
 });
 
 export function useSharedThreadPullRequestBadge(

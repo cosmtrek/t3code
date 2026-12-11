@@ -1,4 +1,10 @@
-import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  clearForgeDescriptors,
+  sourceControlClients,
+  updateForgeDescriptors,
+} from "@t3tools/client-runtime/source-control-clients";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import type {
   PullRequestCheck,
   PullRequestComment,
@@ -38,6 +44,7 @@ import {
   latestPullRequestReviewOutcomes,
   mergePullRequestThreadComments,
   orderPullRequestComments,
+  loadingPullRequestCheckoutCommand,
   pullRequestCheckoutCommand,
   pullRequestLinkSubject,
   readPullRequestDetailSnapshot,
@@ -1364,4 +1371,54 @@ describe("pullRequestLinkSubject", () => {
     });
     expect(subject).toMatchObject({ excerpt: "[x] مراجعة", direction: "rtl" });
   });
+});
+
+it("uses the detail panel's environment for both checkout commands", () => {
+  const provider = SourceControlProviderKind.make("ext-shared");
+  const identity: RepositoryIdentity = {
+    canonicalKey: "forge.example.com/team/repo",
+    provider,
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: "https://forge.example.com/team/repo.git",
+    },
+  };
+  const first = EnvironmentId.make("first-forge");
+  const second = EnvironmentId.make("second-forge");
+  const configure = (environmentId: EnvironmentId, template: string) =>
+    updateForgeDescriptors(environmentId, [
+      {
+        instanceId: "shared",
+        label: "Example Forge",
+        webAuthorities: ["forge.example.com"],
+        sshAuthorities: [],
+        defaultCloneTransport: "https",
+        repositoryPathHint: "team/repo",
+        terminology: sourceControlClients.get("github").changeRequest,
+        routes: { changeRequestPaths: ["/{repo}/changes/{number}"] },
+        cli: { checkoutCommandTemplate: template },
+        actions: [],
+      },
+    ]);
+  try {
+    configure(first, "forge-tool changes checkout {number}");
+    configure(second, "forge-tool checkout {number}");
+    const reference = {
+      projectId: ProjectId.make("project"),
+      host: "forge.example.com",
+      repository: "team/repo",
+      number: 7,
+    };
+    for (const [id, expected] of [
+      [first, "forge-tool changes checkout 7"],
+      [second, "forge-tool checkout 7"],
+    ] as const) {
+      expect(pullRequestCheckoutCommand(provider, 7, "topic", null, null, id)).toBe(expected);
+      expect(loadingPullRequestCheckoutCommand(reference, identity, id)).toBe(expected);
+    }
+  } finally {
+    clearForgeDescriptors(first);
+    clearForgeDescriptors(second);
+  }
 });

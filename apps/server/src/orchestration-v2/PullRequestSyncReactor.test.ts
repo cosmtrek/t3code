@@ -1,3 +1,12 @@
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import {
+  buildExternalSourceControlDefinition,
+  ForgeClientDescriptor,
+} from "@t3tools/fork-client/forges";
+import * as Schema from "effect/Schema";
+import initializeFixture from "../fork/forges/fixtures/initialize.json" with { type: "json" };
+import { externalSourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+import * as Stream from "effect/Stream";
 import {
   EventId,
   MessageId,
@@ -59,6 +68,10 @@ import {
   threadCreatedEvent,
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
+
+const forgeDescriptor = Schema.decodeUnknownSync(ForgeClientDescriptor)(
+  initializeFixture.descriptor,
+);
 
 const NOW = "2026-08-28T12:00:00.000Z";
 const PROJECT_ID = ProjectId.make("sync-project");
@@ -1142,4 +1155,26 @@ describe("PullRequestSyncReactor", () => {
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
+});
+
+it("recognizes create commands registered after the reactor loads", () => {
+  const command = "forge-tool changes create";
+  const url = "https://forge.example.com/git/team/repo/changes/7";
+  assert.deepEqual(PullRequestSyncReactor.changeRequestsCreatedBy(command, url), []);
+  externalSourceControlDefinitions.update("create-test", [
+    buildExternalSourceControlDefinition({
+      ...forgeDescriptor,
+      routes: { changeRequestPaths: ["/{repo}/changes/{number}"] },
+      cli: { createCommandPattern: command },
+    }),
+  ]);
+  try {
+    for (const input of [command, `cd checkout&&${command}`]) {
+      assert.deepEqual(PullRequestSyncReactor.changeRequestsCreatedBy(input, url), [
+        { host: "forge.example.com", repository: "team/repo", number: 7, url },
+      ]);
+    }
+  } finally {
+    externalSourceControlDefinitions.clear("create-test");
+  }
 });

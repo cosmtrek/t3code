@@ -1,3 +1,5 @@
+import { EnvironmentId } from "@t3tools/contracts";
+import { sourceControlClientsForEnvironment } from "@t3tools/client-runtime/source-control-clients";
 import type { BotChatEvent, BotChatMessage } from "@t3tools/fork-client/bots";
 import type { ReactNode } from "react";
 import { act } from "react";
@@ -5,6 +7,8 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { forkRequest } from "../forkApi";
+import { useWithoutBotWorkThreads } from "./botListings";
 import { BotInboxCard } from "./BotInboxCard";
 
 vi.mock("react-native", () => ({
@@ -32,6 +36,31 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 }));
 vi.mock("../../lib/openExternalUrl", () => ({
   tryOpenExternalUrl: vi.fn(async () => true),
+}));
+
+const forgeEnvironment = EnvironmentId.make("mobile-forge-example");
+
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({
+    environments: [
+      {
+        environmentId: forgeEnvironment,
+        label: "Example host",
+        connection: { phase: "connected" },
+      },
+    ],
+  }),
+}));
+vi.mock("../../state/session", () => ({
+  useEnvironmentsWithScope: () => new Set([forgeEnvironment]),
+}));
+vi.mock("../forkApi", () => ({
+  forkRequest: vi.fn(),
+  subscribeToForkEvents: () => () => undefined,
+}));
+vi.mock("./botListingsCache", () => ({
+  readCachedBotListings: () => new Map(),
+  writeCachedBotListings: () => undefined,
 }));
 
 it("opens a Handoff when the adapter supplied a URL and shows confirmed Sent text", () => {
@@ -112,4 +141,59 @@ it("opens a Handoff when the adapter supplied a URL and shows confirmed Sent tex
   expect(sentHeader?.querySelector('[class*="bg-adaptive-emerald"]')).toBeNull();
   expect(sentBody?.querySelector("[data-lines='2']")?.textContent).toBe(message.text);
   expect(sentFooter?.textContent).toBe("10:00");
+});
+
+it("loads Forge descriptors on mobile before any thread or bot row exists", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _restore = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const unmount = () => act(() => root.unmount());
+  const registry = sourceControlClientsForEnvironment(forgeEnvironment);
+  const url = "https://forge.example.com/team/repo/changes/42";
+  vi.mocked(forkRequest)
+    .mockReset()
+    .mockImplementation((_id, path) =>
+      Promise.resolve(
+        path === "/bots"
+          ? { bots: [] }
+          : [
+              {
+                instanceId: "fixture",
+                label: "Example Forge",
+                webAuthorities: ["forge.example.com"],
+                sshAuthorities: [],
+                defaultCloneTransport: "https",
+                repositoryPathHint: "team/repo",
+                terminology: {
+                  shortLabel: "CR",
+                  shortLabelWithArticle: "a CR",
+                  singular: "change request",
+                  plural: "change requests",
+                },
+                routes: { changeRequestPaths: ["/{repo}/changes/{number}"] },
+                actions: [],
+              },
+            ],
+      ),
+    );
+  function EmptyHomeFixture() {
+    const threads = useWithoutBotWorkThreads([]);
+    return <span>{threads.length} threads</span>;
+  }
+  try {
+    await act(async () => {
+      root.render(<EmptyHomeFixture />);
+    });
+    expect(container.textContent).toBe("0 threads");
+    expect(forkRequest).toHaveBeenCalledWith(
+      forgeEnvironment,
+      "/forges/descriptors",
+      expect.any(Object),
+    );
+    expect(registry.parseChangeRequestUrl(url)?.definition.kind).toBe("ext-fixture");
+  } finally {
+    unmount();
+  }
+  expect(registry.parseChangeRequestUrl(url)).toBeNull();
 });

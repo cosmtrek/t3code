@@ -60,3 +60,7 @@ export function invalidatesBot(event: ForkEvent, botId: string, scope: BotScope)
     (event.scope === undefined || event.scope === scope)
   );
 }
+
+export function invalidatesForges(event: ForkEvent): boolean {
+  return event.type === "forges" || event.type === "reconnect";
+}
