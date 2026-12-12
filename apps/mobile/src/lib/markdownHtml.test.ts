@@ -244,11 +244,14 @@ describe("file embeds in native thread and file Markdown", () => {
     expect(markdownForNativeParsing("> - Shot\n>   ![a](./a.png)\n>   after")).toBe(
       "> - Shot\n>\n>   ![a](./a.png)\n>\n>   after",
     );
+    expect(
+      markdownForNativeParsing("- [x] Shot ![a](./a.png)\n> - [ ] Next\n>   ![b](./b.png)"),
+    ).toBe("- [x] Shot\n\n  ![a](./a.png)\n> - [ ] Next\n>\n>   ![b](./b.png)");
 
     const list = (
       await parseMarkdown(
         markdownForNativeRendering(
-          "- 改造前：\n  ![Before](/tmp/before.png)\n- 改造后：\n![After](/tmp/after.png)",
+          "- 改造前：\n  ![Before](/tmp/before.png)\n- [x] 改造后：\n  ![After](/tmp/after.png)",
           ENRICHED_INLINE_FILE_LINK_REGEX,
         ),
       )
