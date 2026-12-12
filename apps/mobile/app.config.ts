@@ -151,9 +151,7 @@ if (appIconOverride !== undefined && !isForkIcon(appIconOverride)) {
   throw new Error("T3CODE_APP_ICON must be nightly or production.");
 }
 const appIcon =
-  appIconOverride !== undefined && isForkIcon(appIconOverride) && APP_VARIANT !== "development"
-    ? appIconOverride
-    : variant.icon;
+  appIconOverride !== undefined && APP_VARIANT !== "development" ? appIconOverride : variant.icon;
 const assets = ICON_ASSETS[appIcon];
 
 const dmSansFonts = {

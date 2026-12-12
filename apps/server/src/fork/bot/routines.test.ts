@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Routines run on local wall-clock dates.
+// oxlint-disable effecttsgo/global-date -- Routines run on local wall-clock dates.
 import * as DateTime from "effect/DateTime";
 
 import { describe, expect, it } from "@effect/vitest";

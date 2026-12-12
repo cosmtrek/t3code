@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Compares tool tokens in constant time; times are ISO text.
+// oxlint-disable effecttsgo/node-builtin-import -- Compares tool tokens in constant time; times are ISO text.
 /**
  * What `t3bot` does. The CLI sends its arguments as they are; parsing, checks, and effects all
  * happen here, so every action a bot takes passes the same place.

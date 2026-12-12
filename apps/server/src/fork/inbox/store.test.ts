@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Independent SQLite fixtures verify migrations and handle cleanup.
+// oxlint-disable effecttsgo/node-builtin-import -- Independent SQLite fixtures verify migrations and handle cleanup.
 import * as NodeSqlite from "node:sqlite";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

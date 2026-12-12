@@ -65,7 +65,6 @@ export const DriverLoaders = Context.Reference<Readonly<Record<string, DriverImp
   { defaultValue: () => DRIVERS },
 );
 
-/** @public */
 const external = new Map<
   string,
   ReadonlyArray<{
@@ -98,6 +97,7 @@ function externalInstances() {
   );
 }
 
+/** @public */
 export const make = Effect.gen(function* () {
   const driverLoaders = yield* DriverLoaders;
   const serverScope = yield* Effect.scope;

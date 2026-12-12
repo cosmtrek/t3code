@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - UUIDs remain synchronous.
+// oxlint-disable effecttsgo/node-builtin-import -- UUIDs remain synchronous.
 /**
  * Bots: create one, talk to it, and run its turns. A turn starts when the user writes, a routine
  * comes due, or one of its threads needs it; it runs in the bot's one work thread and acts through

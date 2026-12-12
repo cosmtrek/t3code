@@ -86,7 +86,6 @@ export interface LocalFilePathFallbackEntry {
 export function useComposerAttachmentIntake(input: {
   readonly activeThreadId: ChatComposerProps["activeThreadId"];
   readonly standaloneDraft?: {
-    readonly target: DraftId;
     readonly canAttach: () => boolean;
   };
   readonly activePendingProgress: PendingUserInputProgress | null;
@@ -183,7 +182,7 @@ export function useComposerAttachmentIntake(input: {
   } = input;
   const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
   const readStandaloneDraft = () =>
-    standaloneDraft && useComposerDraftStore.getState().getComposerDraft(standaloneDraft.target);
+    standaloneDraft ? getComposerDraft(attachmentDraftTarget) : undefined;
 
   const stageAddition = async (
     addition: AttachmentAddition,

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Snapshot validation needs no-follow filesystem operations.
+// oxlint-disable effecttsgo/node-builtin-import -- Snapshot validation needs no-follow filesystem operations.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

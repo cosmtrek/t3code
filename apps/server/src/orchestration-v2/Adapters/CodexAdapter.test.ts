@@ -664,6 +664,7 @@ it("overrides both memory settings only on native starts with an opt-out", () =>
     threadId: ThreadId.make("memory-policy"),
     mcpSession: undefined,
     runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+    backgroundCompaction: false,
   };
   const defaults = CodexAdapter.codexThreadStartRuntimeParams(input).config;
   assert.notProperty(defaults, "memories.use_memories");

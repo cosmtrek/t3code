@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Context folders are plain files an agent writes; timestamps are wall-clock ISO strings for humans.
+// oxlint-disable effecttsgo/node-builtin-import -- Context folders are plain files an agent writes; timestamps are wall-clock ISO strings for humans.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

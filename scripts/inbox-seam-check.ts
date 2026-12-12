@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A plain maintenance script, run by hand after each upstream sync.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- A plain maintenance script, run by hand after each upstream sync.
 /**
  * Checks that the inbox fork still plugs into upstream after a sync. See "Inbox seams" in FORK.md.
  *
@@ -305,10 +305,16 @@ const seams: ReadonlyArray<Check> = [
     fix: "Pass the panel's environment to loaded and loading checkout commands.",
   },
   {
-    name: "RepositoryIdentityResolver and ProjectEnrichmentService invalidate on external Forge changes",
+    name: "RepositoryIdentityResolver invalidates on external Forge changes",
     file: "apps/server/src/project/RepositoryIdentityResolver.ts",
     ok: (text) => text.includes("externalDriverRevision()"),
     fix: "Invalidate cached repository identities whenever externalDriverRevision() advances.",
+  },
+  {
+    name: "ProjectEnrichmentService invalidates on external Forge changes",
+    file: "apps/server/src/project/ProjectEnrichmentService.ts",
+    ok: (text) => text.includes("externalDriverRevision()"),
+    fix: "Invalidate cached project enrichment repository identities whenever externalDriverRevision() advances.",
   },
   {
     name: "Mounted web thread PR badges subscribe to forgeDescriptorsRevisionAtom",

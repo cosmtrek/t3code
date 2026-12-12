@@ -51,11 +51,11 @@ git push --force-with-lease origin r/main
 
 Then run `git rebase r/main` on any personal branch that has not landed yet.
 
-Before pushing, hold the fork's code to upstream's current rules. Run typecheck, lint and knip
+Before pushing, hold the fork's code to upstream's current rules. Run `vp run check` and `vp run knip:check`
 on the result, then list every rule opt-out the fork adds:
 
 ```bash
-git diff v0.1.9 r/main -U0 | grep -E '^\+\+\+|^\+.*(@effect-diagnostics|oxlint-disable|@ts-expect-error|as any)'
+git diff v0.1.16 r/main -U0 | grep -E '^\+\+\+|^\+.*(oxlint-disable|@ts-expect-error|as any)'
 ```
 
 Rewrite code to follow the rule wherever it can. Keep an opt-out only when the code cannot follow
@@ -336,7 +336,7 @@ Review this list after every sync, and upstream whatever upstream would take.
 | `apps/server/package.json`                                                | Add the fork-client workspace dependency.                                                                                                                                                                                                                  |
 | `apps/web/package.json`                                                   | Add the fork-client workspace dependency.                                                                                                                                                                                                                  |
 | `.vite-hooks/pre-commit`                                                  | Run vp staged through heavy when the host provides it, queuing expensive checks.                                                                                                                                                                           |
-| `apps/server/src/orchestration-v2/ProviderTurnStartService{,.test}.ts`    | Ask the fork to match the resolved cwd against bot work and memory directories, then opt those turns out of provider memory.                                                                                                                               |
+| `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`            | Ask the fork to match the resolved cwd against bot work and memory directories, then opt those turns out of provider memory.                                                                                                                               |
 | `packages/provider-core/src/server/ProviderAdapter.ts`                    | Add the optional provider memory opt-out to the server-side adapter policy.                                                                                                                                                                                |
 | `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2{,.test}.ts`    | Disable auto memory in the query environment for opted-out threads.                                                                                                                                                                                        |
 | `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2{,.test}.ts`     | Disable memory use and generation on new native threads that opt out.                                                                                                                                                                                      |
@@ -417,7 +417,7 @@ git checkout --theirs apps/web/src/routeTree.gen.ts
 node scripts/inbox-seam-check.ts regen-route-tree && git add apps/web/src/routeTree.gen.ts
 
 node scripts/inbox-seam-check.ts --since v0.1.8 --to v0.1.9   # both old and new upstream tags
-vp run typecheck   # plus lint, knip, and: vp test run apps/server/src/fork
+vp run check       # plus knip:check, and: vp test run apps/server/src/fork
 ```
 
 The check lists each seam, the upstream symbols and behavior the fork relies on, and paths

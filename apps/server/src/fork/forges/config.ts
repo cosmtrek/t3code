@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Executable paths must be absolute in the server's native syntax.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Executable paths must be absolute in the server's native syntax.
 import * as NodePath from "node:path";
 import { ForgeInstanceId } from "@t3tools/fork-client/forges";
 import * as Effect from "effect/Effect";

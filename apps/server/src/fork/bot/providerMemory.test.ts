@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercise host path separators.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercise host path separators.
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { disablesProviderMemory } from "./providerMemory.ts";

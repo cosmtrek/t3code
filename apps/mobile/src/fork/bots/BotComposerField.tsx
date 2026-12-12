@@ -15,18 +15,14 @@ import {
   useComposerChrome,
   useComposerTextStyle,
 } from "../../components/ComposerSurface";
-import { ComposerActionButton, ComposerToolbarRow } from "../../components/ComposerToolbar";
+import { ComposerActionButton } from "../../components/ComposerToolbar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useComposerTextRole } from "../../features/settings/appearance/useScaledTextRole";
 import {
-  ComposerDictationCancelAction,
-  ComposerDictationDraftContent,
+  ComposerDictationButton,
   ComposerDictationError,
-  ComposerDictationPrimaryAction,
-  ComposerDictationStartAction,
-  ComposerDictationStatus,
-  ComposerDictationToolbar,
-  useDictationAccessibilityFocus,
+  ComposerDictationLevelPill,
+  VoiceWaveform,
 } from "../../features/voice-input/ComposerDictationControl";
 import { useVoiceInputController } from "../../features/voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../../features/voice-input/voiceInputPresentation";
@@ -82,7 +78,11 @@ export function BotComposerField(props: {
   const chrome = useComposerChrome();
   const [focused, setFocused] = useState(false);
   // Animate only while typing, as the thread composer does; a restored draft lands in place.
-  const compactEditor = useCompactComposerEditor(bodyText, draft, Platform.OS === "ios" && focused);
+  const compactEditor = useCompactComposerEditor(
+    bodyText,
+    draft.length > 0,
+    Platform.OS === "ios" && focused,
+  );
   const voiceInput = useVoiceInputController({
     ownerKey: props.ownerKey,
     label: props.label,
@@ -93,17 +93,16 @@ export function BotComposerField(props: {
     onChangeDraftMessage: changeDraft,
     onChangeSelection: setSelection,
   });
-  const voicePresentation = resolveVoiceComposerPresentation(
-    voiceInput.state,
-    voiceInput.elapsedSeconds,
-  );
-  const dictating = voicePresentation.statusKind === "active";
-  const {
-    startRef: dictationStartRef,
-    finishRef: dictationFinishRef,
-    focusStart,
-    focusFinish,
-  } = useDictationAccessibilityFocus();
+  const voicePresentation = resolveVoiceComposerPresentation(voiceInput.state);
+  const dictationCoversDraft =
+    !voiceInput.draftHadText &&
+    (voiceInput.state.phase === "recording" ||
+      voiceInput.state.phase === "transcribing" ||
+      voiceInput.state.phase === "post-processing");
+  const dictationLevelFloats =
+    voiceInput.draftHadText &&
+    (voiceInput.state.phase === "recording" || voiceInput.state.phase === "transcribing");
+  const firstLineHeight = Math.ceil(bodyText.lineHeight);
   const locked = props.posting || voiceInput.blocksSubmission;
   const canSend = props.blocked === null && !locked && props.attachments.canSubmit;
 
@@ -158,16 +157,48 @@ export function BotComposerField(props: {
       textStyle={textStyle}
     />
   );
-  const dictationStart = (
-    <ComposerDictationStartAction
-      ref={dictationStartRef}
+  const dictationButton = (
+    <ComposerDictationButton
       size={chrome.controlSize}
       state={voiceInput.state}
+      statusLabel={voicePresentation.statusLabel}
       isAvailable={voiceInput.isAvailable}
       disabled={locked}
       onStart={voiceInput.start}
+      onStop={voiceInput.stop}
       onCancel={voiceInput.cancel}
     />
+  );
+  const coverableEditor = (
+    <>
+      <View
+        collapsable={false}
+        accessibilityElementsHidden={dictationCoversDraft}
+        importantForAccessibility={dictationCoversDraft ? "no-hide-descendants" : "auto"}
+        pointerEvents={dictationCoversDraft ? "none" : "auto"}
+        style={{ flex: 1, minHeight: 0, opacity: dictationCoversDraft ? 0 : 1 }}
+      >
+        {editor}
+      </View>
+      {dictationCoversDraft ? (
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          pointerEvents="none"
+          className="absolute inset-x-0 top-0 flex-row items-center"
+          style={
+            compactEditor.isExpanded
+              ? {
+                  top: compactEditor.editorProps.contentInsetVertical,
+                  height: firstLineHeight,
+                }
+              : { bottom: 0 }
+          }
+        >
+          <VoiceWaveform audioLevels={voiceInput.audioLevels} height={firstLineHeight} />
+        </View>
+      ) : null}
+    </>
   );
 
   return (
@@ -185,6 +216,11 @@ export function BotComposerField(props: {
         pointerEvents="none"
       />
       <View className="w-full self-center" style={{ maxWidth: props.contentMaxWidth }}>
+        {dictationLevelFloats ? (
+          <View pointerEvents="none" className="absolute inset-x-0 bottom-full z-10 pb-2">
+            <ComposerDictationLevelPill audioLevels={voiceInput.audioLevels} />
+          </View>
+        ) : null}
         <ComposerSurface
           animateLayout={false}
           style={{
@@ -210,15 +246,12 @@ export function BotComposerField(props: {
             <>
               <ComposerDictationError
                 error={voiceInput.state.phase === "error" ? voiceInput.state.error : null}
+                code={voiceInput.state.errorCode}
                 onDismiss={voiceInput.cancel}
               />
               {props.attachments.strip}
               <View onLayout={compactEditor.onRowLayout}>
-                <ComposerDictationDraftContent
-                  className="flex-row items-end"
-                  compact
-                  hidden={dictating}
-                >
+                <View className="flex-row items-end">
                   {props.attachments.renderButton({
                     size: chrome.controlSize,
                     disabled: locked,
@@ -234,13 +267,15 @@ export function BotComposerField(props: {
                   />
                   {/* TalkBack orders siblings by position; outside this row the editor reads after Send. */}
                   <Animated.View
-                    style={[
-                      compactEditor.editorStyle,
-                      // iOS destroys a view under display: none; the editor would lose its focus and caret.
-                      Platform.OS === "android" && dictating ? { display: "none" } : undefined,
-                    ]}
+                    accessible={dictationCoversDraft || undefined}
+                    accessibilityLabel={
+                      dictationCoversDraft
+                        ? (voicePresentation.statusLabel ?? props.copy.placeholder)
+                        : undefined
+                    }
+                    style={compactEditor.editorStyle}
                   >
-                    {editor}
+                    {coverableEditor}
                   </Animated.View>
                   <View
                     className="min-w-0 shrink flex-row items-center"
@@ -248,58 +283,11 @@ export function BotComposerField(props: {
                       compactEditor.isExpanded ? { flex: 1, justifyContent: "flex-end" } : undefined
                     }
                   >
-                    {dictationStart}
+                    {dictationButton}
                     {sendButton}
                   </View>
-                </ComposerDictationDraftContent>
+                </View>
               </View>
-              <Animated.View
-                accessibilityElementsHidden={!dictating}
-                collapsable={false}
-                importantForAccessibility={dictating ? "auto" : "no-hide-descendants"}
-                pointerEvents={dictating ? "auto" : "none"}
-                style={{ position: "absolute", bottom: chrome.paddingVertical, left: 0, right: 0 }}
-              >
-                <ComposerDictationToolbar
-                  showsDictation={dictating}
-                  onShown={focusFinish}
-                  onHidden={focusStart}
-                  visible={dictating}
-                >
-                  <ComposerToolbarRow
-                    paddingBottom={0}
-                    paddingHorizontal={0}
-                    paddingTop={0}
-                    style={{ gap: 0 }}
-                  >
-                    <ComposerDictationCancelAction
-                      size={chrome.controlSize}
-                      presentation={voicePresentation}
-                      onCancel={voiceInput.cancel}
-                    />
-                    <ComposerDictationStatus
-                      audioLevels={voiceInput.audioLevels}
-                      elapsedSeconds={voiceInput.elapsedSeconds}
-                      phase={voiceInput.state.phase}
-                      presentation={voicePresentation}
-                    />
-                    <View className="shrink-0 flex-row items-center">
-                      <ComposerDictationPrimaryAction
-                        ref={dictationFinishRef}
-                        size={chrome.controlSize}
-                        state={voiceInput.state}
-                        presentation={voicePresentation}
-                        isAvailable={voiceInput.isAvailable}
-                        disabled={locked}
-                        onStart={voiceInput.start}
-                        onConfirm={voiceInput.stop}
-                        onCancel={voiceInput.cancel}
-                      />
-                      {voicePresentation.showsSend ? sendButton : null}
-                    </View>
-                  </ComposerToolbarRow>
-                </ComposerDictationToolbar>
-              </Animated.View>
             </>
           )}
         </ComposerSurface>
