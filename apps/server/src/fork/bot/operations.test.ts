@@ -1821,8 +1821,16 @@ describe("bot turns", () => {
           const itemWorker = h.runs.at(-1)!;
           yield* h.bot.finishRun(botId, run1, "completed");
 
-          // Pause so both the routine thread and the unrelated item thread wake the same turn.
+          // Pause so both the routine thread and the unrelated item thread wake the same turn,
+          // along with a fresh routine trigger in the same turn (R1).
           yield* h.bot.setPaused({ botId, paused: true });
+          const otherRoutine = yield* store.addRoutine(botId, {
+            title: "Other routine",
+            prompt: "Other",
+            schedule: { type: "daily", time: "10:00" },
+            nextDueAt: null,
+          });
+          yield* h.bot.runRoutineNow({ botId, routineId: otherRoutine });
           for (const worker of [routineWorker, itemWorker]) {
             h.replies.set(worker.runId, "## Report\nDone.");
             h.shells.set(worker.threadId, {
@@ -1840,14 +1848,289 @@ describe("bot turns", () => {
           }
           yield* h.bot.setPaused({ botId, paused: false });
           const mixedRun = h.runs.at(-1)!.runId;
+          yield* tool("say", "Interim mixed update.");
           h.replies.set(mixedRun, "Both digest and bug fix finished.");
           yield* h.bot.finishRun(botId, mixedRun, "completed");
           const chat = (yield* store.chatPage(botId, 25)).chat;
-          expect(chat.at(-1)?.routineMessageId).toBeUndefined();
+          expect(chat.slice(-2)).toMatchObject([
+            { text: "Interim mixed update.", routineMessageId: null },
+            { text: "Both digest and bug fix finished.", routineMessageId: null },
+          ]);
           expect(groupBotChat(chat, "last")).toMatchObject([
             { kind: "routine", title: "Daily digest", quiet: false, reports: [] },
+            { kind: "routine", title: "Other routine", quiet: false, reports: [] },
+            { kind: "message", message: { text: "Interim mixed update." } },
             { kind: "message", message: { text: "Both digest and bug fix finished." } },
           ]);
+
+          // A user message arriving with a routine wakeup also keeps the reply in main chat, and a
+          // `thread send` during that user-mixed turn detaches the worker from the old routine (R3).
+          yield* h.bot.runRoutineNow({ botId, routineId: digest });
+          const run2 = h.runs.at(-1)!.runId;
+          yield* tool(
+            "thread",
+            "start",
+            "--project=Repo",
+            `--routine=${digest}`,
+            "--follow=now",
+            "Digest 2",
+          );
+          const worker2 = h.runs.at(-1)!;
+          yield* h.bot.finishRun(botId, run2, "completed");
+          yield* h.bot.setPaused({ botId, paused: true });
+          h.replies.set(worker2.runId, "## Report\nDigest 2 done.");
+          h.shells.set(worker2.threadId, {
+            latestRunId: worker2.runId,
+            title: "Worker",
+            status: "completed",
+          });
+          yield* followThreads(
+            Stream.make({
+              type: "run.updated",
+              threadId: worker2.threadId,
+              payload: { id: worker2.runId, status: "completed" },
+            } as never),
+          );
+          yield* h.sendAndDrain({ botId, text: "Reuse that thread for an ad-hoc check" });
+          yield* h.bot.setPaused({ botId, paused: false });
+          const userMixedRun = h.runs.at(-1)!.runId;
+          yield* tool("thread", "send", worker2.threadId, "Ad-hoc check");
+          const adHocRun = h.runs.at(-1)!;
+          h.replies.set(userMixedRun, "Sent your ad-hoc check.");
+          yield* h.bot.finishRun(botId, userMixedRun, "completed");
+          expect(yield* store.getThread(worker2.threadId)).toMatchObject({
+            routineMessageId: null,
+          });
+          h.replies.set(adHocRun.runId, "## Report\nAd-hoc done.");
+          h.shells.set(worker2.threadId, {
+            latestRunId: adHocRun.runId,
+            title: "Worker",
+            status: "completed",
+          });
+          yield* followThreads(
+            Stream.make({
+              type: "run.updated",
+              threadId: worker2.threadId,
+              payload: { id: adHocRun.runId, status: "completed" },
+            } as never),
+          );
+          const adHocWake = h.runs.at(-1)!.runId;
+          h.replies.set(adHocWake, "Ad-hoc result ready.");
+          yield* h.bot.finishRun(botId, adHocWake, "completed");
+          const afterAdHoc = (yield* store.chatPage(botId, 50)).chat;
+          expect(afterAdHoc.at(-1)?.routineMessageId).toBeUndefined();
+          expect(groupBotChat(afterAdHoc, "last").at(-1)).toMatchObject({
+            kind: "message",
+            message: { text: "Ad-hoc result ready." },
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "handles multi-routine wakeups, failed-event retries, queued --fresh sends, fast completion, and hand-back cleanly",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
+          const store = h.runtime.existingStore()!;
+          const addRoutine = (title: string) =>
+            store.addRoutine(botId, {
+              title,
+              prompt: title,
+              schedule: { type: "daily", time: "09:00" },
+              nextDueAt: null,
+            });
+          const routineA = yield* addRoutine("Routine A");
+          const routineB = yield* addRoutine("Routine B");
+          const itemId = yield* store.addItem(botId, { title: "Item", note: "" }, "t0");
+          const tool = (...argv: string[]) => h.bot.runTool({ bot: botId, argv, stdin: "" });
+          const emitRun = (threadId: string, runId: string, status: string, reply?: string) =>
+            Effect.gen(function* () {
+              if (reply !== undefined) h.replies.set(runId, reply);
+              h.shells.set(threadId, { latestRunId: runId, title: "Worker", status });
+              yield* followThreads(
+                Stream.make({
+                  type: "run.updated",
+                  threadId,
+                  payload: { id: runId, status },
+                } as never),
+              );
+            });
+
+          // R2: Two different routine wakeups consumed in the same turn stay in main chat rather
+          // than shoving both reports into Routine B.
+          yield* h.bot.runRoutineNow({ botId, routineId: routineA });
+          const runA = h.runs.at(-1)!.runId;
+          yield* tool(
+            "thread",
+            "start",
+            "--project=Repo",
+            `--routine=${routineA}`,
+            "--follow=now",
+            "Work A",
+          );
+          const workerA = h.runs.at(-1)!;
+          yield* h.bot.finishRun(botId, runA, "completed");
+
+          yield* h.bot.runRoutineNow({ botId, routineId: routineB });
+          const runB = h.runs.at(-1)!.runId;
+          yield* tool(
+            "thread",
+            "start",
+            "--project=Repo",
+            `--routine=${routineB}`,
+            "--follow=now",
+            "Work B",
+          );
+          const workerB = h.runs.at(-1)!;
+          yield* h.bot.finishRun(botId, runB, "completed");
+
+          yield* h.bot.setPaused({ botId, paused: true });
+          yield* emitRun(workerA.threadId, workerA.runId, "completed", "## Report\nA done.");
+          yield* emitRun(workerB.threadId, workerB.runId, "completed", "## Report\nB done.");
+          yield* h.bot.setPaused({ botId, paused: false });
+          const combinedRun = h.runs.at(-1)!.runId;
+          h.replies.set(combinedRun, "A and B both finished.");
+          yield* h.bot.finishRun(botId, combinedRun, "completed");
+          const afterCombined = (yield* store.chatPage(botId, 25)).chat;
+          expect(afterCombined.at(-1)).toMatchObject({
+            text: "A and B both finished.",
+            routineMessageId: null,
+          });
+          expect(groupBotChat(afterCombined, "last")).toMatchObject([
+            { kind: "routine", title: "Routine A", quiet: false, reports: [] },
+            { kind: "routine", title: "Routine B", quiet: false, reports: [] },
+            { kind: "message", message: { text: "A and B both finished." } },
+          ]);
+
+          // R4: Queued `thread send --fresh` on an active worker preserves the in-flight run's
+          // attribution and attributes the queued run to the newer routine firing.
+          yield* h.bot.runRoutineNow({ botId, routineId: routineA });
+          const runA1 = h.runs.at(-1)!.runId;
+          yield* tool(
+            "thread",
+            "start",
+            "--project=Repo",
+            `--routine=${routineA}`,
+            "--follow=now",
+            "A1",
+          );
+          const activeWorker = h.runs.at(-1)!;
+          yield* h.bot.finishRun(botId, runA1, "completed");
+          const routineA1Id = (yield* store.chatPage(botId, 50)).chat.findLast(
+            (line) => line.text === 'Routine "Routine A" run by hand',
+          )!.id;
+
+          yield* h.bot.runRoutineNow({ botId, routineId: routineA });
+          const runA2 = h.runs.at(-1)!.runId;
+          yield* tool("thread", "send", "--fresh", activeWorker.threadId, "A2");
+          const queuedWorkerRun = h.runs.at(-1)!;
+          yield* h.bot.finishRun(botId, runA2, "completed");
+          const routineA2Id = (yield* store.chatPage(botId, 50)).chat.findLast(
+            (line) => line.text === 'Routine "Routine A" run by hand',
+          )!.id;
+          // Neither firing should be prematurely quiet, and old in-flight run keeps routineA1Id.
+          expect(yield* store.getThread(activeWorker.threadId)).toMatchObject({
+            routineMessageId: routineA1Id,
+          });
+          expect(
+            groupBotChat((yield* store.chatPage(botId, 50)).chat, "last").slice(-2),
+          ).toMatchObject([
+            { kind: "routine", id: routineA1Id, quiet: false, reports: [] },
+            { kind: "routine", id: routineA2Id, quiet: false, reports: [] },
+          ]);
+
+          // Old run finishes -> wakes bot and merges into routineA1Id.
+          yield* emitRun(
+            activeWorker.threadId,
+            activeWorker.runId,
+            "completed",
+            "## Report\nA1 ok.",
+          );
+          const wakeA1 = h.runs.at(-1)!.runId;
+          h.replies.set(wakeA1, "Report for A1.");
+          yield* h.bot.finishRun(botId, wakeA1, "completed");
+
+          // Queued run starts and finishes -> wakes bot and merges into routineA2Id.
+          yield* emitRun(activeWorker.threadId, queuedWorkerRun.runId, "running");
+          expect(yield* store.getThread(activeWorker.threadId)).toMatchObject({
+            routineMessageId: routineA2Id,
+          });
+          yield* emitRun(
+            activeWorker.threadId,
+            queuedWorkerRun.runId,
+            "completed",
+            "## Report\nA2 ok.",
+          );
+          const wakeA2 = h.runs.at(-1)!.runId;
+          h.replies.set(wakeA2, "Report for A2.");
+          yield* h.bot.finishRun(botId, wakeA2, "completed");
+          expect(
+            groupBotChat((yield* store.chatPage(botId, 50)).chat, "last").slice(-2),
+          ).toMatchObject([
+            { kind: "routine", id: routineA1Id, reports: [{ text: "Report for A1." }] },
+            { kind: "routine", id: routineA2Id, reports: [{ text: "Report for A2." }] },
+          ]);
+
+          // R5: Recording a routine send after the run already reached a terminal key does not
+          // clobber the terminal status back to `running`.
+          yield* store.recordRoutineSend(
+            activeWorker.threadId,
+            queuedWorkerRun.runId,
+            routineA2Id,
+            "started",
+            "t1",
+          );
+          expect(yield* store.getThread(activeWorker.threadId)).toMatchObject({
+            status: "completed",
+          });
+
+          // S2: `handBack` clears stale routine attribution on the thread.
+          yield* store.updateThread(activeWorker.threadId, { takenOver: true }, "t2");
+          yield* h.bot.handBack({ botId, threadId: activeWorker.threadId });
+          expect(yield* store.getThread(activeWorker.threadId)).toMatchObject({
+            takenOver: false,
+            routineMessageId: null,
+          });
+          const handBackRun = h.runs.at(-1)!.runId;
+          h.replies.set(handBackRun, Bots.NO_REPLY);
+          yield* h.bot.finishRun(botId, handBackRun, "completed");
+
+          // R6: A failed non-routine waking event replayed alongside a routine wakeup still keeps
+          // the reply in main chat even though `wakes` was cleared to 0 on retry.
+          yield* store.addThread({
+            threadId: "item-retry-worker",
+            botId,
+            projectId: "p1",
+            itemId,
+            follow: "now",
+            createdAt: "t3",
+          });
+          h.runtime.ownedThreads.set("item-retry-worker", botId);
+          yield* emitRun(
+            "item-retry-worker",
+            "item-retry-run",
+            "completed",
+            "## Report\nItem done.",
+          );
+          const failedItemTurn = h.runs.at(-1)!.runId;
+          yield* h.bot.finishRun(botId, failedItemTurn, "failed");
+
+          yield* h.bot.runRoutineNow({ botId, routineId: routineB });
+          const retriedMixedRun = h.runs.at(-1)!.runId;
+          h.replies.set(retriedMixedRun, "Handled retried item and Routine B.");
+          yield* h.bot.finishRun(botId, retriedMixedRun, "completed");
+          const finalChat = (yield* store.chatPage(botId, 50)).chat;
+          expect(finalChat.at(-1)).toMatchObject({
+            text: "Handled retried item and Routine B.",
+            routineMessageId: null,
+          });
+          expect(groupBotChat(finalChat, "last").at(-1)).toMatchObject({
+            kind: "message",
+            message: { text: "Handled retried item and Routine B." },
+          });
         }),
       ),
   );
