@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDateInEffect:off - Bots keep their role in a temporary folder; routines run on local wall-clock dates.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date-in-effect -- Bots keep their role in a temporary folder; routines run on local wall-clock dates.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodeSqlite from "node:sqlite";
@@ -630,21 +630,19 @@ const withChat = <E>(
           configPath: NodePath.join(dir, "channels.json"),
           background: false,
         }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)));
-        yield* Effect.gen(function* () {
-          yield* hub.start();
-          const example = hub.list().find((channel) => channel.id === "example")!;
-          yield* hub.save(
-            {
-              id: example.id,
-              kind: example.kind,
-              name: example.name,
-              baseUrl: example.baseUrl,
-              tokenFile: example.tokenFile,
-              enabled: true,
-            },
-            { create: false },
-          );
-        });
+        yield* hub.start();
+        const example = hub.list().find((channel) => channel.id === "example")!;
+        yield* hub.save(
+          {
+            id: example.id,
+            kind: example.kind,
+            name: example.name,
+            baseUrl: example.baseUrl,
+            tokenFile: example.tokenFile,
+            enabled: true,
+          },
+          { create: false },
+        );
         const inbox = yield* InboxStore.make(":memory:").pipe(Effect.provide(NodeServices.layer));
         yield* program(h).pipe(
           Effect.provide(Inbox.layer),

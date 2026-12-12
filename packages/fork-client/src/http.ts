@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line extendsNativeError:off -- thrown from plain fetch code and caught by React views, never in an Effect channel.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- thrown from plain fetch code and caught by React views, never in an Effect channel.
 export class ForkApiError extends Error {
   readonly status: number;
   readonly code: string;

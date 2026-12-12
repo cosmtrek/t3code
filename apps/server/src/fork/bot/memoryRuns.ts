@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Paths and run identities use the host representation.
+// oxlint-disable effecttsgo/node-builtin-import -- Paths and run identities use the host representation.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";

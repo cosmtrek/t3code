@@ -4,20 +4,25 @@ import {
   type ChatAttachment,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
 
 import {
   DraftId,
   composerFileNeedsReattach,
+  type ComposerFileAttachment,
   type ComposerImageAttachment,
   useComposerDraftStore,
   useComposerThreadDraft,
 } from "../../composerDraftStore";
 import type { ComposerPromptEditorHandle } from "../../components/ComposerPromptEditorTiptap";
 import {
+  attachmentsToReleaseOnUploadCapabilityLoss,
+  environmentFileAttachmentBytes,
   fileAttachmentCapabilityBlockReason,
   fileAttachmentStagingLimit,
+  fileFitsUploadLimit,
 } from "../../components/chat/composerAttachmentFiles";
 import { serializeComposerImages } from "../../components/chat/composerImagePersistence";
 import {
@@ -28,13 +33,18 @@ import { useComposerAttachmentIntake } from "../../components/chat/useComposerAt
 import {
   getUploadedAttachments,
   refreshExpiredAttachmentUploads,
+  releaseAttachmentUpload,
   releaseDraftAttachment,
   releaseDraftAttachments,
   startAttachmentUpload,
   useAttachmentUploadStore,
 } from "../../lib/attachmentUploadQueue";
 import { environmentServerConfigsAtom } from "../../state/server";
-import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  usePreparedConnection,
+} from "../../state/session";
 
 export function botComposerDraftId(environmentId: EnvironmentId, botId: string): DraftId {
   return DraftId.make(`bot-draft-${encodeURIComponent(JSON.stringify([environmentId, botId]))}`);
@@ -79,13 +89,14 @@ export function useBotComposerAttachments(
   const config = useAtomValue(environmentServerConfigsAtom, (configs) =>
     configs.get(environmentId),
   );
+  const preparedConnection = Option.getOrNull(usePreparedConnection(environmentId));
   const capabilities = {
     attachmentUploadsCapabilityKnown: config !== undefined,
     supportsAttachmentUploads: config !== undefined,
-    maxFileAttachmentBytes:
-      config?.environment.capabilities.fileAttachments?.maxUploadBytes ?? null,
+    maxFileAttachmentBytes: environmentFileAttachmentBytes(config ?? null, preparedConnection),
   };
-  const { supportsAttachmentUploads, maxFileAttachmentBytes } = capabilities;
+  const { attachmentUploadsCapabilityKnown, supportsAttachmentUploads, maxFileAttachmentBytes } =
+    capabilities;
   const fileStagingLimit = fileAttachmentStagingLimit(capabilities);
   const submission = useSubmissions((state) => state.byDraft[target]);
   const sending = submission?.sending === true;
@@ -103,29 +114,43 @@ export function useBotComposerAttachments(
     (hasAttachments
       ? canAttach &&
         uploadsReady &&
-        fileAttachmentCapabilityBlockReason({ ...capabilities, files }) === null
+        fileAttachmentCapabilityBlockReason({ ...capabilities, files, environmentId }) === null
       : draft.prompt.trim() !== "");
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands draft attachments to the environment upload queue, including after hydration and reconnect
   useEffect(() => {
-    if (!canOperate || !supportsAttachmentUploads) return;
+    if (!attachmentUploadsCapabilityKnown) return;
+    if (!supportsAttachmentUploads) {
+      for (const attachment of attachmentsToReleaseOnUploadCapabilityLoss([...images, ...files])) {
+        releaseAttachmentUpload(attachment.id);
+      }
+      return;
+    }
+    if (!canOperate) return;
+    const fitsLimit = (file: ComposerFileAttachment) =>
+      fileFitsUploadLimit(file, maxFileAttachmentBytes, environmentId);
+    for (const attachment of attachmentsToReleaseOnUploadCapabilityLoss(
+      files.filter((file) => !fitsLimit(file)),
+    )) {
+      releaseAttachmentUpload(attachment.id);
+    }
     for (const image of images) {
       startAttachmentUpload({ environmentId, image, draftTarget: target });
     }
-    if (fileStagingLimit === null) return;
     for (const file of files) {
-      if (!composerFileNeedsReattach(file) && file.sizeBytes <= fileStagingLimit) {
+      if (!composerFileNeedsReattach(file) && fitsLimit(file)) {
         startAttachmentUpload({ environmentId, image: file, draftTarget: target });
       }
     }
   }, [
+    attachmentUploadsCapabilityKnown,
     canOperate,
     supportsAttachmentUploads,
     environmentId,
     target,
     images,
     files,
-    fileStagingLimit,
+    maxFileAttachmentBytes,
   ]);
 
   const promptRef = useRef("");
@@ -163,7 +188,6 @@ export function useBotComposerAttachments(
   const intake = useComposerAttachmentIntake({
     activeThreadId: null,
     standaloneDraft: {
-      target,
       canAttach: () =>
         !isSending() &&
         supportsAttachmentUploads &&
@@ -177,6 +201,7 @@ export function useBotComposerAttachments(
     projectSelectionRequired: false,
     questionAttachmentTarget: null,
     attachmentTargetKey: target,
+    attachmentDraftTarget: target,
     fileStagingLimit,
     promptRef,
     composerImagesRef,
@@ -226,7 +251,11 @@ export function useBotComposerAttachments(
     if (images.length > 0) {
       if (
         !canAttach ||
-        fileAttachmentCapabilityBlockReason({ ...capabilities, files: current.files }) ||
+        fileAttachmentCapabilityBlockReason({
+          ...capabilities,
+          files: current.files,
+          environmentId,
+        }) ||
         !getUploadedAttachments({ environmentId, images })
       )
         return false;

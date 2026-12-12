@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Temporary native files verify token flags and symlink containment.
+// oxlint-disable effecttsgo/node-builtin-import -- Temporary native files verify token flags and symlink containment.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

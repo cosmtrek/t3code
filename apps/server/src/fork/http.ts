@@ -3,7 +3,7 @@
  * untouched. Clients authenticate like the device hub proxy: a session cookie, or a `wsTicket`
  * query parameter minted for media.
  */
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- a synchronous hash for ETags.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a synchronous hash for ETags.
 import * as NodeCrypto from "node:crypto";
 import {
   AuthOrchestrationOperateScope,
@@ -61,6 +61,7 @@ class ForkRequestError extends Schema.TaggedError<
   status: Schema.Number,
   code: Schema.String,
   detail: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 const TOO_LARGE = new ForkRequestError({
@@ -218,7 +219,8 @@ const body = Effect.gen(function* () {
   return yield* request.json.pipe(
     Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(JSON_MAX_BODY_BYTES)),
     Effect.mapError(
-      () => new ForkRequestError({ status: 400, code: "bad_request", detail: "Send JSON." }),
+      (cause) =>
+        new ForkRequestError({ status: 400, code: "bad_request", detail: "Send JSON.", cause }),
     ),
   );
 });

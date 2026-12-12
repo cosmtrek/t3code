@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Digest is effectful; delegation ids stay a plain function.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Digest is effectful; delegation ids stay a plain function.
 import * as NodeCrypto from "node:crypto";
 
 import * as DateTime from "effect/DateTime";

@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Token cache stamps require fractional mtimeMs, which FileSystem.FileInfo does not expose.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Token cache stamps require fractional mtimeMs, which FileSystem.FileInfo does not expose.
 import * as NodeFSP from "node:fs/promises";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Synchronous address validation retains the host's native path syntax.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous address validation retains the host's native path syntax.
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";

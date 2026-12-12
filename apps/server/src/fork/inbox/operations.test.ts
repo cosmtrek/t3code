@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Drives the inbox against temporary folders and a fake adapter.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Drives the inbox against temporary folders and a fake adapter.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
