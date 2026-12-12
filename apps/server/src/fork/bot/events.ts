@@ -147,10 +147,11 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
   const takenOver = owned.takenOver || takenNow;
 
   if (!isTerminalRunStatus(change.status)) {
-    if (owned.routineId !== null && !takenOver) {
+    if (owned.routineId !== null && !takenOver && change.status !== "queued") {
       yield* store.resolveThreadRunRoutine(owned.threadId, change.runId, false);
     }
     if (owned.status === change.status && seenRun) return;
+    if (change.status === "queued" && !isTerminalRunStatus(owned.status) && !seenRun) return;
     yield* store.updateThread(
       owned.threadId,
       {
@@ -183,6 +184,9 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
   ) {
     const held = `${change.runId}${HELD}`;
     if (owned.lastRunKey === held) return;
+    if (owned.routineId !== null && !takenOver) {
+      yield* store.resolveThreadRunRoutine(owned.threadId, change.runId, true, true);
+    }
     yield* store.updateThread(
       owned.threadId,
       { status: "running", lastRunKey: held },

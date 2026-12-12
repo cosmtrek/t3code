@@ -2042,6 +2042,13 @@ describe("bot turns", () => {
             { kind: "routine", id: routineA2Id, quiet: false, reports: [] },
           ]);
 
+          // R1: A queued `run.updated` for the queued run (e.g. queue reorder) must not overwrite
+          // the in-flight run's routine attribution or active status.
+          yield* emitRun(activeWorker.threadId, queuedWorkerRun.runId, "queued");
+          expect(yield* store.getThread(activeWorker.threadId)).toMatchObject({
+            routineMessageId: routineA1Id,
+            status: "running",
+          });
           // Old run finishes -> wakes bot and merges into routineA1Id.
           yield* emitRun(
             activeWorker.threadId,
@@ -2130,6 +2137,123 @@ describe("bot turns", () => {
           expect(groupBotChat(finalChat, "last").at(-1)).toMatchObject({
             kind: "message",
             message: { text: "Handled retried item and Routine B." },
+          });
+
+          // R2: A reused routine thread whose run enters `held` (background tasks) and finishes on
+          // a continuation run cleans up its `thread_routine_runs` row so quiet still works.
+          yield* h.bot.runRoutineNow({ botId, routineId: routineA });
+          const heldTriggerRun = h.runs.at(-1)!.runId;
+          yield* tool("thread", "send", activeWorker.threadId, "Held check");
+          const heldWorkerRun = h.runs.at(-1)!;
+          yield* h.bot.finishRun(botId, heldTriggerRun, "completed");
+          const heldRoutineId = (yield* store.chatPage(botId, 50)).chat.findLast(
+            (line) => line.text === 'Routine "Routine A" run by hand',
+          )!.id;
+          h.shells.set(activeWorker.threadId, {
+            latestRunId: heldWorkerRun.runId,
+            title: "Worker",
+            status: "completed",
+            pendingBackgroundTasks: [
+              { taskId: "bg1", kind: "command", awaited: true, description: "Wait for deploy" },
+            ] as never,
+          });
+          yield* followThreads(
+            Stream.make({
+              type: "run.updated",
+              threadId: activeWorker.threadId,
+              payload: { id: heldWorkerRun.runId, status: "completed" },
+            } as never),
+          );
+          expect(yield* store.getThread(activeWorker.threadId)).toMatchObject({
+            status: "running",
+            lastRunKey: `${heldWorkerRun.runId}:held`,
+            routineMessageId: heldRoutineId,
+          });
+          // Continuation run finishes the held work, bot says NO_REPLY -> card becomes quiet.
+          yield* emitRun(
+            activeWorker.threadId,
+            "held-continuation-run",
+            "completed",
+            "## Report\nNothing new.",
+          );
+          const heldWakeRun = h.runs.at(-1)!.runId;
+          h.replies.set(heldWakeRun, Bots.NO_REPLY);
+          yield* h.bot.finishRun(botId, heldWakeRun, "completed");
+          expect(
+            groupBotChat((yield* store.chatPage(botId, 50)).chat, "last").at(-1),
+          ).toMatchObject({
+            kind: "routine",
+            id: heldRoutineId,
+            quiet: true,
+            reports: [],
+          });
+
+          // R6: Duplicate fresh triggers of the same routine attach the spawned worker to the
+          // latest trigger instead of marking both quiet prematurely.
+          yield* h.bot.setPaused({ botId, paused: true });
+          yield* h.bot.runRoutineNow({ botId, routineId: routineB });
+          yield* h.bot.runRoutineNow({ botId, routineId: routineB });
+          yield* h.bot.setPaused({ botId, paused: false });
+          const dupRun = h.runs.at(-1)!.runId;
+          yield* tool(
+            "thread",
+            "start",
+            "--project=Repo",
+            `--routine=${routineB}`,
+            "--follow=now",
+            "Dup B",
+          );
+          const dupWorker = h.runs.at(-1)!;
+          yield* h.bot.finishRun(botId, dupRun, "completed");
+          const dupLatestId = (yield* store.chatPage(botId, 50)).chat.findLast(
+            (line) => line.text === 'Routine "Routine B" run by hand',
+          )!.id;
+          expect(yield* store.getThread(dupWorker.threadId)).toMatchObject({
+            routineMessageId: dupLatestId,
+          });
+          expect(
+            groupBotChat((yield* store.chatPage(botId, 50)).chat, "last").at(-1),
+          ).toMatchObject({
+            kind: "routine",
+            id: dupLatestId,
+            quiet: false,
+            reports: [],
+          });
+
+          // R5: A failed routine trigger retried alongside its own worker wakeup and another new
+          // routine trigger keeps the combined reply in main chat (not allFreshTriggers).
+          yield* h.bot.runRoutineNow({ botId, routineId: routineA });
+          const failRoutineRun = h.runs.at(-1)!.runId;
+          yield* tool(
+            "thread",
+            "start",
+            "--project=Repo",
+            `--routine=${routineA}`,
+            "--follow=now",
+            "Fail A",
+          );
+          const failRoutineWorker = h.runs.at(-1)!;
+          yield* h.bot.finishRun(botId, failRoutineRun, "failed");
+          yield* h.bot.setPaused({ botId, paused: true });
+          yield* emitRun(
+            failRoutineWorker.threadId,
+            failRoutineWorker.runId,
+            "completed",
+            "## Report\nA recovered.",
+          );
+          yield* h.bot.runRoutineNow({ botId, routineId: routineB });
+          yield* h.bot.setPaused({ botId, paused: false });
+          const retriedRoutineRun = h.runs.at(-1)!.runId;
+          h.replies.set(retriedRoutineRun, "Combined retried A and new B.");
+          yield* h.bot.finishRun(botId, retriedRoutineRun, "completed");
+          const afterR5 = (yield* store.chatPage(botId, 50)).chat;
+          expect(afterR5.at(-1)).toMatchObject({
+            text: "Combined retried A and new B.",
+            routineMessageId: null,
+          });
+          expect(groupBotChat(afterR5, "last").at(-1)).toMatchObject({
+            kind: "message",
+            message: { text: "Combined retried A and new B." },
           });
         }),
       ),

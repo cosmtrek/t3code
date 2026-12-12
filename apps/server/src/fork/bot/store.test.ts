@@ -127,6 +127,7 @@ describe("BotStore", () => {
           DROP INDEX chat_routine_message;
           ALTER TABLE chat DROP COLUMN routine_message_id;
           ALTER TABLE threads DROP COLUMN routine_message_id;
+          ALTER TABLE queue DROP COLUMN is_routine_trigger;
           ALTER TABLE queue DROP COLUMN originally_wakes;
           ALTER TABLE queue DROP COLUMN routine_id;
           ALTER TABLE questions DROP COLUMN can_settle;
@@ -603,6 +604,7 @@ describe("BotStore", () => {
             DROP INDEX chat_routine_message;
             ALTER TABLE chat DROP COLUMN routine_message_id;
             ALTER TABLE threads DROP COLUMN routine_message_id;
+            ALTER TABLE queue DROP COLUMN is_routine_trigger;
             ALTER TABLE queue DROP COLUMN originally_wakes;
             ALTER TABLE queue DROP COLUMN routine_id;
             PRAGMA user_version = 23;`);
@@ -614,9 +616,10 @@ describe("BotStore", () => {
           `INSERT INTO queue (bot_id, text, wakes, created_at, routine_message_id)
              VALUES ('bot', ?, 1, ?, 'msg_routine_legacy')`,
         ).run(`Routine ${routineId} "Daily digest" is due. Check feeds`, AT);
+        // A v23 waking item event that already failed once (wakes=0, attempts=1) before upgrade.
         db.prepare(
-          `INSERT INTO queue (bot_id, text, wakes, created_at, routine_message_id)
-             VALUES ('bot', 'Thread item-1 completed.', 1, ?, NULL)`,
+          `INSERT INTO queue (bot_id, text, wakes, attempts, created_at, routine_message_id)
+             VALUES ('bot', 'Thread item-1 completed.', 0, 1, ?, NULL)`,
         ).run(AT);
       }
       const upgraded = yield* BotStore.make(file);
