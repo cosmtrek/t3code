@@ -121,7 +121,7 @@ export interface ChatMessage {
   readonly createdAt: string;
   readonly turnRunId: string | null;
   readonly turnAnswersUser?: boolean;
-  readonly routineMessageId?: string;
+  readonly routineMessageId?: string | null;
   readonly event?: BotChatEvent;
   /** Pages its work thread showed with `html_render`, shown above the text. */
   readonly renders?: ReadonlyArray<HtmlRenderReference>;
@@ -219,7 +219,12 @@ export const TERMINAL_RUN_STATUSES = [
   "cancelled",
   "rolled_back",
 ] as const;
+const TERMINAL_STATUS_SET: ReadonlySet<string> = new Set(TERMINAL_RUN_STATUSES);
 const ENDED_SQL = TERMINAL_RUN_STATUSES.map((status) => `'${status}'`).join(", ");
+const isTerminalRunKey = (lastRunKey: string | null, runId: string) =>
+  lastRunKey !== null &&
+  lastRunKey.startsWith(`${runId}:`) &&
+  TERMINAL_STATUS_SET.has(lastRunKey.slice(runId.length + 1));
 
 export interface OwnedThread {
   readonly threadId: string;
@@ -471,9 +476,34 @@ const MIGRATIONS: ReadonlyArray<string> = [
    ALTER TABLE questions DROP COLUMN follow_up_key;`,
   `ALTER TABLE chat ADD COLUMN routine_message_id TEXT;
    CREATE INDEX chat_routine_message ON chat (bot_id, routine_message_id)
-     WHERE routine_message_id IS NOT NULL;
+     WHERE routine_message_id IS NOT NULL AND routine_message_id != '';
    ALTER TABLE threads ADD COLUMN routine_message_id TEXT;
-   ALTER TABLE queue ADD COLUMN routine_id INTEGER;`,
+   CREATE INDEX threads_routine_message ON threads (bot_id, routine_message_id)
+     WHERE routine_message_id IS NOT NULL;
+   ALTER TABLE queue ADD COLUMN routine_id INTEGER;
+   ALTER TABLE queue ADD COLUMN originally_wakes INTEGER NOT NULL DEFAULT 0;
+   UPDATE queue SET originally_wakes = wakes;
+   UPDATE queue
+   SET routine_id = (
+     SELECT r.id FROM routines r
+     WHERE r.bot_id = queue.bot_id
+       AND (
+         queue.text LIKE 'Routine ' || r.id || ' "%'
+         OR queue.text LIKE 'The user ran routine ' || r.id || ' "%'
+       )
+     LIMIT 1
+   )
+   WHERE routine_message_id IS NOT NULL AND routine_id IS NULL;
+   CREATE INDEX queue_routine_message ON queue (bot_id, routine_message_id)
+     WHERE routine_message_id IS NOT NULL;
+   CREATE TABLE thread_routine_runs (
+     thread_id TEXT NOT NULL REFERENCES threads(thread_id) ON DELETE CASCADE,
+     run_id TEXT NOT NULL,
+     routine_message_id TEXT,
+     PRIMARY KEY (thread_id, run_id)
+   );
+   CREATE INDEX thread_routine_runs_by_message ON thread_routine_runs (routine_message_id)
+     WHERE routine_message_id IS NOT NULL;`,
 ];
 
 /** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
@@ -558,7 +588,7 @@ function toChat(row: Row): ChatMessage {
     ...(row.turn_answers_user === 1 ? { turnAnswersUser: true } : {}),
     ...(row.routine_message_id == null
       ? {}
-      : { routineMessageId: text(row, "routine_message_id") }),
+      : { routineMessageId: text(row, "routine_message_id") || null }),
     ...(row.event == null ? {} : { event: JSON.parse(text(row, "event")) as BotChatEvent }),
     ...(row.renders === null || row.renders === undefined
       ? {}
@@ -804,9 +834,12 @@ export class BotStore extends Context.Service<
     readonly markSaid: (
       ...args: Parameters<BotDatabase["markSaid"]>
     ) => Effect.Effect<ReturnType<BotDatabase["markSaid"]>, BotStoreError>;
-    readonly turnRoutineMessageId: (
-      ...args: Parameters<BotDatabase["turnRoutineMessageId"]>
-    ) => Effect.Effect<ReturnType<BotDatabase["turnRoutineMessageId"]>, BotStoreError>;
+    readonly turnRoutineMessageIdForRoutine: (
+      ...args: Parameters<BotDatabase["turnRoutineMessageIdForRoutine"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["turnRoutineMessageIdForRoutine"]>, BotStoreError>;
+    readonly turnReplyRoutineMessageId: (
+      ...args: Parameters<BotDatabase["turnReplyRoutineMessageId"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["turnReplyRoutineMessageId"]>, BotStoreError>;
     readonly quietRoutineMessageIds: (
       ...args: Parameters<BotDatabase["quietRoutineMessageIds"]>
     ) => Effect.Effect<ReturnType<BotDatabase["quietRoutineMessageIds"]>, BotStoreError>;
@@ -864,6 +897,15 @@ export class BotStore extends Context.Service<
     readonly updateThread: (
       ...args: Parameters<BotDatabase["updateThread"]>
     ) => Effect.Effect<ReturnType<BotDatabase["updateThread"]>, BotStoreError>;
+    readonly recordRoutineSend: (
+      ...args: Parameters<BotDatabase["recordRoutineSend"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["recordRoutineSend"]>, BotStoreError>;
+    readonly resolveThreadRunRoutine: (
+      ...args: Parameters<BotDatabase["resolveThreadRunRoutine"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["resolveThreadRunRoutine"]>, BotStoreError>;
+    readonly clearThreadRoutineAttribution: (
+      ...args: Parameters<BotDatabase["clearThreadRoutineAttribution"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["clearThreadRoutineAttribution"]>, BotStoreError>;
     readonly firstUserWords: (
       ...args: Parameters<BotDatabase["firstUserWords"]>
     ) => Effect.Effect<ReturnType<BotDatabase["firstUserWords"]>, BotStoreError>;
@@ -1219,6 +1261,11 @@ class BotDatabase {
 
   deleteBot(id: string) {
     this.transaction(() => {
+      this.db
+        .prepare(
+          "DELETE FROM thread_routine_runs WHERE thread_id IN (SELECT thread_id FROM threads WHERE bot_id = ?)",
+        )
+        .run(id);
       for (const table of [
         "chat",
         "turns",
@@ -1335,7 +1382,7 @@ class BotDatabase {
           ? null
           : JSON.stringify(message.attachments),
         message.turnRunId ?? null,
-        message.routineMessageId ?? null,
+        message.routineMessageId === undefined ? null : (message.routineMessageId ?? ""),
         message.event === undefined ? null : JSON.stringify(message.event),
       );
     return Number(result.changes) > 0;
@@ -1530,37 +1577,51 @@ class BotDatabase {
   }
 
   /**
-   * The routine firing (`msg_routine_*`) this turn is running or continuing from a routine thread.
-   * When `routineId` is omitted (reply attribution), a mixed turn that also took a non-routine
-   * waking event returns null so unrelated replies stay in the main chat.
+   * The single routine firing (`msg_routine_*`) this turn handles for `routineId`, or null when
+   * none or multiple distinct firings of that routine share the turn.
    */
-  turnRoutineMessageId(botId: string, runId: string, routineId?: number): string | null {
-    if (routineId !== undefined) {
-      const row = this.db
-        .prepare(
-          `SELECT routine_message_id FROM queue
-           WHERE bot_id = ? AND taken_by = ? AND routine_id = ? AND routine_message_id IS NOT NULL
-           ORDER BY id DESC LIMIT 1`,
-        )
-        .get(botId, runId, routineId) as Row | undefined;
-      return row === undefined ? null : nullableText(row, "routine_message_id");
-    }
+  turnRoutineMessageIdForRoutine(botId: string, runId: string, routineId: number): string | null {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT routine_message_id FROM queue
+         WHERE bot_id = ? AND taken_by = ? AND routine_id = ? AND routine_message_id IS NOT NULL`,
+      )
+      .all(botId, runId, routineId) as Row[];
+    return rows.length === 1 ? nullableText(rows[0]!, "routine_message_id") : null;
+  }
+
+  /**
+   * Reply attribution for `runId`: `undefined` for non-routine turns, `null` for mixed turns
+   * (unrelated originally-waking event or multi-firing wakeup) kept in main chat, else the routine id.
+   */
+  turnReplyRoutineMessageId(botId: string, runId: string): string | null | undefined {
+    const rows = this.db
+      .prepare(
+        `SELECT q.routine_message_id, c.turn_run_id AS trigger_run_id
+         FROM queue q
+         LEFT JOIN chat c ON c.bot_id = q.bot_id AND c.id = q.routine_message_id
+         WHERE q.bot_id = ? AND q.taken_by = ? AND q.routine_message_id IS NOT NULL
+         ORDER BY q.id`,
+      )
+      .all(botId, runId) as Row[];
+    if (rows.length === 0) return undefined;
     const hasUnrelatedWake =
       this.db
         .prepare(
           `SELECT 1 FROM queue
-           WHERE bot_id = ? AND taken_by = ? AND wakes = 1 AND routine_message_id IS NULL`,
+           WHERE bot_id = ? AND taken_by = ? AND originally_wakes = 1 AND routine_message_id IS NULL`,
         )
         .get(botId, runId) !== undefined;
     if (hasUnrelatedWake) return null;
-    const row = this.db
-      .prepare(
-        `SELECT routine_message_id FROM queue
-         WHERE bot_id = ? AND taken_by = ? AND routine_message_id IS NOT NULL
-         ORDER BY id DESC LIMIT 1`,
-      )
-      .get(botId, runId) as Row | undefined;
-    return row === undefined ? null : nullableText(row, "routine_message_id");
+    const distinctIds: string[] = [];
+    let allFreshTriggers = true;
+    for (const row of rows) {
+      const id = text(row, "routine_message_id");
+      if (!distinctIds.includes(id)) distinctIds.push(id);
+      if (nullableText(row, "trigger_run_id") !== runId) allFreshTriggers = false;
+    }
+    if (distinctIds.length === 1) return distinctIds[0]!;
+    return allFreshTriggers ? distinctIds.at(-1)! : null;
   }
 
   /**
@@ -1584,6 +1645,14 @@ class BotDatabase {
                AND t.status NOT IN (${ENDED_SQL})
            )
            AND NOT EXISTS (
+             SELECT 1 FROM thread_routine_runs tr
+             JOIN threads t ON t.thread_id = tr.thread_id
+             WHERE t.bot_id = ?1
+               AND t.follow = 'now'
+               AND t.taken_over = 0
+               AND tr.routine_message_id = q.routine_message_id
+           )
+           AND NOT EXISTS (
              SELECT 1 FROM queue pending
              WHERE pending.bot_id = ?1
                AND pending.routine_message_id = q.routine_message_id
@@ -1594,6 +1663,13 @@ class BotDatabase {
              WHERE c.bot_id = ?1
                AND c.role = 'bot'
                AND (
+                 c.turn_run_id IS NULL
+                 OR NOT EXISTS (
+                   SELECT 1 FROM chat u
+                   WHERE u.bot_id = ?1 AND u.turn_run_id = c.turn_run_id AND u.role = 'user'
+                 )
+               )
+               AND (
                  c.routine_message_id = q.routine_message_id
                  OR (
                    c.routine_message_id IS NULL
@@ -1601,10 +1677,6 @@ class BotDatabase {
                    AND c.turn_run_id = (
                      SELECT r.turn_run_id FROM chat r
                      WHERE r.bot_id = ?1 AND r.id = q.routine_message_id
-                   )
-                   AND NOT EXISTS (
-                     SELECT 1 FROM chat u
-                     WHERE u.bot_id = ?1 AND u.turn_run_id = c.turn_run_id AND u.role = 'user'
                    )
                  )
                )
@@ -1948,6 +2020,76 @@ class BotDatabase {
     this.syncWorking(thread.botId, at);
   }
 
+  /**
+   * Records routine attribution for a `thread send` run without clobbering an in-flight run
+   * when queued, or overwriting a terminal status if the run already finished before send returned.
+   */
+  recordRoutineSend(
+    threadId: string,
+    runId: string,
+    routineMessageId: string | null,
+    delivery: "started" | "queued" | "steered" | "restarted",
+    at: string,
+  ) {
+    this.transaction(() => {
+      const thread = this.getThread(threadId);
+      if (thread === null) return;
+      if (isTerminalRunKey(thread.lastRunKey, runId)) return;
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO thread_routine_runs (thread_id, run_id, routine_message_id)
+           VALUES (?, ?, ?)`,
+        )
+        .run(threadId, runId, routineMessageId);
+      const isIdle = TERMINAL_STATUS_SET.has(thread.status);
+      if (isIdle || delivery !== "queued") {
+        const markRunning = isIdle && !thread.lastRunKey?.startsWith(`${runId}:`);
+        this.db
+          .prepare("UPDATE threads SET routine_message_id = ?, status = ? WHERE thread_id = ?")
+          .run(routineMessageId, markRunning ? "running" : thread.status, threadId);
+        this.syncWorking(thread.botId, at);
+      }
+    });
+  }
+
+  /**
+   * Resolves the routine firing owning `(threadId, runId)`. Syncs `threads.routine_message_id`
+   * when a queued run starts, and removes the run entry once terminal.
+   */
+  resolveThreadRunRoutine(threadId: string, runId: string, terminal: boolean): string | null {
+    return this.transaction(() => {
+      const row = this.db
+        .prepare(
+          "SELECT routine_message_id FROM thread_routine_runs WHERE thread_id = ? AND run_id = ?",
+        )
+        .get(threadId, runId) as Row | undefined;
+      if (row !== undefined) {
+        const resolved = nullableText(row, "routine_message_id");
+        if (terminal) {
+          this.db
+            .prepare("DELETE FROM thread_routine_runs WHERE thread_id = ? AND run_id = ?")
+            .run(threadId, runId);
+        } else {
+          this.db
+            .prepare("UPDATE threads SET routine_message_id = ? WHERE thread_id = ?")
+            .run(resolved, threadId);
+        }
+        return resolved;
+      }
+      return this.getThread(threadId)?.routineMessageId ?? null;
+    });
+  }
+
+  /** Detaches any pending or active routine attribution from a thread (e.g. takeover or hand-back). */
+  clearThreadRoutineAttribution(threadId: string) {
+    this.transaction(() => {
+      this.db
+        .prepare("UPDATE threads SET routine_message_id = NULL WHERE thread_id = ?")
+        .run(threadId);
+      this.db.prepare("DELETE FROM thread_routine_runs WHERE thread_id = ?").run(threadId);
+    });
+  }
+
   firstUserWords(threadId: string): WorkerUserWords | null {
     const row = this.db
       .prepare("SELECT first_user_words FROM threads WHERE thread_id = ?")
@@ -2030,6 +2172,7 @@ class BotDatabase {
     this.transaction(() => {
       const thread = this.getThread(threadId);
       if (thread === null) return;
+      this.db.prepare("DELETE FROM thread_routine_runs WHERE thread_id = ?").run(threadId);
       this.db.prepare("DELETE FROM threads WHERE thread_id = ?").run(threadId);
       if (discardNewItem && thread.itemId !== null) {
         this.db
@@ -2057,9 +2200,9 @@ class BotDatabase {
     const insert = (routineMessageId: string | null, routineId: number | null) =>
       this.db
         .prepare(
-          "INSERT INTO queue (bot_id, text, wakes, created_at, routine_message_id, routine_id) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO queue (bot_id, text, wakes, originally_wakes, created_at, routine_message_id, routine_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(botId, value, wakes ? 1 : 0, at, routineMessageId, routineId);
+        .run(botId, value, wakes ? 1 : 0, wakes ? 1 : 0, at, routineMessageId, routineId);
     if (routine !== undefined && "chat" in routine) {
       this.transaction(() => {
         this.addChat(routine.chat);
@@ -2521,12 +2664,24 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
         catch: (cause) => new BotStoreError({ operation: "markSaid", path: filePath, cause }),
       }),
     ),
-    turnRoutineMessageId: Effect.fn("BotStore.turnRoutineMessageId")(
-      (...args: Parameters<BotDatabase["turnRoutineMessageId"]>) =>
+    turnRoutineMessageIdForRoutine: Effect.fn("BotStore.turnRoutineMessageIdForRoutine")(
+      (...args: Parameters<BotDatabase["turnRoutineMessageIdForRoutine"]>) =>
         Effect.try({
-          try: () => database.turnRoutineMessageId(...args),
+          try: () => database.turnRoutineMessageIdForRoutine(...args),
           catch: (cause) =>
-            new BotStoreError({ operation: "turnRoutineMessageId", path: filePath, cause }),
+            new BotStoreError({
+              operation: "turnRoutineMessageIdForRoutine",
+              path: filePath,
+              cause,
+            }),
+        }),
+    ),
+    turnReplyRoutineMessageId: Effect.fn("BotStore.turnReplyRoutineMessageId")(
+      (...args: Parameters<BotDatabase["turnReplyRoutineMessageId"]>) =>
+        Effect.try({
+          try: () => database.turnReplyRoutineMessageId(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "turnReplyRoutineMessageId", path: filePath, cause }),
         }),
     ),
     quietRoutineMessageIds: Effect.fn("BotStore.quietRoutineMessageIds")(
@@ -2663,6 +2818,34 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
         Effect.try({
           try: () => database.updateThread(...args),
           catch: (cause) => new BotStoreError({ operation: "updateThread", path: filePath, cause }),
+        }),
+    ),
+    recordRoutineSend: Effect.fn("BotStore.recordRoutineSend")(
+      (...args: Parameters<BotDatabase["recordRoutineSend"]>) =>
+        Effect.try({
+          try: () => database.recordRoutineSend(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "recordRoutineSend", path: filePath, cause }),
+        }),
+    ),
+    resolveThreadRunRoutine: Effect.fn("BotStore.resolveThreadRunRoutine")(
+      (...args: Parameters<BotDatabase["resolveThreadRunRoutine"]>) =>
+        Effect.try({
+          try: () => database.resolveThreadRunRoutine(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "resolveThreadRunRoutine", path: filePath, cause }),
+        }),
+    ),
+    clearThreadRoutineAttribution: Effect.fn("BotStore.clearThreadRoutineAttribution")(
+      (...args: Parameters<BotDatabase["clearThreadRoutineAttribution"]>) =>
+        Effect.try({
+          try: () => database.clearThreadRoutineAttribution(...args),
+          catch: (cause) =>
+            new BotStoreError({
+              operation: "clearThreadRoutineAttribution",
+              path: filePath,
+              cause,
+            }),
         }),
     ),
     firstUserWords: Effect.fn("BotStore.firstUserWords")(
