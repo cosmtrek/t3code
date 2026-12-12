@@ -482,7 +482,10 @@ const MIGRATIONS: ReadonlyArray<string> = [
      WHERE routine_message_id IS NOT NULL;
    ALTER TABLE queue ADD COLUMN routine_id INTEGER;
    ALTER TABLE queue ADD COLUMN originally_wakes INTEGER NOT NULL DEFAULT 0;
-   UPDATE queue SET originally_wakes = wakes;
+   ALTER TABLE queue ADD COLUMN is_routine_trigger INTEGER NOT NULL DEFAULT 0;
+   UPDATE queue
+   SET originally_wakes = CASE WHEN wakes = 1 OR (attempts > 0 AND routine_message_id IS NULL) THEN 1 ELSE 0 END,
+       is_routine_trigger = CASE WHEN routine_message_id IS NOT NULL THEN 1 ELSE 0 END;
    UPDATE queue
    SET routine_id = (
      SELECT r.id FROM routines r
@@ -1577,17 +1580,27 @@ class BotDatabase {
   }
 
   /**
-   * The single routine firing (`msg_routine_*`) this turn handles for `routineId`, or null when
-   * none or multiple distinct firings of that routine share the turn.
+   * The routine firing (`msg_routine_*`) this turn handles for `routineId`: returns the unique
+   * firing, or the latest firing when all rows for `routineId` are fresh triggers; null if ambiguous.
    */
   turnRoutineMessageIdForRoutine(botId: string, runId: string, routineId: number): string | null {
     const rows = this.db
       .prepare(
-        `SELECT DISTINCT routine_message_id FROM queue
-         WHERE bot_id = ? AND taken_by = ? AND routine_id = ? AND routine_message_id IS NOT NULL`,
+        `SELECT routine_message_id, is_routine_trigger FROM queue
+         WHERE bot_id = ? AND taken_by = ? AND routine_id = ? AND routine_message_id IS NOT NULL
+         ORDER BY id`,
       )
       .all(botId, runId, routineId) as Row[];
-    return rows.length === 1 ? nullableText(rows[0]!, "routine_message_id") : null;
+    if (rows.length === 0) return null;
+    const distinctIds: string[] = [];
+    let allTriggers = true;
+    for (const row of rows) {
+      const id = text(row, "routine_message_id");
+      if (!distinctIds.includes(id)) distinctIds.push(id);
+      if (Number(row.is_routine_trigger) !== 1) allTriggers = false;
+    }
+    if (distinctIds.length === 1) return distinctIds[0]!;
+    return allTriggers ? distinctIds.at(-1)! : null;
   }
 
   /**
@@ -1597,7 +1610,7 @@ class BotDatabase {
   turnReplyRoutineMessageId(botId: string, runId: string): string | null | undefined {
     const rows = this.db
       .prepare(
-        `SELECT q.routine_message_id, c.turn_run_id AS trigger_run_id
+        `SELECT q.routine_message_id, q.is_routine_trigger, c.turn_run_id AS trigger_run_id
          FROM queue q
          LEFT JOIN chat c ON c.bot_id = q.bot_id AND c.id = q.routine_message_id
          WHERE q.bot_id = ? AND q.taken_by = ? AND q.routine_message_id IS NOT NULL
@@ -1618,7 +1631,9 @@ class BotDatabase {
     for (const row of rows) {
       const id = text(row, "routine_message_id");
       if (!distinctIds.includes(id)) distinctIds.push(id);
-      if (nullableText(row, "trigger_run_id") !== runId) allFreshTriggers = false;
+      if (Number(row.is_routine_trigger) !== 1 || nullableText(row, "trigger_run_id") !== runId) {
+        allFreshTriggers = false;
+      }
     }
     if (distinctIds.length === 1) return distinctIds[0]!;
     return allFreshTriggers ? distinctIds.at(-1)! : null;
@@ -2054,9 +2069,14 @@ class BotDatabase {
 
   /**
    * Resolves the routine firing owning `(threadId, runId)`. Syncs `threads.routine_message_id`
-   * when a queued run starts, and removes the run entry once terminal.
+   * when a run starts (or enters held), and deletes the run entry once terminal/held.
    */
-  resolveThreadRunRoutine(threadId: string, runId: string, terminal: boolean): string | null {
+  resolveThreadRunRoutine(
+    threadId: string,
+    runId: string,
+    terminal: boolean,
+    syncOnTerminal = false,
+  ): string | null {
     return this.transaction(() => {
       const row = this.db
         .prepare(
@@ -2065,14 +2085,15 @@ class BotDatabase {
         .get(threadId, runId) as Row | undefined;
       if (row !== undefined) {
         const resolved = nullableText(row, "routine_message_id");
+        if (!terminal || syncOnTerminal) {
+          this.db
+            .prepare("UPDATE threads SET routine_message_id = ? WHERE thread_id = ?")
+            .run(resolved, threadId);
+        }
         if (terminal) {
           this.db
             .prepare("DELETE FROM thread_routine_runs WHERE thread_id = ? AND run_id = ?")
             .run(threadId, runId);
-        } else {
-          this.db
-            .prepare("UPDATE threads SET routine_message_id = ? WHERE thread_id = ?")
-            .run(resolved, threadId);
         }
         return resolved;
       }
@@ -2197,21 +2218,34 @@ class BotDatabase {
       | { readonly chat: NewChatMessage; readonly routineId: number }
       | { readonly messageId: string; readonly routineId: number },
   ) {
-    const insert = (routineMessageId: string | null, routineId: number | null) =>
+    const insert = (
+      routineMessageId: string | null,
+      routineId: number | null,
+      isRoutineTrigger: boolean,
+    ) =>
       this.db
         .prepare(
-          "INSERT INTO queue (bot_id, text, wakes, originally_wakes, created_at, routine_message_id, routine_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO queue (bot_id, text, wakes, originally_wakes, is_routine_trigger, created_at, routine_message_id, routine_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(botId, value, wakes ? 1 : 0, wakes ? 1 : 0, at, routineMessageId, routineId);
+        .run(
+          botId,
+          value,
+          wakes ? 1 : 0,
+          wakes ? 1 : 0,
+          isRoutineTrigger ? 1 : 0,
+          at,
+          routineMessageId,
+          routineId,
+        );
     if (routine !== undefined && "chat" in routine) {
       this.transaction(() => {
         this.addChat(routine.chat);
-        insert(routine.chat.id, routine.routineId);
+        insert(routine.chat.id, routine.routineId, true);
       });
     } else if (routine !== undefined) {
-      insert(routine.messageId, routine.routineId);
+      insert(routine.messageId, routine.routineId, false);
     } else {
-      insert(null, null);
+      insert(null, null, false);
     }
   }
 
