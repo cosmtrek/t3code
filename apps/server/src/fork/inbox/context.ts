@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- media names are a plain hash.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- media names are a plain hash.
 import * as NodeCrypto from "node:crypto";
 
 import type { Conversation, Message } from "../channels/protocol.ts";

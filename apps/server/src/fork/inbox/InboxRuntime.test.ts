@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Independent temporary directories exercise runtime lifecycle.
+// oxlint-disable effecttsgo/node-builtin-import -- Independent temporary directories exercise runtime lifecycle.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

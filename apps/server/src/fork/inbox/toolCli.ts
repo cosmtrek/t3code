@@ -1,4 +1,4 @@
-// @effect-diagnostics globalFetch:off - Serialized into a standalone script that runs without Effect.
+// oxlint-disable effecttsgo/global-fetch -- Serialized into a standalone script that runs without Effect.
 export async function runInboxTool(
   contextDir: string,
   stateDir: string,

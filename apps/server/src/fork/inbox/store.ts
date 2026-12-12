@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - node:sqlite is synchronous; a separate small file keeps fork data out of the main database.
 /**
  * The inbox keeps only what it cannot derive: how far each conversation has been read, the
  * delegations made from its messages, and the links between delegations and T3 threads. Its own

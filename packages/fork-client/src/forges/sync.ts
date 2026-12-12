@@ -56,7 +56,7 @@ export function makeForgeDescriptorSync<Id extends string>(options: {
                 options.clear(id);
               } else if (transient(error)) {
                 const delay = RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)]!;
-                // @effect-diagnostics-next-line globalTimers:off -- The fetch watcher runs outside Effect and owns this timer with its AbortController.
+                // oxlint-disable-next-line effecttsgo/global-timers -- The fetch watcher runs outside Effect and owns this timer with its AbortController.
                 retry = setTimeout(() => void refresh(), delay);
               }
             }

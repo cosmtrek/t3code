@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Tokens retain their existing 32-byte hex encoding.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Tokens retain their existing 32-byte hex encoding.
 import * as NodeCrypto from "node:crypto";
 
 import * as Context from "effect/Context";

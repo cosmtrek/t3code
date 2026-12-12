@@ -63,7 +63,6 @@ const FLAGGED_DRIVERS: Readonly<Record<string, "tanstackSource">> = {
   "tanstack-source": "tanstackSource",
 };
 
-/** @public */
 const external = new Map<
   string,
   ReadonlyArray<{
@@ -96,6 +95,7 @@ function externalInstances() {
   );
 }
 
+/** @public */
 export const make = Effect.gen(function* () {
   const flags = yield* FeatureFlags.FeatureFlags;
   const serverScope = yield* Effect.scope;

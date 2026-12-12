@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- A persistent bidirectional subprocess stream carries JSON-RPC frames.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A persistent bidirectional subprocess stream carries JSON-RPC frames.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Spawn validates and resolves paths using native path syntax.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Spawn validates and resolves paths using native path syntax.
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

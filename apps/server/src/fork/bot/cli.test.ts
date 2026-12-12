@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs the written tool against a stub server.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the written tool against a stub server.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";

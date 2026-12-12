@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Independent SQLite fixtures verify disk compatibility and handle cleanup.
 import { ProviderInstanceId } from "@t3tools/contracts";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeServices from "@effect/platform-node/NodeServices";

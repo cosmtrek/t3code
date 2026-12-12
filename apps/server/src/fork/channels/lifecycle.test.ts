@@ -6,7 +6,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Hub from "./hub.ts";
 import * as Transport from "./transport.ts";
-// @effect-diagnostics nodeBuiltinImport:off - Independent channel configuration and token fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- Independent channel configuration and token fixtures.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

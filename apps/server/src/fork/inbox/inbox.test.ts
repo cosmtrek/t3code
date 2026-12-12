@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off nodeBuiltinImport:off - Fixed wall-clock timestamps; context folders are temporary directories.
+// oxlint-disable effecttsgo/global-date, effecttsgo/node-builtin-import -- Fixed wall-clock timestamps; context folders are temporary directories.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

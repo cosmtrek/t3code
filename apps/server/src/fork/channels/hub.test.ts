@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Hub from "./hub.ts";
 import * as Config from "./config.ts";
 import * as Transport from "./transport.ts";
-// @effect-diagnostics nodeBuiltinImport:off - Exercises the plain-TypeScript hub with temporary files.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises the plain-TypeScript hub with temporary files.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

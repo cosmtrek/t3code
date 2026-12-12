@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Real temporary files and database handles verify acquisition and cleanup.
+// oxlint-disable effecttsgo/node-builtin-import -- Real temporary files and database handles verify acquisition and cleanup.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

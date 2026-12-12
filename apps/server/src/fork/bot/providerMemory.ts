@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Match paths using the host's path rules.
+// oxlint-disable effecttsgo/node-builtin-import -- Match paths using the host's path rules.
 import * as NodePath from "node:path";
 
 export function disablesProviderMemory(stateDir: string, cwd: string | null): boolean {

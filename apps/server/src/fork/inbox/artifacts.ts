@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Sent filenames retain SHA256 hex encoding.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Sent filenames retain SHA256 hex encoding.
 import * as NodeCrypto from "node:crypto";
 
 import * as Context from "effect/Context";

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off nodeBuiltinImport:off - Packets render plain Dates; the inputs are fixed instants.
+// oxlint-disable effecttsgo/global-date, effecttsgo/node-builtin-import -- Packets render plain Dates; the inputs are fixed instants.
 import * as NodeChildProcess from "node:child_process";
 import { describe, expect, it } from "@effect/vitest";
 

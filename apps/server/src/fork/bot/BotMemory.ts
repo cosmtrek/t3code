@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Remove legacy notes only if the directory is empty.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Remove legacy notes only if the directory is empty.
 import * as NodeFSP from "node:fs/promises";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";

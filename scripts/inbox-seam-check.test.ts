@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Builds throwaway copies of the seam files.
+// oxlint-disable effecttsgo/node-builtin-import -- Builds throwaway copies of the seam files.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -10,29 +10,46 @@ import { runSeamCheck } from "./inbox-seam-check.ts";
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
 
 const CHECKED_FILES = [
-  "apps/server/src/server.ts",
-  "apps/server/src/orchestration-v2/ThreadMessageIntake.ts",
+  "apps/mobile/src/fork/bots/botListings.ts",
+  "apps/server/src/auth/http.ts",
   "apps/server/src/orchestration-v2/Orchestrator.ts",
+  "apps/server/src/orchestration-v2/PullRequestSyncReactor.ts",
   "apps/server/src/orchestration-v2/ThreadManagementService.ts",
+  "apps/server/src/orchestration-v2/ThreadMessageIntake.ts",
+  "apps/server/src/project/ProjectEnrichmentService.ts",
+  "apps/server/src/project/RepositoryIdentityResolver.ts",
+  "apps/server/src/server.ts",
+  "apps/server/src/sourceControl/SourceControlProviderRegistry.ts",
+  "apps/server/src/sourceControl/builtInDrivers.ts",
+  "apps/server/src/sourceControl/sourceControlDefinitions.ts",
+  "apps/web/package.json",
   "apps/web/src/components/Sidebar.logic.ts",
   "apps/web/src/components/Sidebar.tsx",
-  "apps/web/src/state/entities.ts",
-  "apps/web/src/timestampFormat.ts",
-  "apps/web/src/hooks/useNowMinute.ts",
-  "apps/web/package.json",
-  "apps/server/src/auth/http.ts",
-  "packages/contracts/src/orchestrationV2.ts",
-  "packages/client-runtime/src/state/deviceHubAccess.ts",
-  "packages/client-runtime/src/state/session.ts",
+  "apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx",
   "apps/web/src/components/settings/SettingsScopeContext.tsx",
-  "apps/web/src/components/settings/settingsSearch.ts",
-  "apps/web/src/components/settings/SettingsSidebarNav.tsx",
   "apps/web/src/components/settings/SettingsScopeSentence.tsx",
-  "apps/web/src/components/sidebar/SidebarChrome.tsx",
+  "apps/web/src/components/settings/SettingsSidebarNav.tsx",
+  "apps/web/src/components/settings/settingsSearch.ts",
+  "apps/web/src/fork/registry.ts",
+  "apps/web/src/fork/sidebar/ForkSidebarGroups.tsx",
+  "apps/web/src/hooks/useNowMinute.ts",
   "apps/web/src/routeTree.gen.ts",
   "apps/web/src/routes/_chat.inbox.tsx",
   "apps/web/src/routes/_chat.settings.channels.tsx",
+  "apps/web/src/routes/_chat.settings.forges.tsx",
+  "apps/web/src/state/entities.ts",
+  "apps/web/src/state/pullRequests.ts",
+  "apps/web/src/timestampFormat.ts",
   "package.json",
+  "packages/client-runtime/src/changeRequestLinks.ts",
+  "packages/client-runtime/src/issueLinks.ts",
+  "packages/client-runtime/src/operations/projects.ts",
+  "packages/client-runtime/src/pullRequestLinkInput.ts",
+  "packages/client-runtime/src/sourceControlClients.ts",
+  "packages/client-runtime/src/state/deviceHubAccess.ts",
+  "packages/client-runtime/src/state/session.ts",
+  "packages/contracts/src/orchestrationV2.ts",
+  "packages/source-control-core/src/shared/threadPullRequests.ts",
 ];
 
 /** A copy of just the files the check reads, with `change` applied. */
@@ -98,7 +115,7 @@ describe("inbox seam check", () => {
             "$&\n  '/settings/channels',",
           ),
         ),
-      "/settings/channels is not device-only upstream",
+      "Channels and Forges settings are not device-only upstream",
     ],
     [
       "a domain event stream that replays history",

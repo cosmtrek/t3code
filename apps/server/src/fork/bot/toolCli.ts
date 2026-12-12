@@ -1,4 +1,4 @@
-// @effect-diagnostics globalFetch:off - Serialized into a standalone script that runs without Effect.
+// oxlint-disable effecttsgo/global-fetch -- Serialized into a standalone script that runs without Effect.
 /**
  * The bot tool's client: reads the bot's token and the server's current address, then posts the
  * command to the running server. Plain Node builds run it from the written `t3bot.mjs`, single
