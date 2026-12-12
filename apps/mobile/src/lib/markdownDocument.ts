@@ -680,10 +680,13 @@ function markdownWithImageParagraphs(markdown: string): string {
       source.lastIndexOf("\n", blockStart - 1),
       source.lastIndexOf("\r", blockStart - 1),
     );
-    // "> - text" continues as ">   ": quote markers stay, list markers become indentation.
+    // "> - [x] text" continues as ">   ": quote markers stay, list markers become indentation, task boxes drop.
     const prefix = source
       .slice(lineStart + 1, blockStart)
-      .replace(/(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/g, (marker) => " ".repeat(marker.length));
+      .replace(
+        /((?:[-*+]|\d{1,9}[.)]))(?:[ \t]+\[[ xX]\])?(?=[ \t]|$)/g,
+        (_match, marker: string) => " ".repeat(marker.length),
+      );
     let trailingStart: number | undefined;
     for (let index = block.children.length - 1; index >= 0; index--) {
       const child = block.children[index]!;
