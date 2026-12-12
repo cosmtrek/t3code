@@ -1247,14 +1247,14 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
       if (status !== "completed") yield* store.setSeenPacket(botId, null);
       const routineMessageId =
         status === "completed" && !turn.answersUser
-          ? yield* store.turnRoutineMessageId(botId, runId)
-          : null;
+          ? yield* store.turnReplyRoutineMessageId(botId, runId)
+          : undefined;
       const posts = (yield* withShown(
         bot,
         turn,
         post === null ? null : { id: newId("msg"), botId, createdAt: yield* nowIso, ...post },
       )).map((message) =>
-        routineMessageId !== null && message.role === "bot"
+        routineMessageId !== undefined && message.role === "bot"
           ? { ...message, routineMessageId }
           : message,
       );
@@ -1679,6 +1679,7 @@ const handBack = Effect.fn("ForkBot.handBack")(function* (input: unknown) {
     return yield* badRequest("That thread is not this bot's.", "threadId");
   }
   const handedBackAt = yield* nowIso;
+  yield* store.clearThreadRoutineAttribution(owned.threadId);
   yield* store.updateThread(owned.threadId, { takenOver: false, handedBackAt }, handedBackAt);
   let reopenedItem = false;
   if (owned.itemId !== null) {

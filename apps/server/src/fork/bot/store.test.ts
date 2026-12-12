@@ -120,9 +120,14 @@ describe("BotStore", () => {
       );
       {
         using db = new NodeSqlite.DatabaseSync(file);
-        db.exec(`DROP INDEX chat_routine_message;
+        db.exec(`DROP INDEX thread_routine_runs_by_message;
+          DROP TABLE thread_routine_runs;
+          DROP INDEX queue_routine_message;
+          DROP INDEX threads_routine_message;
+          DROP INDEX chat_routine_message;
           ALTER TABLE chat DROP COLUMN routine_message_id;
           ALTER TABLE threads DROP COLUMN routine_message_id;
+          ALTER TABLE queue DROP COLUMN originally_wakes;
           ALTER TABLE queue DROP COLUMN routine_id;
           ALTER TABLE questions DROP COLUMN can_settle;
           ALTER TABLE questions ADD COLUMN follow_up_key TEXT;
@@ -567,6 +572,73 @@ describe("BotStore", () => {
           raw.close();
         }
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("backfills queued routine_id and originally_wakes when upgrading from v23 to v24", () =>
+    Effect.gen(function* () {
+      const file = yield* filePath;
+      let routineId = 0;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* BotStore.make(file);
+          yield* store.createBot(
+            { id: "bot", name: "Bot", modelSelection: MODEL, createdAt: AT },
+            "auto",
+          );
+          routineId = yield* store.addRoutine("bot", {
+            title: "Daily digest",
+            prompt: "Check feeds",
+            schedule: { type: "daily", time: "09:00" },
+            nextDueAt: null,
+          });
+        }),
+      );
+      // Simulate a v23 database with a queued routine trigger and a waking item event.
+      {
+        using db = new NodeSqlite.DatabaseSync(file);
+        db.exec(`DROP INDEX thread_routine_runs_by_message;
+            DROP TABLE thread_routine_runs;
+            DROP INDEX queue_routine_message;
+            DROP INDEX threads_routine_message;
+            DROP INDEX chat_routine_message;
+            ALTER TABLE chat DROP COLUMN routine_message_id;
+            ALTER TABLE threads DROP COLUMN routine_message_id;
+            ALTER TABLE queue DROP COLUMN originally_wakes;
+            ALTER TABLE queue DROP COLUMN routine_id;
+            PRAGMA user_version = 23;`);
+        db.prepare(
+          `INSERT INTO chat (id, bot_id, seq, role, text, created_at, event)
+             VALUES ('msg_routine_legacy', 'bot', 1, 'event', 'Routine "Daily digest" triggered', ?, '{"kind":"routine"}')`,
+        ).run(AT);
+        db.prepare(
+          `INSERT INTO queue (bot_id, text, wakes, created_at, routine_message_id)
+             VALUES ('bot', ?, 1, ?, 'msg_routine_legacy')`,
+        ).run(`Routine ${routineId} "Daily digest" is due. Check feeds`, AT);
+        db.prepare(
+          `INSERT INTO queue (bot_id, text, wakes, created_at, routine_message_id)
+             VALUES ('bot', 'Thread item-1 completed.', 1, ?, NULL)`,
+        ).run(AT);
+      }
+      const upgraded = yield* BotStore.make(file);
+      const queued = yield* upgraded.queued("bot");
+      expect(queued).toHaveLength(2);
+      yield* upgraded.startTurn(
+        { botId: "bot", runId: "r1", threadId: "t1", startedAt: AT },
+        [],
+        [queued[0]!.id],
+      );
+      expect(yield* upgraded.turnRoutineMessageIdForRoutine("bot", "r1", routineId)).toBe(
+        "msg_routine_legacy",
+      );
+      yield* upgraded.endTurn("bot", "r1", [], AT, true);
+      // Simulate starting a turn with both the retried routine and the waking item event.
+      yield* upgraded.startTurn(
+        { botId: "bot", runId: "r2", threadId: "t1", startedAt: AT },
+        [],
+        queued.map((event) => event.id),
+      );
+      expect(yield* upgraded.turnReplyRoutineMessageId("bot", "r2")).toBeNull();
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect.each(["future", "migration"])(

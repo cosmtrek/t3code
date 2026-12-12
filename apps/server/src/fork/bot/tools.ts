@@ -731,8 +731,8 @@ export const makeToolOperations = ({
             const turn = yield* store.getTurn(botId);
             const routineMessageId =
               turn === null || turn.answersUser
-                ? null
-                : yield* store.turnRoutineMessageId(botId, turn.runId);
+                ? undefined
+                : yield* store.turnReplyRoutineMessageId(botId, turn.runId);
             const posts =
               bot === null || turn === null ? [said] : yield* withShown(bot, turn, said);
             for (const post of posts) {
@@ -742,7 +742,7 @@ export const makeToolOperations = ({
                   : {
                       ...post,
                       turnRunId: turn.runId,
-                      ...(routineMessageId === null ? {} : { routineMessageId }),
+                      ...(routineMessageId === undefined ? {} : { routineMessageId }),
                     },
               );
             }
@@ -1102,9 +1102,9 @@ export const makeToolOperations = ({
           const earlier = currentItem === null ? [] : yield* store.listThreads(botId);
           const turn = routineId === null ? null : yield* store.getTurn(botId);
           const routineMessageId =
-            routineId === null || turn === null
+            routineId === null || turn === null || turn.answersUser
               ? null
-              : yield* store.turnRoutineMessageId(botId, turn.runId, routineId);
+              : yield* store.turnRoutineMessageIdForRoutine(botId, turn.runId, routineId);
           const commandId = CommandId.make(newId("fork-bot"));
           const threadId = ThreadId.make(commandId);
           // Owned before it launches: a run that ends at once is still reported.
@@ -1211,6 +1211,19 @@ export const makeToolOperations = ({
       const message = yield* workerMessage(text, userWords, context);
       const forwarded = yield* workerAttachmentFiles(files, userWords);
       const attachments = yield* stageAttachments(forwarded.files);
+      const routineTurn = owned.routineId === null ? null : yield* store.getTurn(botId);
+      const nextRoutineMessageId =
+        owned.routineId === null || routineTurn === null || routineTurn.answersUser
+          ? null
+          : yield* store.turnRoutineMessageIdForRoutine(botId, routineTurn.runId, owned.routineId);
+      const resetRoutineBeforeSend = owned.routineId !== null && isTerminalRunStatus(owned.status);
+      if (resetRoutineBeforeSend) {
+        yield* store.updateThread(
+          threadId,
+          { routineMessageId: nextRoutineMessageId },
+          yield* nowIso,
+        );
+      }
       const sent = yield* threads
         .sendToThread({
           projectId: ProjectId.make(owned.projectId),
@@ -1225,23 +1238,27 @@ export const makeToolOperations = ({
           creationSource: "server",
         })
         .pipe(
+          Effect.onError(() =>
+            resetRoutineBeforeSend
+              ? nowIso.pipe(
+                  Effect.flatMap((now) =>
+                    store.updateThread(threadId, { routineMessageId: owned.routineMessageId }, now),
+                  ),
+                  Effect.orDie,
+                )
+              : Effect.void,
+          ),
           Effect.mapError(
             (cause) => new BotOperationError({ stage: "send-to-owned-thread", cause }),
           ),
         );
       if (current !== null) yield* store.recordForwardedUserWords(threadId, current);
       if (owned.routineId !== null) {
-        const turn = yield* store.getTurn(botId);
-        const routineMessageId =
-          turn === null
-            ? null
-            : yield* store.turnRoutineMessageId(botId, turn.runId, owned.routineId);
-        yield* store.updateThread(
+        yield* store.recordRoutineSend(
           threadId,
-          {
-            routineMessageId,
-            ...(isTerminalRunStatus(owned.status) ? { status: "running" } : {}),
-          },
+          sent.run.id,
+          nextRoutineMessageId,
+          sent.delivery,
           yield* nowIso,
         );
       }

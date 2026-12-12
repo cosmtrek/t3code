@@ -135,6 +135,7 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
     !seenRun &&
     (yield* bots.takenOverByUser(owned.projectId, owned.threadId, owned.handedBackAt));
   if (takenNow) {
+    yield* store.clearThreadRoutineAttribution(owned.threadId);
     yield* store.updateThread(owned.threadId, { takenOver: true }, yield* nowIso);
     yield* bots.notify(
       botId,
@@ -146,6 +147,9 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
   const takenOver = owned.takenOver || takenNow;
 
   if (!isTerminalRunStatus(change.status)) {
+    if (owned.routineId !== null && !takenOver) {
+      yield* store.resolveThreadRunRoutine(owned.threadId, change.runId, false);
+    }
     if (owned.status === change.status && seenRun) return;
     yield* store.updateThread(
       owned.threadId,
@@ -160,7 +164,13 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
   }
 
   const key = `${change.runId}:${change.status}`;
-  if (owned.lastRunKey === key) return;
+  if (owned.lastRunKey === key) {
+    if (owned.status !== change.status) {
+      yield* store.updateThread(owned.threadId, { status: change.status }, yield* nowIso);
+      runtime.publish(botId, owned.follow === "now" && !takenOver ? undefined : "profile");
+    }
+    return;
+  }
   const shell =
     knownShell ??
     (change.status === "completed" || !takenOver ? yield* readShell(owned.threadId) : null);
@@ -200,9 +210,13 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
   yield* touch;
   const failed = change.status !== "completed";
   const wakes = owned.follow === "now" || (owned.follow === "attention" && failed);
+  const routineMessageId =
+    owned.routineId === null
+      ? null
+      : yield* store.resolveThreadRunRoutine(owned.threadId, change.runId, true);
   const routine =
-    wakes && owned.routineId !== null && owned.routineMessageId !== null
-      ? { messageId: owned.routineMessageId, routineId: owned.routineId }
+    wakes && owned.routineId !== null && routineMessageId !== null
+      ? { messageId: routineMessageId, routineId: owned.routineId }
       : undefined;
   // The status is recorded once the bot woke, so a bot taking up the answer stays working.
   yield* bots
