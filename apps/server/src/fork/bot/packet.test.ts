@@ -113,6 +113,7 @@ describe("wake packet", () => {
       title: "Prior task",
       itemId: 1,
       routineId: null,
+      routineMessageId: null,
       botId: "bot",
       projectId: "project",
       follow: "now",

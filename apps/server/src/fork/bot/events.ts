@@ -112,12 +112,17 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
     yield* store.updateThread(owned.threadId, { lastRequestId: change.requestId }, yield* nowIso);
     yield* touch;
     const what = change.kind === "user_input" ? "a question answered" : "an approval";
+    const routine =
+      owned.routineId !== null && owned.routineMessageId !== null
+        ? { messageId: owned.routineMessageId, routineId: owned.routineId }
+        : undefined;
     // Blocked until someone answers, so it always wakes the bot.
     yield* bots.notify(
       botId,
       `${describe(owned)} waits for ${what}. Only the user can answer it in the thread: tell them.`,
       true,
       "profile",
+      routine,
     );
     return;
   }
@@ -195,6 +200,10 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
   yield* touch;
   const failed = change.status !== "completed";
   const wakes = owned.follow === "now" || (owned.follow === "attention" && failed);
+  const routine =
+    wakes && owned.routineId !== null && owned.routineMessageId !== null
+      ? { messageId: owned.routineMessageId, routineId: owned.routineId }
+      : undefined;
   // The status is recorded once the bot woke, so a bot taking up the answer stays working.
   yield* bots
     .notify(
@@ -202,6 +211,7 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
       stoppedEvent(owned, shell?.title, change.status, reply?.trim() ?? null),
       wakes,
       "profile",
+      routine,
     )
     .pipe(
       Effect.ensuring(
