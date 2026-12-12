@@ -1245,20 +1245,40 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
             : null;
       // A turn that did not complete may have lost what it was sent; the next one resends it all.
       if (status !== "completed") yield* store.setSeenPacket(botId, null);
-      const posts = yield* withShown(
+      const routineMessageId =
+        status === "completed" && !turn.answersUser
+          ? yield* store.turnRoutineMessageId(botId, runId)
+          : null;
+      const posts = (yield* withShown(
         bot,
         turn,
         post === null ? null : { id: newId("msg"), botId, createdAt: yield* nowIso, ...post },
+      )).map((message) =>
+        routineMessageId !== null && message.role === "bot"
+          ? { ...message, routineMessageId }
+          : message,
       );
       const owed = turn.answersUser && !turn.said && !silent && status === "completed";
-      const quiet =
-        status === "completed" &&
-        posts.length === 0 &&
-        !turn.answersUser &&
-        !turn.said &&
-        (yield* store.ranRoutine(botId, runId));
-      const closing = (post: Pick<ChatPost, "role" | "text" | "event">) =>
+      const quietRoutineIds =
+        status === "completed" && posts.length === 0 && !turn.answersUser && !turn.said
+          ? yield* store.quietRoutineMessageIds(botId, runId)
+          : [];
+      const closing = (post: Pick<ChatPost, "role" | "text" | "event" | "routineMessageId">) =>
         Effect.map(nowIso, (createdAt) => [{ id: newId("msg"), botId, createdAt, ...post }]);
+      const quietPosts =
+        quietRoutineIds.length === 0
+          ? []
+          : yield* Effect.forEach(quietRoutineIds, (routineId) =>
+              Effect.map(nowIso, (createdAt) => ({
+                id: newId("msg"),
+                botId,
+                createdAt,
+                role: "event" as const,
+                text: "Nothing new to report",
+                event: { kind: "routine-quiet" as const },
+                routineMessageId: routineId,
+              })),
+            );
       const dropped = yield* store.endTurn(
         botId,
         runId,
@@ -1266,13 +1286,7 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
           ? posts
           : owed
             ? yield* closing({ role: "error", text: "The turn ended without a reply." })
-            : quiet
-              ? yield* closing({
-                  role: "event",
-                  text: "Nothing new to report",
-                  event: { kind: "routine-quiet" },
-                })
-              : [],
+            : quietPosts,
         yield* nowIso,
         status !== "completed",
       );
@@ -1299,9 +1313,10 @@ const notify = Effect.fn("ForkBot.notify")(function* (
   text: string,
   wakes: boolean,
   scope?: BotScope,
+  routine?: { readonly messageId: string; readonly routineId: number },
 ) {
   const runtime = yield* BotRuntime;
-  yield* (yield* runtime.store).enqueue(botId, text, wakes, yield* nowIso);
+  yield* (yield* runtime.store).enqueue(botId, text, wakes, yield* nowIso, routine);
   runtime.publish(botId, scope);
   if (wakes) yield* wake(botId);
 });
@@ -1367,12 +1382,15 @@ const fireRoutine = Effect.fn("ForkBot.fireRoutine")(function* (
     ? `The user ran routine ${routine.id} "${routine.title}" by hand: run it now, even if it already ran today.`
     : `Routine ${routine.id} "${routine.title}" is due.${late}`;
   yield* store.enqueue(botId, `${why} ${routine.prompt}`, true, at, {
-    id: newId(ROUTINE_EVENT_ID),
-    botId,
-    role: "event",
-    text: `Routine "${routine.title}" ${manual ? "run by hand" : "triggered"}`,
-    createdAt: at,
-    event: { kind: "routine" },
+    routineId: routine.id,
+    chat: {
+      id: newId(ROUTINE_EVENT_ID),
+      botId,
+      role: "event",
+      text: `Routine "${routine.title}" ${manual ? "run by hand" : "triggered"}`,
+      createdAt: at,
+      event: { kind: "routine" },
+    },
   });
   runtime.publish(botId, manual ? "chat" : undefined);
   yield* wake(botId);
