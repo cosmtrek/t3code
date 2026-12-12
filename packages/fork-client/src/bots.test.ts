@@ -105,7 +105,7 @@ describe("mergeBotChat", () => {
 
   it("deduplicates an overlapping tail, replaces changed messages and shares unchanged rows", () => {
     const tail = mergeBotChat(null, "bot", page([3, 4, 5], 3));
-    const updated = { ...message(4), turnRunId: "run" };
+    const updated = { ...message(4), turnRunId: "run", routineMessageId: "r1" };
     const next = mergeBotChat(tail, "bot", {
       ...page([4, 5, 6], 4),
       chat: [updated, message(5), message(6)],
@@ -114,6 +114,12 @@ describe("mergeBotChat", () => {
     expect(next.chat[1]).toBe(updated);
     expect(next.chat[2]).toBe(tail.chat[2]);
     expect(next.beforeSeq).toBe(3);
+    const routineCleared = { ...message(4), turnRunId: "run" };
+    const afterClear = mergeBotChat(next, "bot", {
+      ...page([4, 5, 6], 4),
+      chat: [routineCleared, message(5), message(6)],
+    });
+    expect(afterClear.chat[1]).toBe(routineCleared);
   });
 
   it.each([
@@ -525,6 +531,112 @@ it("keeps an interleaved reply out of a newly queued or assigned routine card", 
     { kind: "routine", reports: [] },
     { kind: "message", message: mixedUser },
     { kind: "message", message: report },
+  ]);
+});
+
+it("merges routine thread wakeup replies and quiet markers across turns via routineMessageId", () => {
+  const routine1: BotChatMessage = {
+    ...said,
+    id: "r1",
+    role: "event",
+    text: 'Routine "Daily digest" triggered',
+    createdAt: "2026-11-29T09:00:00Z",
+    turnRunId: "run1",
+    event: { kind: "routine" },
+  };
+  const user: BotChatMessage = {
+    ...said,
+    id: "u1",
+    role: "user",
+    text: "Check disk",
+    createdAt: "2026-11-29T09:01:00Z",
+    turnRunId: "runUser",
+  };
+  const userReply: BotChatMessage = {
+    ...said,
+    id: "bUser",
+    role: "bot",
+    text: "Disk is healthy.",
+    createdAt: "2026-11-29T09:01:10Z",
+    turnRunId: "runUser",
+    turnAnswersUser: true,
+  };
+  const wakeupReport: BotChatMessage = {
+    ...said,
+    id: "b2",
+    role: "bot",
+    text: "Here is today's digest.",
+    createdAt: "2026-11-29T09:02:00Z",
+    turnRunId: "run2",
+    routineMessageId: "r1",
+  };
+  // Merges the later wakeup turn's reply into the routine card without swallowing interleaved user chat.
+  expect(groupBotChat([routine1, user, userReply, wakeupReport], "last")).toMatchObject([
+    { kind: "routine", id: "r1", title: "Daily digest", quiet: false, reports: [wakeupReport] },
+    { kind: "message", message: user },
+    { kind: "message", message: userReply },
+  ]);
+
+  // A wakeup reply cancels an earlier quiet marker for the same routine firing.
+  const quiet1: BotChatMessage = {
+    ...said,
+    id: "q1",
+    role: "event",
+    text: "Nothing new to report",
+    createdAt: "2026-11-29T09:00:05Z",
+    turnRunId: "run1",
+    routineMessageId: "r1",
+    event: { kind: "routine-quiet" },
+  };
+  expect(groupBotChat([routine1, quiet1, wakeupReport], "last")).toMatchObject([
+    { kind: "routine", id: "r1", quiet: false, reports: [wakeupReport] },
+  ]);
+
+  // Consecutive async routines that finish quiet on later turns fold together.
+  const quietRun2: BotChatMessage = {
+    ...quiet1,
+    id: "q2",
+    turnRunId: "run2",
+    routineMessageId: "r1",
+  };
+  const routine2: BotChatMessage = {
+    ...routine1,
+    id: "r2",
+    createdAt: "2026-11-29T10:00:00Z",
+    turnRunId: "run3",
+  };
+  const quietRun4: BotChatMessage = {
+    ...quiet1,
+    id: "q4",
+    turnRunId: "run4",
+    routineMessageId: "r2",
+  };
+  expect(groupBotChat([routine1, quietRun2, routine2, quietRun4], "last")).toMatchObject([
+    {
+      kind: "routine",
+      id: "r2",
+      title: "Daily digest",
+      quiet: true,
+      count: 2,
+      start: routine1.createdAt,
+      end: routine2.createdAt,
+      reports: [],
+    },
+  ]);
+
+  // A wakeup turn that also answers a user message keeps its reply in the main chat.
+  expect(
+    groupBotChat([routine1, { ...wakeupReport, turnAnswersUser: true }], "last"),
+  ).toMatchObject([
+    { kind: "routine", id: "r1", quiet: false, reports: [] },
+    { kind: "message", message: { id: "b2" } },
+  ]);
+
+  // When the trigger event scrolled off the loaded page, the reply stays visible until prepended.
+  expect(groupBotChat([user, userReply, wakeupReport], "last")).toMatchObject([
+    { kind: "message", message: user },
+    { kind: "message", message: userReply },
+    { kind: "message", message: wakeupReport },
   ]);
 });
 

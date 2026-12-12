@@ -52,6 +52,7 @@ import { textOf, toolError, type FlagSpec } from "./connectors/types.ts";
 import { decide, QUESTION_TTL_MS } from "./gate.ts";
 import {
   decode,
+  isTerminalRunStatus,
   newId,
   nowIso,
   modelFlags,
@@ -728,10 +729,22 @@ export const makeToolOperations = ({
           Effect.gen(function* () {
             const bot = yield* store.getBot(botId);
             const turn = yield* store.getTurn(botId);
+            const routineMessageId =
+              turn === null || turn.answersUser
+                ? null
+                : yield* store.turnRoutineMessageId(botId, turn.runId);
             const posts =
               bot === null || turn === null ? [said] : yield* withShown(bot, turn, said);
             for (const post of posts) {
-              yield* store.addChat(turn === null ? post : { ...post, turnRunId: turn.runId });
+              yield* store.addChat(
+                turn === null
+                  ? post
+                  : {
+                      ...post,
+                      turnRunId: turn.runId,
+                      ...(routineMessageId === null ? {} : { routineMessageId }),
+                    },
+              );
             }
             yield* store.markSaid(botId);
           }),
@@ -1087,6 +1100,11 @@ export const makeToolOperations = ({
               ? { ...currentItem, status: "open" as const, setAside: false }
               : null;
           const earlier = currentItem === null ? [] : yield* store.listThreads(botId);
+          const turn = routineId === null ? null : yield* store.getTurn(botId);
+          const routineMessageId =
+            routineId === null || turn === null
+              ? null
+              : yield* store.turnRoutineMessageId(botId, turn.runId, routineId);
           const commandId = CommandId.make(newId("fork-bot"));
           const threadId = ThreadId.make(commandId);
           // Owned before it launches: a run that ends at once is still reported.
@@ -1097,6 +1115,7 @@ export const makeToolOperations = ({
               projectId: project.id,
               itemId,
               routineId,
+              routineMessageId,
               follow,
               createdAt: yield* nowIso,
             },
@@ -1211,6 +1230,21 @@ export const makeToolOperations = ({
           ),
         );
       if (current !== null) yield* store.recordForwardedUserWords(threadId, current);
+      if (owned.routineId !== null) {
+        const turn = yield* store.getTurn(botId);
+        const routineMessageId =
+          turn === null
+            ? null
+            : yield* store.turnRoutineMessageId(botId, turn.runId, owned.routineId);
+        yield* store.updateThread(
+          threadId,
+          {
+            routineMessageId,
+            ...(isTerminalRunStatus(owned.status) ? { status: "running" } : {}),
+          },
+          yield* nowIso,
+        );
+      }
       if (fresh) return `Sent (${sent.delivery}), on a clean context.${forwarded.notice}`;
       const fill = yield* threadContext(owned.projectId, threadId);
       const status = `Sent (${sent.delivery}).${forwarded.notice}`;

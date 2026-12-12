@@ -127,6 +127,8 @@ export interface BotChatMessage {
   /** The turn that took this input or produced this output. */
   readonly turnRunId: string | null;
   readonly turnAnswersUser?: boolean;
+  /** The routine trigger event this reply or quiet marker belongs to, across follow-up turns. */
+  readonly routineMessageId?: string;
   readonly event?: BotChatEvent;
   /** Pages its work thread showed with `html_render`, drawn above the text. */
   readonly renders?: ReadonlyArray<HtmlRenderReference>;
@@ -252,6 +254,7 @@ function sameChatMessage(previous: BotChatMessage, next: BotChatMessage): boolea
     previous.text === next.text &&
     previous.turnRunId === next.turnRunId &&
     previous.turnAnswersUser === next.turnAnswersUser &&
+    previous.routineMessageId === next.routineMessageId &&
     JSON.stringify(previous.event) === JSON.stringify(next.event) &&
     JSON.stringify(previous.attachments) === JSON.stringify(next.attachments) &&
     JSON.stringify(previous.renders) === JSON.stringify(next.renders)
@@ -708,21 +711,45 @@ export function groupBotChat(
 ): ReadonlyArray<BotChatRow> {
   const rows: BotChatRow[] = [];
   const userRuns = new Set<string>();
+  const routineIds = new Set<string>();
   const quietRuns = new Set<string>();
+  const quietRoutines = new Set<string>();
   const lastRoutine = new Map<string, string>();
-  const reportsByRun = new Map<string, BotChatMessage[]>();
+  const reportsByRoutine = new Map<string, BotChatMessage[]>();
   for (const message of messages) {
     const runId = message.turnRunId;
-    if (runId === null) continue;
-    if (message.role === "user" || message.turnAnswersUser) userRuns.add(runId);
-    if (message.role === "event" && ROUTINE_LINE.test(message.text)) {
-      lastRoutine.set(runId, message.id);
+    if (runId !== null && (message.role === "user" || message.turnAnswersUser)) {
+      userRuns.add(runId);
     }
-    if (message.event?.kind === "routine-quiet") quietRuns.add(runId);
+    if (message.role === "event" && ROUTINE_LINE.test(message.text)) {
+      routineIds.add(message.id);
+      if (runId !== null) lastRoutine.set(runId, message.id);
+    }
+  }
+  const isUserRun = (runId: string | null) => runId !== null && userRuns.has(runId);
+  const targetRoutineId = (message: BotChatMessage): string | null => {
+    if (isUserRun(message.turnRunId)) return null;
+    if (message.routineMessageId !== undefined) {
+      return routineIds.has(message.routineMessageId) ? message.routineMessageId : null;
+    }
+    return message.turnRunId === null ? null : (lastRoutine.get(message.turnRunId) ?? null);
+  };
+  for (const message of messages) {
+    const runId = message.turnRunId;
+    if (message.event?.kind === "routine-quiet") {
+      if (!isUserRun(runId)) {
+        if (message.routineMessageId !== undefined) quietRoutines.add(message.routineMessageId);
+        else if (runId !== null) quietRuns.add(runId);
+      }
+      continue;
+    }
     if (message.role === "bot") {
-      const reports = reportsByRun.get(runId) ?? [];
-      reports.push(message);
-      reportsByRun.set(runId, reports);
+      const routineId = targetRoutineId(message);
+      if (routineId !== null) {
+        const reports = reportsByRoutine.get(routineId) ?? [];
+        reports.push(message);
+        reportsByRoutine.set(routineId, reports);
+      }
     }
   }
 
@@ -739,8 +766,7 @@ export function groupBotChat(
       continue;
     }
     if (event?.kind === "routine-quiet") continue;
-    if (message.role === "bot" && runId !== null && lastRoutine.has(runId) && !userRuns.has(runId))
-      continue;
+    if (message.role === "bot" && targetRoutineId(message) !== null) continue;
     if (message.role === "event") {
       const routine = ROUTINE_LINE.exec(message.text);
       if (routine === null) {
@@ -754,19 +780,28 @@ export function groupBotChat(
       }
       const next = messages[index + 1];
       const attributed = event?.kind === "routine" || runId !== null;
-      const quiet = attributed
-        ? runId !== null && quietRuns.has(runId) && !userRuns.has(runId)
-        : next?.role === "event" && next.event === undefined && next.text === QUIET_ROUTINE_LINE;
       const reports: BotChatMessage[] = [];
+      let quiet = false;
       if (attributed) {
-        if (runId !== null && lastRoutine.get(runId) === message.id && !userRuns.has(runId)) {
-          reports.push(...(reportsByRun.get(runId) ?? []));
-        }
-      } else if (quiet) {
+        reports.push(...(reportsByRoutine.get(message.id) ?? []));
+        quiet =
+          reports.length === 0 &&
+          (quietRoutines.has(message.id) ||
+            (runId !== null && quietRuns.has(runId) && !userRuns.has(runId)));
+      } else if (
+        next?.role === "event" &&
+        next.event === undefined &&
+        next.text === QUIET_ROUTINE_LINE
+      ) {
+        quiet = true;
         index++;
       } else {
         let report = next;
-        while (report?.role === "bot" && report.turnRunId === null) {
+        while (
+          report?.role === "bot" &&
+          report.turnRunId === null &&
+          report.routineMessageId === undefined
+        ) {
           reports.push(report);
           index++;
           report = messages[index + 1];

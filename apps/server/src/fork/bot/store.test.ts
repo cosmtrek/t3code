@@ -120,7 +120,11 @@ describe("BotStore", () => {
       );
       {
         using db = new NodeSqlite.DatabaseSync(file);
-        db.exec(`ALTER TABLE questions DROP COLUMN can_settle;
+        db.exec(`DROP INDEX chat_routine_message;
+          ALTER TABLE chat DROP COLUMN routine_message_id;
+          ALTER TABLE threads DROP COLUMN routine_message_id;
+          ALTER TABLE queue DROP COLUMN routine_id;
+          ALTER TABLE questions DROP COLUMN can_settle;
           ALTER TABLE questions ADD COLUMN follow_up_key TEXT;
           ALTER TABLE questions ADD COLUMN draft_version TEXT;
           PRAGMA user_version = 21;`);
@@ -515,6 +519,7 @@ describe("BotStore", () => {
         expect(yield* reopened.getThread("routine-worker")).toMatchObject({
           itemId: null,
           routineId: routine,
+          routineMessageId: null,
         });
         expect((yield* reopened.recentChat("old", 10)).at(-1)).toMatchObject({
           renders: [{ attachmentId: "page", title: "Report", height: 400 }],
@@ -543,10 +548,12 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(23);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(24);
           expect(
-            raw.prepare("SELECT attachments FROM chat WHERE id = 'reply'").get()?.attachments,
-          ).toBeNull();
+            raw
+              .prepare("SELECT attachments, routine_message_id FROM chat WHERE id = 'reply'")
+              .get(),
+          ).toEqual({ attachments: null, routine_message_id: null });
           expect(
             raw.prepare("SELECT model_selection, settings FROM bots WHERE id = 'old'").get(),
           ).toEqual({

@@ -121,6 +121,7 @@ export interface ChatMessage {
   readonly createdAt: string;
   readonly turnRunId: string | null;
   readonly turnAnswersUser?: boolean;
+  readonly routineMessageId?: string;
   readonly event?: BotChatEvent;
   /** Pages its work thread showed with `html_render`, shown above the text. */
   readonly renders?: ReadonlyArray<HtmlRenderReference>;
@@ -226,6 +227,7 @@ export interface OwnedThread {
   readonly projectId: string;
   readonly itemId: number | null;
   readonly routineId: number | null;
+  readonly routineMessageId: string | null;
   readonly follow: FollowUp;
   readonly createdAt: string;
   /** The status of its latest run, as last seen. */
@@ -467,6 +469,11 @@ const MIGRATIONS: ReadonlyArray<string> = [
      WHERE draft_version IS NOT NULL;
    ALTER TABLE questions DROP COLUMN draft_version;
    ALTER TABLE questions DROP COLUMN follow_up_key;`,
+  `ALTER TABLE chat ADD COLUMN routine_message_id TEXT;
+   CREATE INDEX chat_routine_message ON chat (bot_id, routine_message_id)
+     WHERE routine_message_id IS NOT NULL;
+   ALTER TABLE threads ADD COLUMN routine_message_id TEXT;
+   ALTER TABLE queue ADD COLUMN routine_id INTEGER;`,
 ];
 
 /** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
@@ -549,6 +556,9 @@ function toChat(row: Row): ChatMessage {
     createdAt: text(row, "created_at"),
     turnRunId: nullableText(row, "turn_run_id"),
     ...(row.turn_answers_user === 1 ? { turnAnswersUser: true } : {}),
+    ...(row.routine_message_id == null
+      ? {}
+      : { routineMessageId: text(row, "routine_message_id") }),
     ...(row.event == null ? {} : { event: JSON.parse(text(row, "event")) as BotChatEvent }),
     ...(row.renders === null || row.renders === undefined
       ? {}
@@ -596,7 +606,7 @@ const toRoutine = (row: Row): Routine => ({
 });
 
 const THREAD_COLUMNS =
-  "thread_id, bot_id, project_id, item_id, routine_id, follow, created_at, status, last_run_key, last_request_id, taken_over, handed_back_at";
+  "thread_id, bot_id, project_id, item_id, routine_id, routine_message_id, follow, created_at, status, last_run_key, last_request_id, taken_over, handed_back_at";
 
 const toThread = (row: Row): OwnedThread => ({
   threadId: text(row, "thread_id"),
@@ -604,6 +614,7 @@ const toThread = (row: Row): OwnedThread => ({
   projectId: text(row, "project_id"),
   itemId: row.item_id === null ? null : Number(row.item_id),
   routineId: row.routine_id === null ? null : Number(row.routine_id),
+  routineMessageId: nullableText(row, "routine_message_id"),
   follow: text(row, "follow") as FollowUp,
   createdAt: text(row, "created_at"),
   status: text(row, "status"),
@@ -793,9 +804,12 @@ export class BotStore extends Context.Service<
     readonly markSaid: (
       ...args: Parameters<BotDatabase["markSaid"]>
     ) => Effect.Effect<ReturnType<BotDatabase["markSaid"]>, BotStoreError>;
-    readonly ranRoutine: (
-      ...args: Parameters<BotDatabase["ranRoutine"]>
-    ) => Effect.Effect<boolean, BotStoreError>;
+    readonly turnRoutineMessageId: (
+      ...args: Parameters<BotDatabase["turnRoutineMessageId"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["turnRoutineMessageId"]>, BotStoreError>;
+    readonly quietRoutineMessageIds: (
+      ...args: Parameters<BotDatabase["quietRoutineMessageIds"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["quietRoutineMessageIds"]>, BotStoreError>;
     readonly endTurn: (
       ...args: Parameters<BotDatabase["endTurn"]>
     ) => Effect.Effect<ReturnType<BotDatabase["endTurn"]>, BotStoreError>;
@@ -1303,8 +1317,8 @@ class BotDatabase {
   addChat(message: NewChatMessage, ifAbsent = false) {
     const result = this.db
       .prepare(
-        `INSERT INTO chat (id, bot_id, seq, role, text, created_at, renders, attachments, turn_run_id, event)
-         VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat WHERE bot_id = ?), ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO chat (id, bot_id, seq, role, text, created_at, renders, attachments, turn_run_id, routine_message_id, event)
+         VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat WHERE bot_id = ?), ?, ?, ?, ?, ?, ?, ?, ?)
          ${ifAbsent ? "ON CONFLICT(id) DO NOTHING" : ""}`,
       )
       .run(
@@ -1321,6 +1335,7 @@ class BotDatabase {
           ? null
           : JSON.stringify(message.attachments),
         message.turnRunId ?? null,
+        message.routineMessageId ?? null,
         message.event === undefined ? null : JSON.stringify(message.event),
       );
     return Number(result.changes) > 0;
@@ -1487,7 +1502,7 @@ class BotDatabase {
         .run(turn.botId, turn.runId, turn.threadId, turn.startedAt, messageIds.length > 0 ? 1 : 0);
       this.markAnswered(turn.botId, turn.runId, messageIds);
       const markRoutine = this.db.prepare(
-        `UPDATE chat SET turn_run_id = ? WHERE bot_id = ? AND id =
+        `UPDATE chat SET turn_run_id = ? WHERE bot_id = ? AND turn_run_id IS NULL AND id =
          (SELECT routine_message_id FROM queue WHERE id = ? AND bot_id = chat.bot_id)`,
       );
       const take = this.db.prepare("UPDATE queue SET taken_by = ? WHERE id = ? AND bot_id = ?");
@@ -1514,14 +1529,97 @@ class BotDatabase {
     this.db.prepare("UPDATE turns SET said = 1 WHERE bot_id = ?").run(botId);
   }
 
-  ranRoutine(botId: string, runId: string): boolean {
-    return (
+  /**
+   * The routine firing (`msg_routine_*`) this turn is running or continuing from a routine thread.
+   * When `routineId` is omitted (reply attribution), a mixed turn that also took a non-routine
+   * waking event returns null so unrelated replies stay in the main chat.
+   */
+  turnRoutineMessageId(botId: string, runId: string, routineId?: number): string | null {
+    if (routineId !== undefined) {
+      const row = this.db
+        .prepare(
+          `SELECT routine_message_id FROM queue
+           WHERE bot_id = ? AND taken_by = ? AND routine_id = ? AND routine_message_id IS NOT NULL
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .get(botId, runId, routineId) as Row | undefined;
+      return row === undefined ? null : nullableText(row, "routine_message_id");
+    }
+    const hasUnrelatedWake =
       this.db
         .prepare(
-          "SELECT 1 FROM chat WHERE bot_id = ? AND turn_run_id = ? AND role = 'event' AND json_extract(event, '$.kind') = 'routine'",
+          `SELECT 1 FROM queue
+           WHERE bot_id = ? AND taken_by = ? AND wakes = 1 AND routine_message_id IS NULL`,
         )
-        .get(botId, runId) !== undefined
-    );
+        .get(botId, runId) !== undefined;
+    if (hasUnrelatedWake) return null;
+    const row = this.db
+      .prepare(
+        `SELECT routine_message_id FROM queue
+         WHERE bot_id = ? AND taken_by = ? AND routine_message_id IS NOT NULL
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(botId, runId) as Row | undefined;
+    return row === undefined ? null : nullableText(row, "routine_message_id");
+  }
+
+  /**
+   * Routine firings handled by `runId` that now have nothing left to wait on and nothing reported.
+   * Firings with an active `follow = 'now'` thread or a queued follow-up stay open until that work ends.
+   */
+  quietRoutineMessageIds(botId: string, runId: string): ReadonlyArray<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT q.routine_message_id
+         FROM queue q
+         WHERE q.bot_id = ?1
+           AND q.taken_by = ?2
+           AND q.routine_message_id IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM threads t
+             WHERE t.bot_id = ?1
+               AND t.routine_message_id = q.routine_message_id
+               AND t.follow = 'now'
+               AND t.taken_over = 0
+               AND t.status NOT IN (${ENDED_SQL})
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM queue pending
+             WHERE pending.bot_id = ?1
+               AND pending.routine_message_id = q.routine_message_id
+               AND pending.taken_by IS NULL
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM chat c
+             WHERE c.bot_id = ?1
+               AND c.role = 'bot'
+               AND (
+                 c.routine_message_id = q.routine_message_id
+                 OR (
+                   c.routine_message_id IS NULL
+                   AND c.turn_run_id IS NOT NULL
+                   AND c.turn_run_id = (
+                     SELECT r.turn_run_id FROM chat r
+                     WHERE r.bot_id = ?1 AND r.id = q.routine_message_id
+                   )
+                   AND NOT EXISTS (
+                     SELECT 1 FROM chat u
+                     WHERE u.bot_id = ?1 AND u.turn_run_id = c.turn_run_id AND u.role = 'user'
+                   )
+                 )
+               )
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM chat quiet
+             WHERE quiet.bot_id = ?1
+               AND quiet.role = 'event'
+               AND json_extract(quiet.event, '$.kind') = 'routine-quiet'
+               AND quiet.routine_message_id = q.routine_message_id
+           )
+         ORDER BY q.id`,
+      )
+      .all(botId, runId) as Row[];
+    return rows.map((row) => text(row, "routine_message_id"));
   }
 
   /**
@@ -1544,6 +1642,13 @@ class BotDatabase {
       if (Number(ended.changes) > 0) {
         for (const reply of replies) this.addChat({ ...reply, turnRunId: runId });
         if (failed) {
+          this.db
+            .prepare(
+              `UPDATE chat SET turn_run_id = NULL
+               WHERE bot_id = ? AND turn_run_id = ? AND role = 'event'
+                 AND id IN (SELECT routine_message_id FROM queue WHERE bot_id = ? AND taken_by = ? AND routine_message_id IS NOT NULL)`,
+            )
+            .run(botId, runId, botId, runId);
           this.db
             .prepare(
               "UPDATE queue SET taken_by = NULL, wakes = 0, attempts = attempts + 1 WHERE bot_id = ? AND taken_by = ?",
@@ -1812,7 +1917,15 @@ class BotDatabase {
   updateThread(
     threadId: string,
     patch: Partial<
-      Pick<OwnedThread, "status" | "lastRunKey" | "lastRequestId" | "takenOver" | "handedBackAt">
+      Pick<
+        OwnedThread,
+        | "status"
+        | "lastRunKey"
+        | "lastRequestId"
+        | "takenOver"
+        | "handedBackAt"
+        | "routineMessageId"
+      >
     >,
     at: string,
   ) {
@@ -1821,7 +1934,7 @@ class BotDatabase {
     const next = { ...thread, ...patch };
     this.db
       .prepare(
-        "UPDATE threads SET status = ?, last_run_key = ?, last_request_id = ?, taken_over = ?, handed_back_at = ? WHERE thread_id = ?",
+        "UPDATE threads SET status = ?, last_run_key = ?, last_request_id = ?, taken_over = ?, handed_back_at = ?, routine_message_id = ? WHERE thread_id = ?",
       )
       .run(
         next.status,
@@ -1829,6 +1942,7 @@ class BotDatabase {
         next.lastRequestId,
         next.takenOver ? 1 : 0,
         next.handedBackAt,
+        next.routineMessageId,
         threadId,
       );
     this.syncWorking(thread.botId, at);
@@ -1872,7 +1986,7 @@ class BotDatabase {
       OwnedThread,
       "threadId" | "botId" | "projectId" | "itemId" | "follow" | "createdAt"
     > &
-      Partial<Pick<OwnedThread, "routineId">> & {
+      Partial<Pick<OwnedThread, "routineId" | "routineMessageId">> & {
         readonly firstUserWords?: WorkerUserWords | null;
       },
     forwarded?: WorkerUserWords | null,
@@ -1892,8 +2006,8 @@ class BotDatabase {
             };
       this.db
         .prepare(
-          `INSERT INTO threads (thread_id, bot_id, project_id, item_id, routine_id, follow, created_at, first_user_words)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO threads (thread_id, bot_id, project_id, item_id, routine_id, routine_message_id, follow, created_at, first_user_words)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           thread.threadId,
@@ -1901,6 +2015,7 @@ class BotDatabase {
           thread.projectId,
           newItem?.id ?? thread.itemId,
           thread.routineId ?? null,
+          thread.routineMessageId ?? null,
           thread.follow,
           thread.createdAt,
           thread.firstUserWords == null ? null : JSON.stringify(thread.firstUserWords),
@@ -1930,20 +2045,30 @@ class BotDatabase {
 
   // Queue
 
-  enqueue(botId: string, value: string, wakes: boolean, at: string, routine?: NewChatMessage) {
-    const enqueue = () =>
+  enqueue(
+    botId: string,
+    value: string,
+    wakes: boolean,
+    at: string,
+    routine?:
+      | { readonly chat: NewChatMessage; readonly routineId: number }
+      | { readonly messageId: string; readonly routineId: number },
+  ) {
+    const insert = (routineMessageId: string | null, routineId: number | null) =>
       this.db
         .prepare(
-          "INSERT INTO queue (bot_id, text, wakes, created_at, routine_message_id) VALUES (?, ?, ?, ?, ?)",
+          "INSERT INTO queue (bot_id, text, wakes, created_at, routine_message_id, routine_id) VALUES (?, ?, ?, ?, ?, ?)",
         )
-        .run(botId, value, wakes ? 1 : 0, at, routine?.id ?? null);
-    if (routine) {
+        .run(botId, value, wakes ? 1 : 0, at, routineMessageId, routineId);
+    if (routine !== undefined && "chat" in routine) {
       this.transaction(() => {
-        this.addChat(routine);
-        enqueue();
+        this.addChat(routine.chat);
+        insert(routine.chat.id, routine.routineId);
       });
+    } else if (routine !== undefined) {
+      insert(routine.messageId, routine.routineId);
     } else {
-      enqueue();
+      insert(null, null);
     }
   }
 
@@ -2396,11 +2521,21 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
         catch: (cause) => new BotStoreError({ operation: "markSaid", path: filePath, cause }),
       }),
     ),
-    ranRoutine: Effect.fn("BotStore.ranRoutine")((...args: Parameters<BotDatabase["ranRoutine"]>) =>
-      Effect.try({
-        try: () => database.ranRoutine(...args),
-        catch: (cause) => new BotStoreError({ operation: "ranRoutine", path: filePath, cause }),
-      }),
+    turnRoutineMessageId: Effect.fn("BotStore.turnRoutineMessageId")(
+      (...args: Parameters<BotDatabase["turnRoutineMessageId"]>) =>
+        Effect.try({
+          try: () => database.turnRoutineMessageId(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "turnRoutineMessageId", path: filePath, cause }),
+        }),
+    ),
+    quietRoutineMessageIds: Effect.fn("BotStore.quietRoutineMessageIds")(
+      (...args: Parameters<BotDatabase["quietRoutineMessageIds"]>) =>
+        Effect.try({
+          try: () => database.quietRoutineMessageIds(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "quietRoutineMessageIds", path: filePath, cause }),
+        }),
     ),
     endTurn: Effect.fn("BotStore.endTurn")((...args: Parameters<BotDatabase["endTurn"]>) =>
       Effect.try({
