@@ -127,8 +127,11 @@ export interface BotChatMessage {
   /** The turn that took this input or produced this output. */
   readonly turnRunId: string | null;
   readonly turnAnswersUser?: boolean;
-  /** The routine trigger event this reply or quiet marker belongs to, across follow-up turns. */
-  readonly routineMessageId?: string;
+  /**
+   * The routine trigger event this reply or quiet marker belongs to, across follow-up turns.
+   * `null` explicitly keeps the message in main chat (mixed turn); `undefined` is a legacy row.
+   */
+  readonly routineMessageId?: string | null;
   readonly event?: BotChatEvent;
   /** Pages its work thread showed with `html_render`, drawn above the text. */
   readonly renders?: ReadonlyArray<HtmlRenderReference>;
@@ -730,7 +733,9 @@ export function groupBotChat(
   const targetRoutineId = (message: BotChatMessage): string | null => {
     if (isUserRun(message.turnRunId)) return null;
     if (message.routineMessageId !== undefined) {
-      return routineIds.has(message.routineMessageId) ? message.routineMessageId : null;
+      return message.routineMessageId !== null && routineIds.has(message.routineMessageId)
+        ? message.routineMessageId
+        : null;
     }
     return message.turnRunId === null ? null : (lastRoutine.get(message.turnRunId) ?? null);
   };
@@ -738,8 +743,11 @@ export function groupBotChat(
     const runId = message.turnRunId;
     if (message.event?.kind === "routine-quiet") {
       if (!isUserRun(runId)) {
-        if (message.routineMessageId !== undefined) quietRoutines.add(message.routineMessageId);
-        else if (runId !== null) quietRuns.add(runId);
+        if (message.routineMessageId !== undefined) {
+          if (message.routineMessageId !== null) quietRoutines.add(message.routineMessageId);
+        } else if (runId !== null) {
+          quietRuns.add(runId);
+        }
       }
       continue;
     }

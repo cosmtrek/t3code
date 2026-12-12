@@ -633,10 +633,46 @@ it("merges routine thread wakeup replies and quiet markers across turns via rout
   ]);
 
   // When the trigger event scrolled off the loaded page, the reply stays visible until prepended.
-  expect(groupBotChat([user, userReply, wakeupReport], "last")).toMatchObject([
-    { kind: "message", message: user },
-    { kind: "message", message: userReply },
-    { kind: "message", message: wakeupReport },
+  const newerPage = mergeBotChat(null, "bot", {
+    chat: [
+      { ...user, seq: 2 },
+      { ...userReply, seq: 3 },
+      { ...wakeupReport, seq: 4 },
+    ],
+    hasOlder: true,
+    beforeSeq: 2,
+  });
+  expect(groupBotChat(newerPage.chat, "last")).toMatchObject([
+    { kind: "message", message: { id: "u1" } },
+    { kind: "message", message: { id: "bUser" } },
+    { kind: "message", message: { id: "b2" } },
+  ]);
+  const withOlder = mergeBotChat(
+    newerPage,
+    "bot",
+    { chat: [{ ...routine1, seq: 1 }], hasOlder: false, beforeSeq: null },
+    true,
+  );
+  expect(groupBotChat(withOlder.chat, "last")).toMatchObject([
+    { kind: "routine", id: "r1", title: "Daily digest", quiet: false, reports: [{ id: "b2" }] },
+    { kind: "message", message: { id: "u1" } },
+    { kind: "message", message: { id: "bUser" } },
+  ]);
+
+  // Explicit `routineMessageId: null` keeps a mixed-turn reply in main chat even when a fresh
+  // routine trigger shares the same `turnRunId`.
+  const mixedRoutineReply: BotChatMessage = {
+    ...said,
+    id: "mixed-reply",
+    role: "bot",
+    text: "Handled both the item and routine.",
+    createdAt: "2026-11-29T09:00:10Z",
+    turnRunId: "run1",
+    routineMessageId: null,
+  };
+  expect(groupBotChat([routine1, mixedRoutineReply], "last")).toMatchObject([
+    { kind: "routine", id: "r1", quiet: false, reports: [] },
+    { kind: "message", message: mixedRoutineReply },
   ]);
 });
 
