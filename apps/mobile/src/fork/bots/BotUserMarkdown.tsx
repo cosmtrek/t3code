@@ -7,9 +7,10 @@ import { splitBotQuotes } from "./botQuotes";
 
 type MarkdownProps = ComponentProps<typeof SelectableMarkdownText>;
 
-export function BotUserMarkdown({ markdown, ...props }: MarkdownProps) {
+export function BotUserMarkdown({ markdown, userMessage = true, ...props }: MarkdownProps) {
   const parts = splitBotQuotes(markdown);
-  if (!parts) return <SelectableMarkdownText markdown={markdown} {...props} />;
+  if (!parts)
+    return <SelectableMarkdownText markdown={markdown} userMessage={userMessage} {...props} />;
   return (
     <View className="gap-1">
       {parts.map((part) =>
@@ -18,10 +19,16 @@ export function BotUserMarkdown({ markdown, ...props }: MarkdownProps) {
             key={part.start}
             preview={part.preview}
             markdown={part.markdown}
+            userMessage={userMessage}
             {...props}
           />
         ) : (
-          <SelectableMarkdownText key={part.start} markdown={part.markdown} {...props} />
+          <SelectableMarkdownText
+            key={part.start}
+            markdown={part.markdown}
+            userMessage={userMessage}
+            {...props}
+          />
         ),
       )}
     </View>
