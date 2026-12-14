@@ -104,6 +104,7 @@ export function ForkBotsGroup(props: {
     writeForkPreference(COLLAPSED_KEY, !readCollapsed());
   };
   const sidebarPane = pane === "sidebar";
+  const textToneClassName = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
   return (
     <View>
       <Pressable
@@ -111,27 +112,29 @@ export function ForkBotsGroup(props: {
         accessibilityLabel={rows.length === 1 ? "Bots, 1 bot" : `Bots, ${rows.length} bots`}
         accessibilityHint={collapsed ? "Expands the bots." : "Collapses the bots."}
         accessibilityState={{ expanded: !collapsed }}
-        className={cn("mb-1.5 mt-4 flex-row items-center gap-1.5", sidebarPane ? "px-3" : "px-5")}
-        hitSlop={8}
+        className={cn("min-h-8 flex-row items-center gap-2", sidebarPane ? "px-3" : "px-5")}
         onPress={toggle}
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         <Text
-          className={cn(
-            "text-xs font-t3-medium",
-            sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-tertiary",
-          )}
+          className={cn("min-w-0 flex-1 text-xs font-t3-medium", textToneClassName)}
+          numberOfLines={1}
         >
           Bots
         </Text>
+        {collapsed ? (
+          <Text className={cn("shrink-0 text-xs tabular-nums", textToneClassName)}>
+            {rows.length}
+          </Text>
+        ) : null}
         <SymbolView
           name="chevron.down"
-          size={10}
+          size={12}
           tintColorClassName={
             sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
           }
           type="monochrome"
-          weight="semibold"
-          style={collapsed ? { transform: [{ rotate: "-90deg" }] } : undefined}
+          style={{ transform: [{ rotate: collapsed ? "-90deg" : "0deg" }] }}
         />
       </Pressable>
       {collapsed ? null : (
