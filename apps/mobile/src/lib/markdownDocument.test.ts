@@ -6,7 +6,9 @@ import {
   markdownForNativeParsing,
   markdownForNativeRendering,
   markdownWithInlineFileLinks,
+  markdownWithNativeMath,
 } from "./markdownDocument";
+import { parseEnrichedMarkdown } from "./parseEnrichedMarkdown.test-support";
 const render = (markdown: string) =>
   markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
 
@@ -95,5 +97,44 @@ describe("ruby annotations inside emphasis", () => {
     ["~~<ruby>茶<rt>ちゃ</rt></ruby>~~", "~~茶 (ちゃ)​~~"],
   ])("keep the closing delimiter able to close: %s", (markdown, expected) => {
     expect(render(markdown)).toBe(expected);
+  });
+});
+
+describe("math next to CJK text", () => {
+  it.each([
+    ["求$x$的值", "求\\(x\\)的值", ["LatexMathInline"]],
+    ["求$x$，再求$y$", "求\\(x\\)，再求\\(y\\)", ["LatexMathInline", "LatexMathInline"]],
+    ["求 $x$的值", "求 \\(x\\)的值", ["LatexMathInline"]],
+    ["求$$x^2$$的值", "求\\[x^2\\]的值", ["LatexMathDisplay"]],
+    ["求$x\\\\$的值", "求\\(x\\\\\\)的值", ["LatexMathInline"]],
+    ["\uFEFF求$x$的值", "\uFEFF求\\(x\\)的值", ["LatexMathInline"]],
+  ])(
+    "rewrites CJK-adjacent dollar math so md4c parses it: %s",
+    async (markdown, expected, mathTypes) => {
+      const rewritten = markdownWithNativeMath(markdown);
+      expect(rewritten).toBe(expected);
+      const ast = await parseEnrichedMarkdown(rewritten.replace(/^\uFEFF/, ""), {
+        latexMath: true,
+      });
+      const found = (ast.children?.[0]?.children ?? [])
+        .filter((node) => node.type === "LatexMathInline" || node.type === "LatexMathDisplay")
+        .map((node) => node.type);
+      expect(found).toEqual(mathTypes);
+    },
+  );
+
+  it.each([
+    "求 $x$ 的值",
+    "（$\\lambda$，“踩脚效应”）",
+    "价格$34.58元，优惠$15.00元",
+    "售价$5和$10",
+    "`求$x$的值`",
+    "```\n求$x$的值\n```",
+    "求\\$x\\$的值",
+    "求$\\text{a \\) b}$的值",
+    "foo$x$bar",
+    "求\\(x\\)的值",
+  ])("leaves non-CJK-blocked, currency, code, and unsafe formulas untouched: %s", (markdown) => {
+    expect(markdownWithNativeMath(markdown)).toBe(markdown);
   });
 });

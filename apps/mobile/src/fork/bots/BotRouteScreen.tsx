@@ -688,6 +688,7 @@ function UserChatLine(props: ChatLineProps) {
         <View className="self-end rounded-2xl bg-user-bubble px-3.5 py-2.5">
           <BotUserMarkdown
             markdown={message.text}
+            userMessage
             textStyle={{
               ...nativeTextStyle,
               color: userColor,
