@@ -4,6 +4,7 @@ import {
   markdownWithFileEmbeds,
   markdownForNativeParsing,
   markdownWithInlineFileLinks,
+  markdownWithNativeMath,
   markdownWithTableBreaks,
   markdownWithTextDirection,
 } from "../lib/markdownDocument";
@@ -273,10 +274,11 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const { windowsDrivePaths } = props;
   const { markdown, fileHrefs } = useMemo(() => {
     const fileLink = inlineCodeFileLinkRegexFor(windowsDrivePaths);
+    const prepareMath = (text: string) => (mathEnabled ? markdownWithNativeMath(text) : text);
     if (!fileEmbedLabel) {
       return {
         markdown: markdownWithTextDirection(
-          markdownForNativeRendering(props.markdown, fileLink),
+          prepareMath(markdownForNativeRendering(props.markdown, fileLink)),
           mathEnabled,
         ),
         fileHrefs: new Set<string>(),
@@ -286,7 +288,10 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     const files = markdownWithFileEmbeds(content, fileEmbedLabel);
     return {
       ...files,
-      markdown: markdownWithTextDirection(markdownWithTableBreaks(files.markdown), mathEnabled),
+      markdown: markdownWithTextDirection(
+        prepareMath(markdownWithTableBreaks(files.markdown)),
+        mathEnabled,
+      ),
     };
   }, [props.markdown, fileEmbedLabel, mathEnabled, windowsDrivePaths]);
   const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);

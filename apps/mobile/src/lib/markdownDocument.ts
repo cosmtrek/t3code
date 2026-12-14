@@ -16,7 +16,12 @@ import {
   needsOwnAutolinkParse,
 } from "@t3tools/shared/markdownNativeAutolinks";
 import { isWindowsAbsolutePath, isWindowsDrivePath } from "@t3tools/shared/path";
-import { mathKind, mayContainMath, parseMarkdownWithMath } from "@t3tools/shared/markdownMath";
+import {
+  markdownMathRanges,
+  mathKind,
+  mayContainMath,
+  parseMarkdownWithMath,
+} from "@t3tools/shared/markdownMath";
 import { hasRightToLeftLetter, textDirection } from "@t3tools/shared/textDirection";
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkKeepWindowsProsePaths);
@@ -740,6 +745,68 @@ export function parseMarkdownDocument(markdown: string): Root {
 
 export function markdownForNativeRendering(markdown: string, fileLink: RegExp): string {
   return transformNativeMarkdown(markdownForNativeParsing(markdown), fileLink, true, true);
+}
+
+// md4c only opens/closes `$` and `$$` beside Unicode whitespace or punctuation; non-ASCII letters
+// (such as CJK) touch formulas without spaces, so convert those spans to `\(...\)` / `\[...\]`.
+const blocksNativeMath = (character: string | undefined) =>
+  character !== undefined && /[^\0-\x7f\s\p{P}\p{S}]/u.test(character);
+
+function characterBefore(source: string, offset: number): string | undefined {
+  if (offset <= 0) return undefined;
+  const code = source.charCodeAt(offset - 1);
+  if (code >= 0xdc00 && code <= 0xdfff && offset >= 2) {
+    const high = source.charCodeAt(offset - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return source.slice(offset - 2, offset);
+  }
+  return source[offset - 1];
+}
+
+function characterAt(source: string, offset: number): string | undefined {
+  const codePoint = source.codePointAt(offset);
+  return codePoint === undefined ? undefined : String.fromCodePoint(codePoint);
+}
+
+function canUseBracketMathBody(body: string, closer: ")" | "]"): boolean {
+  for (let index = 0; index < body.length; index += 1) {
+    if (body[index] !== "\\") continue;
+    if (index + 1 >= body.length || body[index + 1] === closer) return false;
+    index += 1;
+  }
+  return true;
+}
+
+/**
+ * Rewrites `$...$` / `$$...$$` formulas that touch non-ASCII letters (such as CJK text) into
+ * `\(...\)` / `\[...\]` so md4c parses them without adding visible spaces, matching web.
+ */
+export function markdownWithNativeMath(markdown: string): string {
+  if (!markdown.includes("$") || !/[^\0-\x7f]/u.test(markdown)) return markdown;
+  const [, source] = splitLeadingBom(markdown);
+  const edits: MarkdownEdit[] = [];
+  for (const formula of markdownMathRanges(source)) {
+    const delimiterLength =
+      formula.source.startsWith("$$") && formula.source.endsWith("$$")
+        ? 2
+        : formula.source.startsWith("$") && formula.source.endsWith("$")
+          ? 1
+          : 0;
+    if (delimiterLength === 0 || formula.source.length <= delimiterLength * 2) continue;
+    if (delimiterLength === 2 && formula.source.startsWith("$$$")) continue;
+    if (
+      !blocksNativeMath(characterBefore(source, formula.start)) &&
+      !blocksNativeMath(characterAt(source, formula.end))
+    ) {
+      continue;
+    }
+    const body = formula.source.slice(delimiterLength, -delimiterLength);
+    const closer = delimiterLength === 2 ? "]" : ")";
+    if (!canUseBracketMathBody(body, closer)) continue;
+    const [open, close] =
+      delimiterLength === 2 ? (["\\[", "\\]"] as const) : (["\\(", "\\)"] as const);
+    edits.push({ start: formula.start, end: formula.end, content: `${open}${body}${close}` });
+  }
+  return applyMarkdownEdits(markdown, edits);
 }
 
 /** Native media slots only cover standalone images; nested file embeds must become links. */
