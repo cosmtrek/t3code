@@ -413,9 +413,10 @@ export function markdownHasHtml(markdown: string): boolean {
   return holdsHtml(parse(markdown));
 }
 
-export function markdownWithHtml(markdown: string): string {
+export function markdownWithHtml(markdown: string, options?: { readonly math?: boolean }): string {
   if (!MAY_HOLD_HTML.test(markdown)) return markdown;
   const [, source] = splitLeadingBom(markdown);
+  const mathRanges = options?.math && mayContainMath(source) ? markdownMathRanges(source) : [];
   const edits: Array<{ start: number; end: number; content: string }> = [];
   const visit = (node: MarkdownNode, inTableCell: boolean, inLink: boolean) => {
     if (!("children" in node)) return;
@@ -431,6 +432,13 @@ export function markdownWithHtml(markdown: string): string {
     const siblingTags = phrasing
       ? children.flatMap((child) => {
           if (child.type !== "html") return [];
+          if (
+            child.position?.start.offset !== undefined &&
+            child.position?.end.offset !== undefined &&
+            overlapsRange(child.position.start.offset, child.position.end.offset, mathRanges)
+          ) {
+            return [];
+          }
           const tags = markdownHtmlTags(child.value);
           childTags.set(child, tags);
           return tags.map((tag) => tag[0]);
@@ -445,6 +453,9 @@ export function markdownWithHtml(markdown: string): string {
     for (const child of children) {
       const start = child.position?.start.offset;
       const end = child.position?.end.offset;
+      if (start !== undefined && end !== undefined && overlapsRange(start, end, mathRanges)) {
+        continue;
+      }
       const linkLabel = inLink || (anchors?.open ?? 0) > 0;
       if (child.type === "text") {
         if (linkLabel && start !== undefined && end !== undefined) {
@@ -549,8 +560,9 @@ export function markdownWithInlineFileLinks(
   markdown: string,
   fileLink: RegExp,
   documentChecks?: FileLinkChecks,
+  options?: { readonly math?: boolean },
 ): string {
-  return transformNativeMarkdown(markdown, fileLink, false, true, documentChecks);
+  return transformNativeMarkdown(markdown, fileLink, false, true, documentChecks, options);
 }
 
 function transformNativeMarkdown(
@@ -559,6 +571,7 @@ function transformNativeMarkdown(
   tableBreaks: boolean,
   autolinks: boolean,
   documentChecks?: FileLinkChecks,
+  options?: { readonly math?: boolean },
 ): string {
   // Wrapping URLs in the tree the other edits use saves a parse; only CJK text needs its own.
   const ownAutolinkParse = autolinks && needsOwnAutolinkParse(input);
@@ -576,6 +589,8 @@ function transformNativeMarkdown(
   if (!linkFiles && !linkProseFiles && !breakTables && lastParse?.markdown !== markdown)
     return markdownWithNativeAutolinks(markdown);
   const [, source] = splitLeadingBom(markdown);
+  const mathRanges =
+    options?.math && linkProseFiles && mayContainMath(source) ? markdownMathRanges(source) : [];
   const edits: MarkdownEdit[] = [];
   const fileEdits: MarkdownEdit[] = [];
   let rewritesPipe = false;
@@ -585,6 +600,8 @@ function transformNativeMarkdown(
       const end = node.position?.end.offset;
       const code = node.value.replace(INLINE_CODE_LINE_ENDING, " ");
       const escaped = code.replace(/[\\[\]&|]/g, "\\$&");
+      // Escape `$` in the generated link label when math is enabled so file paths stay literal.
+      const label = options?.math ? escaped.replace(/\$/g, "\\$") : escaped;
       if (
         start !== undefined &&
         end !== undefined &&
@@ -596,7 +613,7 @@ function transformNativeMarkdown(
         const edit = {
           start,
           end,
-          content: `[${escaped}](<${escaped}>)`,
+          content: `[${label}](<${escaped}>)`,
         };
         edits.push(edit);
         fileEdits.push(edit);
@@ -610,13 +627,16 @@ function transformNativeMarkdown(
       const start = node.position.start.offset;
       const raw = source.slice(start, node.position.end.offset);
       for (const { index, path, href } of absoluteFilePathMatches(raw, drivePaths)) {
+        const editStart = start + index;
+        const editEnd = editStart + path.length;
+        if (overlapsRange(editStart, editEnd, mathRanges)) continue;
         // Source offsets stay valid for paths whose own text needs no Markdown decoding. A drive
         // path's `\` is a separator, never an escape.
         if (raw !== node.value && (isWindowsDrivePath(path) ? /&/ : /[\\&]/).test(path)) continue;
         const escape = (text: string) => text.replace(/[\\[\]&]/g, "\\$&");
         const edit = {
-          start: start + index,
-          end: start + index + path.length,
+          start: editStart,
+          end: editEnd,
           content: `[${escape(path)}](<${escape(href)}>)`,
         };
         edits.push(edit);
@@ -811,12 +831,15 @@ function markdownWithImageParagraphs(markdown: string): string {
 }
 
 // HTML wrappers can expose Markdown that wasn't in the first AST, so normalize them first.
-function normalizedMarkdown(markdown: string): string {
-  return markdownWithWindowsPathDestinations(markdownWithHtml(markdown));
+function normalizedMarkdown(markdown: string, options?: { readonly math?: boolean }): string {
+  return markdownWithWindowsPathDestinations(markdownWithHtml(markdown, options));
 }
 
-export function markdownForNativeParsing(markdown: string): string {
-  return markdownWithImageParagraphs(normalizedMarkdown(markdown));
+export function markdownForNativeParsing(
+  markdown: string,
+  options?: { readonly math?: boolean },
+): string {
+  return markdownWithImageParagraphs(normalizedMarkdown(markdown, options));
 }
 
 export function parseMarkdownDocument(markdown: string): Root {
@@ -827,20 +850,33 @@ export function markdownForNativeRendering(
   markdown: string,
   fileLink: RegExp | undefined,
   documentChecks?: FileLinkChecks,
+  options?: { readonly math?: boolean },
 ): string {
   return transformNativeMarkdown(
-    markdownForNativeParsing(markdown),
+    markdownForNativeParsing(markdown, options),
     fileLink,
     true,
     true,
     documentChecks,
+    options,
   );
 }
 
-// md4c only opens/closes `$` and `$$` beside Unicode whitespace or punctuation; non-ASCII letters
-// (such as CJK) touch formulas without spaces, so convert those spans to `\(...\)` / `\[...\]`.
-const blocksNativeMath = (character: string | undefined) =>
+// md4c only opens/closes `$` and `$$` beside Unicode whitespace or punctuation. Non-ASCII letters
+// (such as CJK) touch formulas without spaces, while ASCII word characters keep md4c's boundary check.
+const NON_ASCII_MATH_CANDIDATE = /[^\0-\x7f\s\p{P}\p{S}]\$|\$[^\0-\x7f\s\p{P}\p{S}]/u;
+const blocksNativeMathNonAscii = (character: string | undefined) =>
   character !== undefined && /[^\0-\x7f\s\p{P}\p{S}]/u.test(character);
+const blocksNativeMathAscii = (character: string | undefined) =>
+  character !== undefined && /[A-Za-z0-9]/.test(character);
+
+function overlapsRange(
+  start: number,
+  end: number,
+  ranges: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+): boolean {
+  return ranges.some((range) => start < range.end && end > range.start);
+}
 
 function characterBefore(source: string, offset: number): string | undefined {
   if (offset <= 0) return undefined;
@@ -866,15 +902,78 @@ function canUseBracketMathBody(body: string, closer: ")" | "]"): boolean {
   return true;
 }
 
+function blockStartBefore(source: string, offset: number): number {
+  let start = 0;
+  const blankLine = /\r?\n[ \t>]*\r?\n/g;
+  for (const match of source.slice(0, offset).matchAll(blankLine)) {
+    start = match.index + match[0].length;
+  }
+  return start;
+}
+
+function collectSkipRanges(
+  tree: Root,
+  formulas: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+): Array<readonly [number, number]> {
+  const ranges: Array<readonly [number, number]> = formulas.map((formula) => [
+    formula.start,
+    formula.end,
+  ]);
+  const visit = (node: Root | Root["children"][number]) => {
+    if (node.type === "code" || node.type === "inlineCode") {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start !== undefined && end !== undefined) ranges.push([start, end]);
+      return;
+    }
+    if ("children" in node) node.children.forEach(visit);
+  };
+  visit(tree);
+  return ranges.sort((a, b) => a[0] - b[0]);
+}
+
+function hasUnclosedBracketOpenerBefore(
+  source: string,
+  limit: number,
+  opener: "(" | "[",
+  skipRanges: ReadonlyArray<readonly [number, number]>,
+): boolean {
+  const closer = opener === "(" ? ")" : "]";
+  const start = blockStartBefore(source, limit);
+  let skipIndex = 0;
+  let unclosed = false;
+  for (let index = start; index < limit;) {
+    while (skipIndex < skipRanges.length && skipRanges[skipIndex]![1] <= index) skipIndex += 1;
+    const range = skipRanges[skipIndex];
+    if (range && index >= range[0] && index < range[1]) {
+      index = range[1];
+      continue;
+    }
+    if (source[index] === "\\" && index + 1 < limit) {
+      const next = source[index + 1];
+      if (next === opener) unclosed = true;
+      else if (next === closer) unclosed = false;
+      index += 2;
+      continue;
+    }
+    index += 1;
+  }
+  return unclosed;
+}
+
 /**
  * Rewrites `$...$` / `$$...$$` formulas that touch non-ASCII letters (such as CJK text) into
  * `\(...\)` / `\[...\]` so md4c parses them without adding visible spaces, matching web.
  */
 export function markdownWithNativeMath(markdown: string): string {
-  if (!markdown.includes("$") || !/[^\0-\x7f]/u.test(markdown)) return markdown;
+  if (!markdown.includes("$") || !NON_ASCII_MATH_CANDIDATE.test(markdown)) return markdown;
   const [, source] = splitLeadingBom(markdown);
+  const tree = parseMarkdownWithMath(source);
+  const formulas = markdownMathRanges(source, tree);
+  if (formulas.length === 0) return markdown;
+  const skipRanges = collectSkipRanges(tree, formulas);
   const edits: MarkdownEdit[] = [];
-  for (const formula of markdownMathRanges(source)) {
+  for (const formula of formulas) {
     const delimiterLength =
       formula.source.startsWith("$$") && formula.source.endsWith("$$")
         ? 2
@@ -883,15 +982,15 @@ export function markdownWithNativeMath(markdown: string): string {
           : 0;
     if (delimiterLength === 0 || formula.source.length <= delimiterLength * 2) continue;
     if (delimiterLength === 2 && formula.source.startsWith("$$$")) continue;
-    if (
-      !blocksNativeMath(characterBefore(source, formula.start)) &&
-      !blocksNativeMath(characterAt(source, formula.end))
-    ) {
-      continue;
-    }
+    const before = characterBefore(source, formula.start);
+    const after = characterAt(source, formula.end);
+    if (blocksNativeMathAscii(before) || blocksNativeMathAscii(after)) continue;
+    if (!blocksNativeMathNonAscii(before) && !blocksNativeMathNonAscii(after)) continue;
     const body = formula.source.slice(delimiterLength, -delimiterLength);
+    const opener = delimiterLength === 2 ? "[" : "(";
     const closer = delimiterLength === 2 ? "]" : ")";
     if (!canUseBracketMathBody(body, closer)) continue;
+    if (hasUnclosedBracketOpenerBefore(source, formula.start, opener, skipRanges)) continue;
     const [open, close] =
       delimiterLength === 2 ? (["\\[", "\\]"] as const) : (["\\(", "\\)"] as const);
     edits.push({ start: formula.start, end: formula.end, content: `${open}${body}${close}` });
