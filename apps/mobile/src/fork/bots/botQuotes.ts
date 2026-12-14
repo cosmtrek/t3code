@@ -1,11 +1,21 @@
 import { parseMarkdownWithMath } from "@t3tools/shared/markdownMath";
 import type { Nodes } from "mdast";
 
-function quoteText(node: Nodes): string {
+function quoteText(node: Nodes, markdown: string, offset: number): string {
+  if (node.type === "inlineMath" || node.type === "math") {
+    return node.position
+      ? markdown.slice(
+          (node.position.start.offset ?? 0) + offset,
+          (node.position.end.offset ?? 0) + offset,
+        )
+      : node.value;
+  }
   if ("value" in node) return node.value;
   if ("alt" in node) return node.alt ?? "";
   return "children" in node
-    ? node.children.map(quoteText).join(node.type === "paragraph" ? "" : " ")
+    ? node.children
+        .map((child) => quoteText(child, markdown, offset))
+        .join(node.type === "paragraph" ? "" : " ")
     : "";
 }
 
@@ -32,7 +42,7 @@ export function splitBotQuotes(markdown: string) {
     if (node.type !== "blockquote") continue;
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
-    const preview = quoteText(node).replace(/\s+/g, " ").trim();
+    const preview = quoteText(node, markdown, offset).replace(/\s+/g, " ").trim();
     if (
       start === undefined ||
       end === undefined ||

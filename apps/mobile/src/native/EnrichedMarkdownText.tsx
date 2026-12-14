@@ -272,18 +272,26 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     [gt],
   );
   const { markdown, fileHrefs } = useMemo(() => {
+    const mathOptions = mathEnabled ? { math: true } : undefined;
     const prepareMath = (text: string) => (mathEnabled ? markdownWithNativeMath(text) : text);
     if (!fileEmbedLabel) {
       return {
         markdown: markdownWithTextDirection(
-          prepareMath(markdownForNativeRendering(props.markdown, ENRICHED_INLINE_FILE_LINK_REGEX)),
+          prepareMath(
+            markdownForNativeRendering(
+              props.markdown,
+              ENRICHED_INLINE_FILE_LINK_REGEX,
+              mathOptions,
+            ),
+          ),
         ),
         fileHrefs: new Set<string>(),
       };
     }
     const content = markdownWithInlineFileLinks(
-      markdownForNativeParsing(props.markdown),
+      markdownForNativeParsing(props.markdown, mathOptions),
       ENRICHED_INLINE_FILE_LINK_REGEX,
+      mathOptions,
     );
     const files = markdownWithFileEmbeds(content, fileEmbedLabel);
     return {
