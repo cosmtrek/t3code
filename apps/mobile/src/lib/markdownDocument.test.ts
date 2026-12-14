@@ -105,8 +105,41 @@ describe("math next to CJK text", () => {
     "求\\$x\\$的值",
     "求$\\text{a \\) b}$的值",
     "foo$x$bar",
+    "求$x$foo",
+    "foo$x$的值",
+    "变量$HOME和$PATH",
+    "abc$$x$$中文",
+    "前面未闭合 \\(abc，后面求$x$的值",
+    "前面未闭合 \\[abc，后面求$$x$$的值",
     "求\\(x\\)的值",
-  ])("leaves non-CJK-blocked, currency, code, and unsafe formulas untouched: %s", (markdown) => {
-    expect(markdownWithNativeMath(markdown)).toBe(markdown);
+  ])(
+    "leaves non-CJK-blocked, mixed ASCII, unclosed bracket, currency, code, and unsafe formulas untouched: %s",
+    (markdown) => {
+      expect(markdownWithNativeMath(markdown)).toBe(markdown);
+    },
+  );
+
+  it("still rewrites CJK math when earlier bracket openers are closed, in code, or in a prior block", () => {
+    expect(markdownWithNativeMath("前面闭合 \\(a\\)，后面求$x$的值")).toBe(
+      "前面闭合 \\(a\\)，后面求\\(x\\)的值",
+    );
+    expect(markdownWithNativeMath("前面 `\\(abc` 代码，后面求$x$的值")).toBe(
+      "前面 `\\(abc` 代码，后面求\\(x\\)的值",
+    );
+    expect(markdownWithNativeMath("第一段未闭合 \\(abc\n\n第二段求$x$的值")).toBe(
+      "第一段未闭合 \\(abc\n\n第二段求\\(x\\)的值",
+    );
+  });
+
+  it("keeps TeX formulas intact through HTML and file-link preprocessing without turning code paths into math", () => {
+    const renderWithMath = (markdown: string) =>
+      markdownWithNativeMath(
+        markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX, { math: true }),
+      );
+    expect(renderWithMath("求$\\text{ /tmp/a.ts }$的值")).toBe("求\\(\\text{ /tmp/a.ts }\\)的值");
+    expect(renderWithMath("求$\\text{<b>abc</b>}$的值")).toBe("求\\(\\text{<b>abc</b>}\\)的值");
+    expect(renderWithMath("查看 `/tmp/求$x$的值.ts` 文件")).toBe(
+      "查看 [/tmp/求\\$x\\$的值.ts](</tmp/求$x$的值.ts>) 文件",
+    );
   });
 });

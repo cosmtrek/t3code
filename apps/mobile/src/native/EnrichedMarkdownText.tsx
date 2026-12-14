@@ -274,17 +274,22 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const { windowsDrivePaths } = props;
   const { markdown, fileHrefs } = useMemo(() => {
     const fileLink = inlineCodeFileLinkRegexFor(windowsDrivePaths);
+    const mathOptions = mathEnabled ? { math: true } : undefined;
     const prepareMath = (text: string) => (mathEnabled ? markdownWithNativeMath(text) : text);
     if (!fileEmbedLabel) {
       return {
         markdown: markdownWithTextDirection(
-          prepareMath(markdownForNativeRendering(props.markdown, fileLink)),
+          prepareMath(markdownForNativeRendering(props.markdown, fileLink, mathOptions)),
           mathEnabled,
         ),
         fileHrefs: new Set<string>(),
       };
     }
-    const content = markdownWithInlineFileLinks(markdownForNativeParsing(props.markdown), fileLink);
+    const content = markdownWithInlineFileLinks(
+      markdownForNativeParsing(props.markdown, mathOptions),
+      fileLink,
+      mathOptions,
+    );
     const files = markdownWithFileEmbeds(content, fileEmbedLabel);
     return {
       ...files,

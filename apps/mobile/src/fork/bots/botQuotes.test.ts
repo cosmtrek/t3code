@@ -16,3 +16,8 @@ it("folds authored quote blocks while retaining fences, reference links and surr
   expect(splitBotQuotes("```\n> code\n```")).toBeNull();
   expect(splitBotQuotes("> [!NOTE]\n> Keep this notice visible")).toBeNull();
 });
+
+it("keeps authored dollar math literal in folded quote previews", () => {
+  const parts = splitBotQuotes("> 请计算$x$的值\n\n好的");
+  expect(parts?.map((part) => part.preview)).toEqual(["请计算$x$的值", undefined]);
+});
