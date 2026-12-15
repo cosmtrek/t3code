@@ -1,4 +1,14 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  localAcpIconConfig,
+  resolveForkLocalAcpIconUrl,
+} from "@t3tools/fork-client/local-acp-icons";
+import {
+  configWithLocalAcpIcon,
+  LocalAcpIconPicker,
+  useLocalAcpIconPicker,
+} from "../../fork/providers/LocalAcpIconPicker";
+import { useLocalAcpInstanceUpdate } from "../../fork/providers/useLocalAcpInstanceUpdate";
 import { Spinner } from "~/components/ui/spinner";
 
 import {
@@ -21,6 +31,7 @@ import { Fragment, useState, type ReactElement, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   isProviderDriverKind,
+  resolveOfficialAcpRegistryIconUrl,
   resolveProviderInstanceEnabled,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
@@ -870,6 +881,15 @@ export function ProviderInstanceCard({
 }: ProviderInstanceCardProps) {
   const gt = useGT();
   const m = useMessages();
+  const localConfig = localAcpIconConfig(instance);
+  const editScope = JSON.stringify([environmentId, instanceId]);
+  const instanceEdit = useLocalAcpInstanceUpdate(editScope, instance, onUpdate);
+  const iconPicker = useLocalAcpIconPicker(
+    localConfig === null || readOnly ? null : editScope,
+    (icon) => void instanceEdit.updateConfig((config) => configWithLocalAcpIcon(config, icon)),
+  );
+  const localIconUrl = resolveForkLocalAcpIconUrl(instance);
+
   const enabled = projectOverride?.effectiveEnabled ?? resolveProviderInstanceEnabled(instance);
   const effectiveProvider = liveProvider && { ...liveProvider, enabled };
   const compatibility = enabled ? liveProvider?.compatibilityAdvisory : undefined;
@@ -978,7 +998,7 @@ export function ProviderInstanceCard({
         next.map(toCustomModelSetting),
       );
       const { config: _omit, ...rest } = instance;
-      return onUpdate({ ...rest, config: nextConfig } as ProviderInstanceConfig);
+      return instanceEdit.update({ ...rest, config: nextConfig } as ProviderInstanceConfig);
     },
   );
   const modelsForDisplay = deriveProviderModelsForDisplay({
@@ -988,7 +1008,7 @@ export function ProviderInstanceCard({
   const updateDisplayName = (value: string) => {
     const trimmed = value.trim();
     const { displayName: _omit, ...rest } = instance;
-    onUpdate(
+    instanceEdit.update(
       trimmed.length > 0
         ? ({ ...rest, displayName: trimmed } as ProviderInstanceConfig)
         : (rest as ProviderInstanceConfig),
@@ -1000,19 +1020,19 @@ export function ProviderInstanceCard({
       projectOverride.onChange(value);
       return;
     }
-    onUpdate({ ...instance, enabled: value });
+    instanceEdit.update({ ...instance, enabled: value });
   };
 
   const readsUsage = Object.values(PROVIDER_PRESENTATION).some(
     (presentation) => presentation.driverKind === instance.driver,
   );
   const updateUsageAccess = (allowed: boolean) =>
-    onUpdate({ ...instance, usageAccess: allowed ? "allowed" : "denied" });
+    instanceEdit.update({ ...instance, usageAccess: allowed ? "allowed" : "denied" });
 
   const updateAccentColor = (value: string) => {
     const normalized = normalizeProviderAccentColor(value);
     const { accentColor: _omit, ...rest } = instance;
-    onUpdate(
+    instanceEdit.update(
       normalized
         ? ({ ...rest, accentColor: normalized } as ProviderInstanceConfig)
         : (rest as ProviderInstanceConfig),
@@ -1020,10 +1040,18 @@ export function ProviderInstanceCard({
   };
 
   const updateConfig = (nextConfig: Record<string, unknown> | undefined) => {
+    let cleanedConfig = nextConfig;
+    if (localConfig !== null && nextConfig?.source !== "local") {
+      iconPicker.cancel();
+      if (nextConfig !== undefined && Object.hasOwn(nextConfig, "forkLocalAcpIcon")) {
+        const { forkLocalAcpIcon: _removedLocalIcon, ...restConfig } = nextConfig;
+        cleanedConfig = Object.keys(restConfig).length > 0 ? restConfig : undefined;
+      }
+    }
     const { config: _omit, ...rest } = instance;
-    onUpdate(
-      nextConfig !== undefined
-        ? ({ ...rest, config: nextConfig } as ProviderInstanceConfig)
+    instanceEdit.update(
+      cleanedConfig !== undefined
+        ? ({ ...rest, config: cleanedConfig } as ProviderInstanceConfig)
         : (rest as ProviderInstanceConfig),
     );
   };
@@ -1031,7 +1059,7 @@ export function ProviderInstanceCard({
   const updateEnvironment = (environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>) => {
     const cleaned = environment.filter((variable) => variable.name.trim().length > 0);
     const { environment: _omit, ...rest } = instance;
-    onUpdate(
+    instanceEdit.update(
       cleaned.length > 0
         ? ({ ...rest, environment: cleaned } as ProviderInstanceConfig)
         : (rest as ProviderInstanceConfig),
@@ -1076,8 +1104,10 @@ export function ProviderInstanceCard({
       }
       acpRegistryIconUrl={
         readConfigString(instance.config, "source") === "local"
-          ? undefined
-          : (readConfigString(instance.config, "registryIconUrl") ?? undefined)
+          ? (localIconUrl ?? undefined)
+          : (resolveOfficialAcpRegistryIconUrl(
+              readConfigString(instance.config, "registryIconUrl") ?? null,
+            ) ?? undefined)
       }
       showBadge={Boolean(accentColor)}
       className="h-5 min-w-5"
@@ -1542,6 +1572,14 @@ export function ProviderInstanceCard({
           className={readOnly ? "opacity-50 select-none" : undefined}
         >
           {runtimeFields}
+          {localConfig === null ? null : (
+            <LocalAcpIconPicker
+              config={localConfig}
+              iconUrl={localIconUrl}
+              picker={iconPicker}
+              disabled={readOnly || instanceLocks?.configKeys.has("forkLocalAcpIcon")}
+            />
+          )}
         </SettingsSection>
       ) : null}
 

@@ -361,7 +361,8 @@ export function EnvironmentSubagentAvatar({
   const iconUrl = useAtomValue(
     providersAtom,
     (providers) =>
-      providers.find((provider) => provider.instanceId === providerInstanceId)?.iconUrl,
+      entries(providers).find((entry) => entry.instanceId === providerInstanceId)
+        ?.acpRegistryIconUrl,
   );
   return (
     <SubagentAvatar

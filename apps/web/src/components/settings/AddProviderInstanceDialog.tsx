@@ -1,3 +1,10 @@
+import { resolveForkLocalAcpIconUrl } from "@t3tools/fork-client/local-acp-icons";
+import {
+  configWithLocalAcpIcon,
+  LocalAcpIconPicker,
+  LocalAcpIconProcessing,
+  useLocalAcpIconPicker,
+} from "../../fork/providers/LocalAcpIconPicker";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -245,6 +252,15 @@ export function AddProviderInstanceDialog({
 
   const configDraft = configByDriver[driver] ?? EMPTY_CONFIG_DRAFT;
   const isLocalAcp = isAcpRegistry && isManualAcpConfiguration && configDraft.source === "local";
+  const iconPicker = useLocalAcpIconPicker(open && isLocalAcp ? environmentId : null, (icon) => {
+    setConfigByDriver((current) => {
+      const config = current[ACP_REGISTRY_DRIVER_KIND];
+      if (config?.source !== "local") return current;
+      return { ...current, [ACP_REGISTRY_DRIVER_KIND]: configWithLocalAcpIcon(config, icon) };
+    });
+  });
+  const { isUploadingIcon } = iconPicker;
+  const localIconUrl = resolveForkLocalAcpIconUrl({ driver, config: configDraft });
   const localCommandPath =
     typeof configDraft.commandPath === "string" ? configDraft.commandPath.trim() : "";
   const manualAgentId = typeof configDraft.agentId === "string" ? configDraft.agentId.trim() : "";
@@ -263,10 +279,22 @@ export function AddProviderInstanceDialog({
       ] as const)
     : ([driverOption.label, previewLabel, null] as const);
   const setConfigDraft = (config: Record<string, unknown> | undefined) => {
+    if (isLocalAcp && config?.source !== "local") iconPicker.cancel();
     setConfigByDriver((existing) => {
       const next = { ...existing };
       if (config === undefined || Object.keys(config).length === 0) {
         delete next[driver];
+      } else if (isLocalAcp && config.source === "local") {
+        const { forkLocalAcpIcon: _previousIcon, ...runtime } = config;
+        const latest = existing[driver];
+        next[driver] =
+          latest !== undefined && Object.hasOwn(latest, "forkLocalAcpIcon")
+            ? { ...runtime, forkLocalAcpIcon: latest.forkLocalAcpIcon }
+            : runtime;
+      } else if (driver === ACP_REGISTRY_DRIVER_KIND && config.source !== "local") {
+        const { forkLocalAcpIcon: _removedLocalIcon, ...registryConfig } = config;
+        if (Object.keys(registryConfig).length === 0) delete next[driver];
+        else next[driver] = registryConfig;
       } else {
         next[driver] = config;
       }
@@ -274,6 +302,7 @@ export function AddProviderInstanceDialog({
     });
   };
   const selectDriver = (value: string) => {
+    iconPicker.cancel();
     setDriver(ProviderDriverKind.make(value));
     setIsManualAcpConfiguration(false);
     setHasAttemptedSubmit(false);
@@ -316,6 +345,7 @@ export function AddProviderInstanceDialog({
   };
 
   const handleAcpPrepared = (agent: AcpRegistrySearchAgent) => {
+    iconPicker.cancel();
     setDriver(ACP_REGISTRY_DRIVER_KIND);
     const nextLabel = agent.name;
     const registryIconUrl = resolveOfficialAcpRegistryIconUrl(agent.icon);
@@ -345,6 +375,7 @@ export function AddProviderInstanceDialog({
   };
 
   const handleManualAcpConfiguration = () => {
+    iconPicker.cancel();
     setDriver(ACP_REGISTRY_DRIVER_KIND);
     setSelectedAcp(null);
     setIsManualAcpConfiguration(true);
@@ -363,6 +394,7 @@ export function AddProviderInstanceDialog({
   };
 
   const handleLocalAcpConfiguration = () => {
+    iconPicker.cancel();
     setDriver(ACP_REGISTRY_DRIVER_KIND);
     setSelectedAcp(null);
     setIsManualAcpConfiguration(true);
@@ -386,7 +418,7 @@ export function AddProviderInstanceDialog({
   // `signIn` moves on to the new instance's sign-in instead of closing, as Sign in to Codex does.
   const handleSave = async ({ signIn = false } = {}) => {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
-    if (isSaving || createdInstanceId) return;
+    if (isSaving || isUploadingIcon || createdInstanceId) return;
     setHasAttemptedSubmit(true);
     if (instanceIdError !== null || (isAcpRegistry && acpSelectionError !== null)) return;
 
@@ -458,7 +490,13 @@ export function AddProviderInstanceDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) iconPicker.cancel();
+        onOpenChange(next);
+      }}
+    >
       <WizardPopup size="wide">
         <WizardHeader
           title={gt`Add provider`}
@@ -571,6 +609,7 @@ export function AddProviderInstanceDialog({
                             </div>
                             <Button
                               onClick={() => {
+                                iconPicker.cancel();
                                 setIsManualAcpConfiguration(false);
                                 setHasAttemptedSubmit(false);
                               }}
@@ -590,12 +629,19 @@ export function AddProviderInstanceDialog({
                               environmentId={environmentId}
                             />
                             {isLocalAcp ? (
-                              <ProviderEnvironmentSection
-                                environment={localEnvironment}
-                                onChange={setLocalEnvironment}
-                                secretSources={secretSources}
-                                environmentId={environmentId}
-                              />
+                              <>
+                                <ProviderEnvironmentSection
+                                  environment={localEnvironment}
+                                  onChange={setLocalEnvironment}
+                                  secretSources={secretSources}
+                                  environmentId={environmentId}
+                                />
+                                <LocalAcpIconPicker
+                                  config={configDraft}
+                                  iconUrl={localIconUrl}
+                                  picker={iconPicker}
+                                />
+                              </>
                             ) : null}
                           </SettingsGroup>
                           {isAcpRegistry && hasAttemptedSubmit && acpSelectionError ? (
@@ -810,14 +856,18 @@ export function AddProviderInstanceDialog({
               ) : (
                 <Button
                   size="sm"
-                  disabled={isSaving || !canManageProviders}
+                  disabled={isSaving || isUploadingIcon || !canManageProviders}
                   onClick={() => void handleSave()}
                 >
-                  {isSaving
-                    ? gt`Adding...`
-                    : isAcpRegistry && !isLocalAcp
-                      ? gt`Continue to sign-in`
-                      : gt`Add instance`}
+                  {isUploadingIcon ? (
+                    <LocalAcpIconProcessing />
+                  ) : isSaving ? (
+                    gt`Adding...`
+                  ) : isAcpRegistry && !isLocalAcp ? (
+                    gt`Continue to sign-in`
+                  ) : (
+                    gt`Add instance`
+                  )}
                 </Button>
               )}
             </WizardFooter>

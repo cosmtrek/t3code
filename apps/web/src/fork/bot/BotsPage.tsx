@@ -123,6 +123,7 @@ import { getTriggerDisplayModelName } from "../../components/chat/providerIconUt
 import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
 import {
+  brandProviderInstanceEntries,
   deriveProviderInstanceEntries,
   providerInstanceEntriesFor,
   shouldShowInstanceBadge,
@@ -1125,6 +1126,7 @@ function BotHeaderDetails({
   const { entry, badge, label } = botModelPresentation(
     config?.providers ?? EMPTY_SERVER_PROVIDERS,
     data.bot.modelSelection,
+    config?.settings,
   );
   return (
     <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs whitespace-nowrap text-muted-foreground">
@@ -1156,8 +1158,10 @@ function BotHeaderDetails({
 function botModelPresentation(
   providers: Parameters<typeof deriveProviderInstanceEntries>[0],
   selection: ModelSelection,
+  settings?: Parameters<typeof brandProviderInstanceEntries>[1] | undefined,
 ) {
-  const entries = deriveProviderInstanceEntries(providers);
+  const derived = deriveProviderInstanceEntries(providers);
+  const entries = settings ? brandProviderInstanceEntries(derived, settings) : derived;
   const entry = entries.find((candidate) => candidate.instanceId === selection.instanceId);
   const badge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
   const model = entry?.models.find((candidate) => candidate.slug === selection.model);

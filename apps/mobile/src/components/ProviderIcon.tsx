@@ -1,3 +1,7 @@
+import {
+  parseForkLocalAcpCustomIconDataUrl,
+  parseForkLocalAcpIconToken,
+} from "@t3tools/fork-client/local-acp-icons";
 import { Image } from "expo-image";
 import { Defs, LinearGradient, Path, Stop, Svg } from "react-native-svg";
 import { View } from "react-native";
@@ -42,7 +46,8 @@ function AcpRegistryProviderIcon(props: {
   readonly iconUrl: string | null | undefined;
   readonly size: number;
 }) {
-  const iconUrl = resolveOfficialAcpRegistryIconUrl(props.iconUrl);
+  const customUrl = parseForkLocalAcpCustomIconDataUrl(props.iconUrl);
+  const iconUrl = customUrl ?? resolveOfficialAcpRegistryIconUrl(props.iconUrl);
   const [image, setImage] = useState<{
     readonly iconUrl: string;
     readonly status: "loaded" | "failed";
@@ -65,7 +70,7 @@ function AcpRegistryProviderIcon(props: {
             width: props.size,
             height: props.size,
             opacity: loaded ? 1 : 0,
-            tintColor: props.color,
+            ...(customUrl === null ? { tintColor: props.color } : {}),
           }}
           onError={() => setImage({ iconUrl, status: "failed" })}
           onLoad={() => setImage({ iconUrl, status: "loaded" })}
@@ -92,6 +97,14 @@ export function ProviderIcon(props: ProviderIconProps) {
     );
   }
   if (props.provider === "acpRegistry") {
+    const preset = parseForkLocalAcpIconToken(props.iconUrl);
+    if (preset !== null) {
+      return (
+        <Svg width={size} height={size} viewBox={preset.viewBox}>
+          <Path fill={preset.color[isDarkMode ? "dark" : "light"]} d={preset.path} />
+        </Svg>
+      );
+    }
     return <AcpRegistryProviderIcon color={mono} iconUrl={props.iconUrl} size={size} />;
   }
 
