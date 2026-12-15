@@ -4,20 +4,16 @@ import {
   parseForkLocalAcpIconToken,
   type ForkLocalAcpIconConfig,
 } from "@t3tools/fork-client/local-acp-icons";
-import { useLayoutEffect, useRef, useState } from "react";
+import { ImageIcon, UploadIcon } from "lucide-react";
+import { type DragEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { AcpRegistryAgentIcon } from "../../components/settings/AcpRegistryIcon";
-import { SettingsRow } from "../../components/settings/settingsLayout";
+import { SettingResetButton, SettingsRow } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
-import { useStableCallback } from "../../hooks/useStableCallback";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../components/ui/popover";
 import { Spinner } from "../../components/ui/spinner";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { cn } from "../../lib/utils";
 import { LocalAcpIcon } from "./LocalAcpIcon";
 import { CUSTOM_ICON_ACCEPT, normalizeCustomIcon } from "./normalizeCustomIcon";
 
@@ -99,6 +95,24 @@ export function LocalAcpIconProcessing() {
   );
 }
 
+function DefaultAcpGlyph(props: { readonly className: string }) {
+  return (
+    <AcpRegistryAgentIcon
+      className={cn("rounded-none bg-transparent text-foreground/80", props.className)}
+      fallbackClassName="size-full"
+      icon={null}
+    />
+  );
+}
+
+function CurrentIconMark(props: { readonly iconUrl: string | null; readonly className: string }) {
+  return props.iconUrl === null ? (
+    <DefaultAcpGlyph className={props.className} />
+  ) : (
+    <LocalAcpIcon key={props.iconUrl} url={props.iconUrl} className={props.className} />
+  );
+}
+
 export function LocalAcpIconPicker(props: {
   readonly config: Readonly<Record<string, unknown>>;
   readonly iconUrl: string | null;
@@ -106,9 +120,12 @@ export function LocalAcpIconPicker(props: {
   readonly picker: ReturnType<typeof useLocalAcpIconPicker>;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const [isDropTarget, setIsDropTarget] = useState(false);
   const autoPreset = autoLocalAcpIconPreset(props.config.commandPath);
   const preset = parseForkLocalAcpIconToken(props.iconUrl);
   const configured = props.config.forkLocalAcpIcon;
+  const hasExplicitIcon = Object.hasOwn(props.config, "forkLocalAcpIcon");
   const custom =
     configured !== null &&
     typeof configured === "object" &&
@@ -119,20 +136,19 @@ export function LocalAcpIconPicker(props: {
     typeof configured === "object" &&
     "kind" in configured &&
     configured.kind === "none";
-  const value = !Object.hasOwn(props.config, "forkLocalAcpIcon")
+  const value = !hasExplicitIcon
     ? "auto"
     : (preset?.id ?? (custom ? "custom" : isDefault ? "default" : "unavailable"));
-  const autoLabel = `Auto (${autoPreset?.label ?? "Default"})`;
-  const selectedLabel =
+  const description =
     value === "auto"
-      ? autoLabel
+      ? `Automatic (${autoPreset?.label ?? "Default"})`
       : value === "default"
-        ? "Default"
+        ? "Default ACP icon"
         : value === "custom"
           ? "Custom image"
           : value === "unavailable"
             ? "Unavailable (Default)"
-            : (preset?.label ?? "Default");
+            : (preset?.label ?? "Default ACP icon");
   const statusNode = props.picker.isUploadingIcon ? (
     <LocalAcpIconProcessing />
   ) : props.picker.error ? (
@@ -140,66 +156,41 @@ export function LocalAcpIconPicker(props: {
       {props.picker.error}
     </span>
   ) : undefined;
+  const selectPreset = (icon: ForkLocalAcpIconConfig | undefined) => {
+    props.picker.select(icon);
+    setOpen(false);
+  };
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDropTarget(false);
+    if (props.disabled) return;
+    const file = event.dataTransfer.files[0];
+    if (file !== undefined) void props.picker.upload(file);
+  };
+
   return (
     <SettingsRow
       title="Instance icon"
-      description="Official preset or custom PNG/SVG image."
+      description={description}
+      resetAction={
+        hasExplicitIcon || props.picker.isUploadingIcon ? (
+          <SettingResetButton
+            ariaLabel="Reset icon to automatic"
+            tooltip="Reset to automatic"
+            disabled={props.disabled ?? false}
+            onClick={() => props.picker.select(undefined)}
+          />
+        ) : null
+      }
       status={statusNode}
       control={
-        <div className="flex w-full max-w-full flex-col gap-2 @min-[32rem]/settings-row:w-56">
-          <div className="flex w-full items-center gap-2">
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border/70 bg-card">
-              {props.iconUrl === null ? (
-                <AcpRegistryAgentIcon
-                  className="size-4 rounded-none bg-transparent text-foreground/80"
-                  fallbackClassName="size-full"
-                  icon={null}
-                />
-              ) : (
-                <LocalAcpIcon key={props.iconUrl} url={props.iconUrl} className="size-4" />
-              )}
-            </span>
-            <Select
-              value={value}
-              disabled={props.disabled}
-              onValueChange={(selection) => {
-                if (typeof selection !== "string") return;
-                if (selection === "auto") props.picker.select(undefined);
-                else if (selection === "default") props.picker.select({ kind: "none" });
-                else if (selection === "custom" || selection === "unavailable") return;
-                else props.picker.select({ kind: "preset", presetId: selection });
-              }}
-            >
-              <SelectTrigger size="sm" className="min-w-0 flex-1" aria-label="Instance icon">
-                <SelectValue>{selectedLabel}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="start" alignItemWithTrigger={false}>
-                <SelectItem value="auto">{autoLabel}</SelectItem>
-                <SelectItem value="default">Default</SelectItem>
-                {value === "unavailable" ? (
-                  <SelectItem value="unavailable" disabled>
-                    Unavailable (Default)
-                  </SelectItem>
-                ) : null}
-                {LOCAL_ACP_ICON_PRESETS.map(({ id, label }) => (
-                  <SelectItem key={id} value={id}>
-                    {label}
-                  </SelectItem>
-                ))}
-                {custom ? (
-                  <SelectItem value="custom" disabled>
-                    Custom image
-                  </SelectItem>
-                ) : null}
-              </SelectPopup>
-            </Select>
-          </div>
+        <div className="flex items-center gap-2">
           <input
             ref={inputRef}
             type="file"
             accept={CUSTOM_ICON_ACCEPT}
             aria-label="Upload instance icon"
-            hidden
+            className="sr-only"
             disabled={props.disabled}
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
@@ -207,28 +198,154 @@ export function LocalAcpIconPicker(props: {
               if (file !== undefined) void props.picker.upload(file);
             }}
           />
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={props.disabled}
-              onClick={() => inputRef.current?.click()}
-            >
-              {custom ? "Replace image" : "Upload image"}
-            </Button>
-            {custom || props.picker.isUploadingIcon ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={props.disabled}
-                onClick={() => props.picker.select(undefined)}
-              >
-                Remove
-              </Button>
-            ) : null}
-          </div>
+          <Popover
+            open={open}
+            onOpenChange={(nextOpen) => {
+              setOpen(nextOpen);
+              if (!nextOpen) setIsDropTarget(false);
+            }}
+          >
+            <PopoverTrigger
+              render={
+                <Button type="button" size="sm" variant="outline" disabled={props.disabled}>
+                  <CurrentIconMark iconUrl={props.iconUrl} className="size-4" />
+                  Choose icon
+                </Button>
+              }
+            />
+            <PopoverPopup side="bottom" align="end" sideOffset={6} width="md" padding="compact">
+              <div className="grid gap-3 py-1">
+                <div className="grid gap-2">
+                  <div className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Preset icons
+                  </div>
+                  <div className="grid grid-cols-3 gap-2" role="group" aria-label="Preset icons">
+                    <button
+                      type="button"
+                      aria-label={`Auto (${autoPreset?.label ?? "Default"})`}
+                      aria-pressed={value === "auto"}
+                      className={cn(
+                        "flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        value === "auto"
+                          ? "border-ring bg-accent/20 text-foreground"
+                          : "border-border/70 bg-background/60 text-foreground hover:bg-muted/50",
+                      )}
+                      onClick={() => selectPreset(undefined)}
+                    >
+                      <CurrentIconMark
+                        iconUrl={autoPreset ? `fork-icon:${autoPreset.id}` : null}
+                        className="size-5"
+                      />
+                      <span className="mt-0.5 text-xs font-medium leading-tight">Auto</span>
+                      <span className="text-2xs leading-tight text-muted-foreground">
+                        {autoPreset?.label ?? "Default"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Default ACP"
+                      aria-pressed={value === "default"}
+                      className={cn(
+                        "flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        value === "default"
+                          ? "border-ring bg-accent/20 text-foreground"
+                          : "border-border/70 bg-background/60 text-foreground hover:bg-muted/50",
+                      )}
+                      onClick={() => selectPreset({ kind: "none" })}
+                    >
+                      <DefaultAcpGlyph className="size-5" />
+                      <span className="mt-0.5 text-xs font-medium leading-tight">Default</span>
+                      <span className="text-2xs leading-tight text-muted-foreground">ACP</span>
+                    </button>
+                    {LOCAL_ACP_ICON_PRESETS.map(({ id, label }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-label={`${label} Official`}
+                        aria-pressed={value === id}
+                        className={cn(
+                          "flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                          value === id
+                            ? "border-ring bg-accent/20 text-foreground"
+                            : "border-border/70 bg-background/60 text-foreground hover:bg-muted/50",
+                        )}
+                        onClick={() => selectPreset({ kind: "preset", presetId: id })}
+                      >
+                        <LocalAcpIcon url={`fork-icon:${id}`} className="size-5" />
+                        <span className="mt-0.5 text-xs font-medium leading-tight">{label}</span>
+                        <span className="text-2xs leading-tight text-muted-foreground">
+                          Official
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5" aria-hidden="true">
+                  <div className="h-px flex-1 bg-border" />
+                  <span className="text-2xs uppercase tracking-wider text-muted-foreground">
+                    or upload a file
+                  </span>
+                  <div className="h-px flex-1 bg-border" />
+                </div>
+
+                <div
+                  className={cn(
+                    "flex items-center justify-between gap-2.5 rounded-xl border border-dashed px-3 py-2.5 transition-colors",
+                    isDropTarget ? "border-ring bg-accent/20" : "border-border/80 bg-muted/20",
+                  )}
+                  onDragEnter={(event) => {
+                    event.preventDefault();
+                    setIsDropTarget(true);
+                  }}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    setIsDropTarget(true);
+                  }}
+                  onDragLeave={(event) => {
+                    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                    setIsDropTarget(false);
+                  }}
+                  onDrop={handleDrop}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border/70 bg-card">
+                      {custom && props.iconUrl !== null ? (
+                        <LocalAcpIcon key={props.iconUrl} url={props.iconUrl} className="size-4" />
+                      ) : (
+                        <ImageIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-foreground">Custom image</p>
+                      <p className="truncate text-2xs text-muted-foreground">Drop PNG, SVG, WebP</p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={props.disabled || props.picker.isUploadingIcon}
+                    onClick={() => inputRef.current?.click()}
+                  >
+                    <UploadIcon />
+                    Choose file
+                  </Button>
+                </div>
+
+                {props.picker.isUploadingIcon ? (
+                  <div className="text-xs text-muted-foreground">
+                    <LocalAcpIconProcessing />
+                  </div>
+                ) : null}
+                {props.picker.error ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {props.picker.error}
+                  </p>
+                ) : null}
+              </div>
+            </PopoverPopup>
+          </Popover>
         </div>
       }
     />
