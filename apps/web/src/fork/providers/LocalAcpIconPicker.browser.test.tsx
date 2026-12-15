@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 import { ProviderDriverKind, type ProviderInstanceConfig } from "@t3tools/contracts";
 import { resolveForkLocalAcpIconUrl } from "@t3tools/fork-client/local-acp-icons";
 import { act, render, type Screen } from "../../../test/render";
@@ -38,13 +39,13 @@ function Fixture(props: { readonly scope: string | null }) {
   );
 }
 
-const trigger = (screen: Screen) => screen.getByRole("combobox", { name: "Instance icon" });
+const trigger = (screen: Screen) => screen.getByRole("button", { name: /Choose icon/i });
 const currentConfig = (screen: Screen): Record<string, unknown> =>
   JSON.parse(screen.container.querySelector("output")!.textContent!);
 
-async function choose(screen: Screen, optionLabel: string) {
+async function choose(screen: Screen, name: RegExp) {
   await trigger(screen).click();
-  await screen.getByRole("option", { name: optionLabel, exact: true }).click();
+  await page.getByRole("button", { name }).click();
 }
 
 function upload(screen: Screen, file: File) {
@@ -66,12 +67,12 @@ async function makeImage(color: string): Promise<File> {
   return new File([await canvas.convertToBlob()], "logo.png", { type: "image/png" });
 }
 
-it("selects Auto, Default, a preset, an upload, and removes the upload back to Auto", async () => {
+it("selects Auto, Default, a preset, an upload, and resets back to Auto", async () => {
   await using screen = await render(<Fixture scope="local-acp" />);
-  await expect.element(trigger(screen)).toHaveTextContent("Auto (DeepSeek)");
-  await choose(screen, "Default");
+  await expect.element(screen.getByText("Automatic (DeepSeek)")).toBeVisible();
+  await choose(screen, /^Default ACP$/);
   expect(currentConfig(screen).forkLocalAcpIcon).toEqual({ kind: "none" });
-  await choose(screen, "DeepSeek");
+  await choose(screen, /^DeepSeek Official$/);
   expect(currentConfig(screen).forkLocalAcpIcon).toEqual({ kind: "preset", presetId: "deepseek" });
   await upload(screen, await makeImage("red"));
   await expect
@@ -80,9 +81,9 @@ it("selects Auto, Default, a preset, an upload, and removes the upload back to A
       kind: "custom",
       dataUrl: expect.stringMatching(/^data:image\/png;base64,/),
     });
-  await screen.getByRole("button", { name: "Remove" }).click();
+  await screen.getByRole("button", { name: "Reset icon to automatic" }).click();
   expect(currentConfig(screen)).not.toHaveProperty("forkLocalAcpIcon");
-  await expect.element(trigger(screen)).toHaveTextContent("Auto (DeepSeek)");
+  await expect.element(screen.getByText("Automatic (DeepSeek)")).toBeVisible();
 });
 
 it("discards out-of-order uploads, keeps later config edits, and cancels on source changes", async () => {
