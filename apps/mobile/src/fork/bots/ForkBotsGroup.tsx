@@ -79,8 +79,12 @@ const DOT_CLASS_NAME = {
   working: "bg-adaptive-sky-600-400",
 } as const satisfies Record<BotAttention, string>;
 const AVATAR_SIZE = 32;
-// Uniwind sets rem = 14 (1 spacing unit = 3.5pt), so px-3 = 10.5pt and px-4 = 14pt.
-const SHORTCUT_RAIL_LEFT = (Platform.OS === "android" ? 10.5 : 14) + AVATAR_SIZE / 2;
+// Uniwind sets rem = 14 (1 spacing unit = 3.5pt): px-3 = 10.5pt, px-4 = 14pt, gap-3 = 10.5pt, py-2.5 = 8.75pt.
+const ROW_PADDING_X = Platform.OS === "android" ? 10.5 : 14;
+const ROW_GAP = 10.5;
+const SHORTCUT_RAIL_LEFT = ROW_PADDING_X + AVATAR_SIZE / 2;
+const SHORTCUT_TEXT_LEFT = ROW_PADDING_X + AVATAR_SIZE + ROW_GAP;
+const SHORTCUT_ELBOW_WIDTH = SHORTCUT_TEXT_LEFT - SHORTCUT_RAIL_LEFT - 8.5;
 const SHORTCUT_STEM_TOP = 8.75 + AVATAR_SIZE;
 
 export function ForkBotsGroup(props: {
@@ -256,9 +260,8 @@ function BotRow(props: {
         accessibilityLabel={`Shortcuts for ${bot.name}, ${shortcutRows.length}`}
         disabled={revealShortcuts}
         accessibilityState={{ expanded, disabled: revealShortcuts }}
-        className="shrink-0 flex-row items-center justify-center gap-0.5 active:opacity-70"
-        style={{ minHeight: 32, minWidth: 36 }}
-        hitSlop={6}
+        className="shrink-0 flex-row items-center gap-0.5 px-1 active:opacity-70"
+        hitSlop={{ top: 13, bottom: 13, left: 10, right: 16 }}
         onPress={() => writeForkPreference(preferenceKey, !preferredExpanded)}
       >
         <Text className={cn("text-xs tabular-nums", muted)}>{shortcutRows.length}</Text>
@@ -420,7 +423,7 @@ function BotRow(props: {
           ))
         : null}
       {THREAD_LIST_V2_ROW_DIVIDERS && props.showTrailingDivider ? (
-        <View className="ml-16 h-px bg-border-subtle" />
+        <View className="h-px bg-border-subtle" style={{ marginLeft: SHORTCUT_TEXT_LEFT }} />
       ) : null}
     </View>
   );
@@ -464,10 +467,8 @@ function BotShortcutRow({
         onPress={() => onSelectThread(shell)}
       >
         <View
-          className={cn(
-            "min-h-10 flex-row items-center gap-2",
-            Platform.OS === "android" ? "pl-[60px] pr-3" : "pl-16 pr-4",
-          )}
+          className="min-h-10 flex-row items-center gap-2"
+          style={{ paddingLeft: SHORTCUT_TEXT_LEFT, paddingRight: ROW_PADDING_X }}
         >
           <Text
             className={cn(
@@ -500,8 +501,12 @@ function BotShortcutRow({
       <View
         pointerEvents="none"
         needsOffscreenAlphaCompositing
-        className="absolute inset-y-0 w-5"
-        style={{ left: SHORTCUT_RAIL_LEFT, opacity: activeGroup ? 0.35 : 0.2 }}
+        className="absolute inset-y-0"
+        style={{
+          left: SHORTCUT_RAIL_LEFT,
+          width: SHORTCUT_ELBOW_WIDTH,
+          opacity: activeGroup ? 0.35 : 0.2,
+        }}
       >
         {last ? null : (
           <View className="absolute inset-y-0 left-0 w-px" style={{ backgroundColor: railColor }} />

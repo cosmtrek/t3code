@@ -561,7 +561,7 @@ function BotShortcutList({
 }) {
   const activeGroup = rows.some((row) => row.active);
   return (
-    <ul className={cn("min-w-0", preview ? "mt-1" : "mb-1")}>
+    <ul className={cn("min-w-0", preview ? "-mx-2 mt-1" : "mb-1")}>
       {rows.map(({ ref, title, status, active }, index) => (
         <li key={threadKey(ref)} className={preview ? undefined : "relative ps-7"}>
           {preview ? null : (
