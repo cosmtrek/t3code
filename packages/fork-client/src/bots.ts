@@ -28,6 +28,19 @@ export interface BotSummary {
   /** Its own thread, which the sidebar leaves out: the bot's row stands for it. */
   readonly workThreadId: string | null;
   readonly memoryThreadId: string | null;
+  readonly managedThreadIds?: ReadonlyArray<string>;
+  readonly shortcuts?: ReadonlyArray<BotShortcutSummary>;
+}
+
+export interface BotShortcutSummary {
+  readonly threadId: string;
+  readonly projectId: string;
+  readonly itemId: number | null;
+  readonly routineId: number | null;
+  readonly follow: "now" | "attention" | "routine";
+  readonly status: string;
+  readonly itemActive: boolean;
+  readonly held: boolean;
 }
 
 export interface ReorderBotsInput {
@@ -189,7 +202,7 @@ export interface BotWorkspace {
     /** Set for an inbox follow-up; once done it is settled and cannot reopen. */
     readonly followUp?: { readonly delegationId: string };
   }>;
-  /** Bot-owned threads that are unarchived and unsettled. If the thread snapshot is unavailable, includes all registered threads with null titles. */
+  /** Unarchived bot-owned threads, including settled history. */
   readonly threads: ReadonlyArray<{
     readonly threadId: string;
     readonly itemId: number | null;
@@ -199,7 +212,8 @@ export interface BotWorkspace {
     readonly createdAt: string;
     /** Its latest run's status, as the bot last saw it. */
     readonly status: string;
-    /** The user typed in it; it is theirs until they hand it back. */
+    readonly settled?: boolean;
+    /** Compatibility field for clients connected to servers with handback. */
     readonly takenOver: boolean;
   }>;
   readonly routines: ReadonlyArray<{
@@ -399,13 +413,17 @@ export function partitionBotWorkspace(
   const done: BotWorkspaceCard[] = [];
   for (const item of workspace.items) {
     const threads = threadsByItem.get(item.id) ?? [];
-    const card = { kind: "item" as const, item, threads };
     if (item.status === "done" || item.setAside) {
-      done.push(card);
+      done.push({ kind: "item", item, threads });
       continue;
     }
-    let status: BotWorkspaceItemStatus | null = item.status === "waiting" ? "waiting" : null;
+    const unsettled = threads.filter((thread) => thread.settled !== true);
     for (const thread of threads) {
+      if (thread.settled === true) done.push({ kind: "thread", thread });
+    }
+    const card = { kind: "item" as const, item, threads: unsettled };
+    let status: BotWorkspaceItemStatus | null = item.status === "waiting" ? "waiting" : null;
+    for (const thread of unsettled) {
       const candidate = threadItemStatus(statusOf(thread));
       if (candidate !== null && STATUS_PRIORITY[candidate] < STATUS_PRIORITY[status ?? "none"]) {
         status = candidate;
@@ -419,7 +437,8 @@ export function partitionBotWorkspace(
   }));
   const routinesById = new Map(routines.map((entry) => [entry.routine.id, entry]));
   for (const thread of loose) {
-    const live = thread.takenOver || threadItemStatus(statusOf(thread)) !== null;
+    const live =
+      thread.settled !== true && (thread.takenOver || threadItemStatus(statusOf(thread)) !== null);
     const routine = thread.routineId == null ? undefined : routinesById.get(thread.routineId);
     if (live && routine) {
       routine.threads.push(thread);
@@ -527,11 +546,28 @@ export type BotRowStatus<Blocked extends string> =
 export function botRowStatus<Blocked extends string>(
   bot: BotSummary,
   blocked: Blocked | null,
-): BotRowStatus<Blocked> {
+): BotRowStatus<Blocked>;
+export function botRowStatus<Blocked extends string>(
+  bot: BotSummary,
+  blocked: Blocked | null,
+  shortcuts: ReadonlyArray<BotShortcut>,
+): BotRowStatus<Blocked | "approval" | "input" | "request" | "failed">;
+export function botRowStatus<Blocked extends string>(
+  bot: BotSummary,
+  blocked: Blocked | null,
+  shortcuts: ReadonlyArray<BotShortcut> = [],
+): BotRowStatus<Blocked | "approval" | "input" | "request" | "failed"> {
   if (bot.questions > 0) return { kind: "question" };
-  if (blocked !== null) return { kind: "blocked", status: blocked };
+  if (blocked !== null && blocked !== "failed") return { kind: "blocked", status: blocked };
+  const request = shortcuts.find((shortcut) => shortcut.request !== undefined)?.request;
+  if (request !== undefined) return { kind: "blocked", status: request };
+  if (blocked === "failed" || shortcuts.some((shortcut) => shortcut.status === "failed")) {
+    return { kind: "blocked", status: "failed" };
+  }
   if (bot.unread > 0) return { kind: "unread", count: bot.unread };
-  if (bot.working) return { kind: "working" };
+  if (bot.working || shortcuts.some((shortcut) => shortcut.status === "working")) {
+    return { kind: "working" };
+  }
   if (bot.paused) return { kind: "paused" };
   return bot.lastMessage ? { kind: "age", at: bot.lastMessage.createdAt } : { kind: "none" };
 }
@@ -615,6 +651,157 @@ export function filterBotInternalThreads<
     }
   }
   return filtered ?? threads;
+}
+
+interface BotThreadGraduationShell {
+  readonly pinnedAt?: unknown;
+  readonly group?: unknown;
+  readonly snoozedUntil?: DateTime.Utc | string | null | undefined;
+}
+
+export function isBotThreadGraduated(
+  shell: BotThreadGraduationShell,
+  nowMs = DateTime.toEpochMillis(DateTime.nowUnsafe()),
+): boolean {
+  if (shell.pinnedAt != null || shell.group != null) return true;
+  const until = shell.snoozedUntil;
+  return (
+    until != null &&
+    (typeof until === "string" ? Date.parse(until) : DateTime.toEpochMillis(until)) > nowMs
+  );
+}
+
+type BotListings = Parameters<typeof botWorkThreadKeys>[0];
+
+export function filterBotSidebarThreads<
+  Thread extends BotThreadGraduationShell & {
+    readonly environmentId: string;
+    readonly id: string;
+    readonly worktreePath?: string | null | undefined;
+  },
+>(
+  threads: ReadonlyArray<Thread>,
+  listings: BotListings,
+  options?: { readonly isSearching?: boolean; readonly nowMs?: number },
+): ReadonlyArray<Thread> {
+  const visible = filterBotInternalThreads(threads, botWorkThreadKeys(listings).join("\n"));
+  if (options?.isSearching === true) return visible;
+  const managed = new Set(
+    listings.flatMap(({ environmentId, bots }) =>
+      bots.flatMap((bot) => bot.managedThreadIds?.map((id) => `${environmentId}:${id}`) ?? []),
+    ),
+  );
+  if (managed.size === 0) return visible;
+  const nowMs = options?.nowMs ?? DateTime.toEpochMillis(DateTime.nowUnsafe());
+  const filtered = visible.filter(
+    (thread) =>
+      !managed.has(`${thread.environmentId}:${thread.id}`) || isBotThreadGraduated(thread, nowMs),
+  );
+  return filtered.length === visible.length ? visible : filtered;
+}
+
+interface BotShortcutShell extends BotThreadGraduationShell {
+  readonly projectId?: string | undefined;
+  readonly archivedAt?: unknown;
+  readonly deletedAt?: unknown;
+  readonly settledAt?: unknown;
+  readonly settledOverride?: "settled" | "active" | null | undefined;
+  readonly status?: string | undefined;
+  readonly runtime?: { readonly status: string } | null | undefined;
+  readonly latestRun?: { readonly status: string } | null | undefined;
+  readonly remoteWorking?: boolean | undefined;
+  readonly hasPendingApprovals?: boolean | undefined;
+  readonly hasPendingUserInput?: boolean | undefined;
+  readonly pendingSubagentRequest?: string | null | undefined;
+  readonly pendingGuestMessageCount?: number | undefined;
+  readonly activityRunStatus?: string | null | undefined;
+  readonly blockedOnThreadWait?: boolean | undefined;
+  readonly pendingRuntimeRequest?: { readonly kind: string } | null | undefined;
+}
+
+export function isBotThreadSettled(shell: Pick<BotShortcutShell, "settledAt" | "settledOverride">) {
+  return (
+    shell.settledOverride === "settled" ||
+    (shell.settledOverride !== "active" && shell.settledAt != null)
+  );
+}
+
+export interface BotShortcut extends Omit<BotShortcutSummary, "status"> {
+  readonly status: "attention" | "failed" | "working" | "idle";
+  readonly request?: "approval" | "input" | "request";
+}
+
+const SHORTCUT_PRIORITY = { attention: 0, failed: 1, working: 2, idle: 3 } as const;
+
+function botShortcutRequest(shell: BotShortcutShell): BotShortcut["request"] {
+  const pending = shell.pendingRuntimeRequest;
+  if (
+    shell.hasPendingApprovals === true ||
+    shell.pendingSubagentRequest === "approval" ||
+    (pending != null && pending.kind !== "auth_refresh" && pending.kind !== "user_input")
+  )
+    return "approval";
+  if (
+    shell.hasPendingUserInput === true ||
+    shell.pendingSubagentRequest === "user_input" ||
+    pending?.kind === "user_input"
+  )
+    return "input";
+  return (shell.pendingGuestMessageCount ?? 0) > 0 ? "request" : undefined;
+}
+
+export function botShortcutStatus(shell: BotShortcutShell, held: boolean): BotShortcut["status"] {
+  if (botShortcutRequest(shell) !== undefined) return "attention";
+  const runStatus = shell.status ?? shell.runtime?.status ?? shell.latestRun?.status ?? "idle";
+  if (
+    shell.blockedOnThreadWait === true ||
+    shell.remoteWorking === true ||
+    ACTIVE_RUN.has(shell.activityRunStatus ?? runStatus)
+  )
+    return "working";
+  if (runStatus === "failed") return "failed";
+  return held ? "working" : "idle";
+}
+
+export function resolveBotShortcuts(
+  bot: Pick<BotSummary, "shortcuts">,
+  environmentId: string,
+  shellsByKey: ReadonlyMap<string, BotShortcutShell>,
+  options?: { readonly allowedProjectKeys?: ReadonlySet<string>; readonly nowMs?: number },
+) {
+  const shortcuts: BotShortcut[] = [];
+  let hasBlockedOutsideScope = false;
+  const nowMs = options?.nowMs ?? DateTime.toEpochMillis(DateTime.nowUnsafe());
+  for (const candidate of bot.shortcuts ?? []) {
+    const shell = shellsByKey.get(`${environmentId}:${candidate.threadId}`);
+    if (
+      shell === undefined ||
+      shell.archivedAt != null ||
+      shell.deletedAt != null ||
+      isBotThreadSettled(shell) ||
+      isBotThreadGraduated(shell, nowMs)
+    )
+      continue;
+    const projectId = shell.projectId ?? candidate.projectId;
+    const request = botShortcutRequest(shell);
+    const status = botShortcutStatus(shell, candidate.held);
+    if (status === "idle" && (candidate.routineId !== null || !candidate.itemActive)) continue;
+    if (
+      options?.allowedProjectKeys !== undefined &&
+      !options.allowedProjectKeys.has(`${environmentId}:${projectId}`)
+    ) {
+      hasBlockedOutsideScope ||= status === "attention";
+      continue;
+    }
+    shortcuts.push({
+      ...candidate,
+      projectId,
+      status,
+      ...(request === undefined ? {} : { request }),
+    });
+  }
+  shortcuts.sort((left, right) => SHORTCUT_PRIORITY[left.status] - SHORTCUT_PRIORITY[right.status]);
+  return { shortcuts, hasBlockedOutsideScope };
 }
 
 /** Posts made together, such as a reply and the pages it showed, read as one. */

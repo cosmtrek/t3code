@@ -33,6 +33,7 @@ export class BotOperationError extends Schema.TaggedError<
     "launch-owned-thread",
     "send-to-owned-thread",
     "read-owned-thread",
+    "list-owned-threads",
     "read-worker-user-messages",
     "stage-attachment",
     "memory",

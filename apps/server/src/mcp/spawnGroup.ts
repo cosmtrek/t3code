@@ -5,6 +5,9 @@ import { CommandId, sameThreadGroup, type ThreadGroup, type ThreadId } from "@t3
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
+
+import { BotThreadAccess } from "../fork/bot/threadAccess.ts";
 
 import { canShareGroup, newGroupFor } from "../orchestration-v2/threadGroups.ts";
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -105,6 +108,8 @@ export const groupSpawnedThread = Effect.fn("SpawnGroup.groupSpawnedThread")(fun
   once?: string,
 ) {
   if (scope.threadGroups !== true) return;
+  const access = yield* Effect.serviceOption(BotThreadAccess);
+  if (Option.isSome(access) && (yield* access.value.hiddenKind(parentId)) !== null) return;
   yield* Effect.acquireUseRelease(
     enterBatch(parentId),
     (batch) => groupInBatch(batch, threads, parentId, joinChild, once),

@@ -225,6 +225,8 @@ const isTerminalRunKey = (lastRunKey: string | null, runId: string) =>
   lastRunKey.startsWith(`${runId}:`) &&
   TERMINAL_STATUS_SET.has(lastRunKey.slice(runId.length + 1));
 
+export const HELD_RUN_SUFFIX = ":held";
+
 export interface OwnedThread {
   readonly threadId: string;
   readonly botId: string;
@@ -239,9 +241,27 @@ export interface OwnedThread {
   /** `<runId>:<status>` and the request id already reported, so nothing is reported twice. */
   readonly lastRunKey: string | null;
   readonly lastRequestId: string | null;
-  /** The user typed in it: theirs until they hand it back. */
+  /** Legacy handback state. */
   readonly takenOver: boolean;
   readonly handedBackAt: string | null;
+  readonly heldUserInput: string | null;
+  readonly heldSourceRunId: string | null;
+  readonly heldRoutineFiring: number | null;
+  readonly routineFailureRunId: string | null;
+  readonly routineFailureFiring: number | null;
+}
+
+export function isRoutineFailureSuperseded(
+  thread: OwnedThread,
+  latestRunId: string | null,
+  successfulFirings: ReadonlyMap<number, number>,
+): boolean {
+  return (
+    thread.routineId !== null &&
+    thread.routineFailureRunId === latestRunId &&
+    thread.routineFailureFiring !== null &&
+    (successfulFirings.get(thread.routineId) ?? 0) > thread.routineFailureFiring
+  );
 }
 
 export type QuestionStatus = "open" | "approved" | "declined" | "expired";
@@ -506,6 +526,35 @@ const MIGRATIONS: ReadonlyArray<string> = [
    );
    CREATE INDEX thread_routine_runs_by_message ON thread_routine_runs (routine_message_id)
      WHERE routine_message_id IS NOT NULL;`,
+  `ALTER TABLE threads ADD COLUMN held_user_input TEXT;
+   ALTER TABLE threads ADD COLUMN held_source_run_id TEXT;
+   ALTER TABLE threads ADD COLUMN held_routine_firing INTEGER;
+   ALTER TABLE threads ADD COLUMN routine_failure_run_id TEXT;
+   ALTER TABLE threads ADD COLUMN routine_failure_firing INTEGER;
+   ALTER TABLE routines ADD COLUMN last_success_firing INTEGER;
+   UPDATE threads AS worker
+   SET routine_failure_run_id = substr(worker.last_run_key, 1, length(worker.last_run_key) - 7),
+       routine_failure_firing = firing.seq
+   FROM chat AS firing
+   WHERE worker.routine_id IS NOT NULL
+     AND worker.routine_message_id = firing.id AND worker.bot_id = firing.bot_id
+     AND length(worker.last_run_key) > 7 AND substr(worker.last_run_key, -7) = ':failed';
+   CREATE TABLE thread_user_messages (
+     thread_id TEXT NOT NULL REFERENCES threads(thread_id) ON DELETE CASCADE,
+     message_id TEXT NOT NULL,
+     PRIMARY KEY (thread_id, message_id)
+   );
+   CREATE TABLE thread_reported_runs (
+     thread_id TEXT NOT NULL REFERENCES threads(thread_id) ON DELETE CASCADE,
+     run_id TEXT NOT NULL,
+     PRIMARY KEY (thread_id, run_id)
+   );
+   CREATE TABLE thread_routine_messages (
+     thread_id TEXT NOT NULL REFERENCES threads(thread_id) ON DELETE CASCADE,
+     message_id TEXT NOT NULL,
+     firing INTEGER NOT NULL,
+     PRIMARY KEY (thread_id, message_id)
+   );`,
 ];
 
 /** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
@@ -638,7 +687,7 @@ const toRoutine = (row: Row): Routine => ({
 });
 
 const THREAD_COLUMNS =
-  "thread_id, bot_id, project_id, item_id, routine_id, routine_message_id, follow, created_at, status, last_run_key, last_request_id, taken_over, handed_back_at";
+  "thread_id, bot_id, project_id, item_id, routine_id, routine_message_id, follow, created_at, status, last_run_key, last_request_id, taken_over, handed_back_at, held_user_input, held_source_run_id, held_routine_firing, routine_failure_run_id, routine_failure_firing";
 
 const toThread = (row: Row): OwnedThread => ({
   threadId: text(row, "thread_id"),
@@ -654,6 +703,12 @@ const toThread = (row: Row): OwnedThread => ({
   lastRequestId: nullableText(row, "last_request_id"),
   takenOver: Number(row.taken_over) === 1,
   handedBackAt: nullableText(row, "handed_back_at"),
+  heldUserInput: nullableText(row, "held_user_input"),
+  heldSourceRunId: nullableText(row, "held_source_run_id"),
+  heldRoutineFiring: row.held_routine_firing === null ? null : Number(row.held_routine_firing),
+  routineFailureRunId: nullableText(row, "routine_failure_run_id"),
+  routineFailureFiring:
+    row.routine_failure_firing === null ? null : Number(row.routine_failure_firing),
 });
 
 const toQuestion = (row: Row): Question => {
@@ -860,6 +915,33 @@ export class BotStore extends Context.Service<
     readonly reconcileFollowUp: (
       ...args: Parameters<BotDatabase["reconcileFollowUp"]>
     ) => Effect.Effect<ReturnType<BotDatabase["reconcileFollowUp"]>, BotStoreError>;
+    readonly listActiveItemIds: (
+      ...args: Parameters<BotDatabase["listActiveItemIds"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["listActiveItemIds"]>, BotStoreError>;
+    readonly listSuccessfulRoutineFirings: (
+      ...args: Parameters<BotDatabase["listSuccessfulRoutineFirings"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["listSuccessfulRoutineFirings"]>, BotStoreError>;
+    readonly observeUserMessage: (
+      ...args: Parameters<BotDatabase["observeUserMessage"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["observeUserMessage"]>, BotStoreError>;
+    readonly recordRoutineWorkerMessage: (
+      ...args: Parameters<BotDatabase["recordRoutineWorkerMessage"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["recordRoutineWorkerMessage"]>, BotStoreError>;
+    readonly routineWorkerFiring: (
+      ...args: Parameters<BotDatabase["routineWorkerFiring"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["routineWorkerFiring"]>, BotStoreError>;
+    readonly recordRoutineWorkerResult: (
+      ...args: Parameters<BotDatabase["recordRoutineWorkerResult"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["recordRoutineWorkerResult"]>, BotStoreError>;
+    readonly holdWorkerRun: (
+      ...args: Parameters<BotDatabase["holdWorkerRun"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["holdWorkerRun"]>, BotStoreError>;
+    readonly markWorkerRunReported: (
+      ...args: Parameters<BotDatabase["markWorkerRunReported"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["markWorkerRunReported"]>, BotStoreError>;
+    readonly workerRunWasReported: (
+      ...args: Parameters<BotDatabase["workerRunWasReported"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["workerRunWasReported"]>, BotStoreError>;
     readonly listItems: (
       ...args: Parameters<BotDatabase["listItems"]>
     ) => Effect.Effect<ReturnType<BotDatabase["listItems"]>, BotStoreError>;
@@ -905,9 +987,6 @@ export class BotStore extends Context.Service<
     readonly resolveThreadRunRoutine: (
       ...args: Parameters<BotDatabase["resolveThreadRunRoutine"]>
     ) => Effect.Effect<ReturnType<BotDatabase["resolveThreadRunRoutine"]>, BotStoreError>;
-    readonly clearThreadRoutineAttribution: (
-      ...args: Parameters<BotDatabase["clearThreadRoutineAttribution"]>
-    ) => Effect.Effect<ReturnType<BotDatabase["clearThreadRoutineAttribution"]>, BotStoreError>;
     readonly firstUserWords: (
       ...args: Parameters<BotDatabase["firstUserWords"]>
     ) => Effect.Effect<ReturnType<BotDatabase["firstUserWords"]>, BotStoreError>;
@@ -1655,7 +1734,6 @@ class BotDatabase {
              WHERE t.bot_id = ?1
                AND t.routine_message_id = q.routine_message_id
                AND t.follow = 'now'
-               AND t.taken_over = 0
                AND t.status NOT IN (${ENDED_SQL})
            )
            AND NOT EXISTS (
@@ -1663,7 +1741,6 @@ class BotDatabase {
              JOIN threads t ON t.thread_id = tr.thread_id
              WHERE t.bot_id = ?1
                AND t.follow = 'now'
-               AND t.taken_over = 0
                AND tr.routine_message_id = q.routine_message_id
            )
            AND NOT EXISTS (
@@ -1773,7 +1850,7 @@ class BotDatabase {
         `UPDATE bots SET working_since = CASE
            WHEN EXISTS (SELECT 1 FROM turns WHERE bot_id = ?1)
              OR EXISTS (SELECT 1 FROM threads WHERE bot_id = ?1 AND follow = 'now'
-                          AND taken_over = 0 AND status NOT IN (${ENDED_SQL}))
+                          AND status NOT IN (${ENDED_SQL}))
            THEN COALESCE(working_since, ?2) END
          WHERE id = ?1`,
       )
@@ -2011,6 +2088,10 @@ class BotDatabase {
         | "takenOver"
         | "handedBackAt"
         | "routineMessageId"
+        | "projectId"
+        | "heldUserInput"
+        | "heldSourceRunId"
+        | "heldRoutineFiring"
       >
     >,
     at: string,
@@ -2020,7 +2101,7 @@ class BotDatabase {
     const next = { ...thread, ...patch };
     this.db
       .prepare(
-        "UPDATE threads SET status = ?, last_run_key = ?, last_request_id = ?, taken_over = ?, handed_back_at = ?, routine_message_id = ? WHERE thread_id = ?",
+        "UPDATE threads SET status = ?, last_run_key = ?, last_request_id = ?, taken_over = ?, handed_back_at = ?, routine_message_id = ?, held_user_input = ?, held_source_run_id = ?, held_routine_firing = ?, project_id = ? WHERE thread_id = ?",
       )
       .run(
         next.status,
@@ -2029,9 +2110,178 @@ class BotDatabase {
         next.takenOver ? 1 : 0,
         next.handedBackAt,
         next.routineMessageId,
+        next.heldUserInput,
+        next.heldSourceRunId,
+        next.heldRoutineFiring,
+        next.projectId,
         threadId,
       );
     this.syncWorking(thread.botId, at);
+  }
+
+  listActiveItemIds(): ReadonlyArray<number> {
+    return (
+      this.db
+        .prepare("SELECT id FROM items WHERE status != 'done' AND set_aside = 0")
+        .all() as Row[]
+    ).map((row) => Number(row.id));
+  }
+
+  listSuccessfulRoutineFirings(): ReadonlyArray<readonly [number, number]> {
+    return (
+      this.db
+        .prepare(
+          "SELECT id, last_success_firing FROM routines WHERE last_success_firing IS NOT NULL",
+        )
+        .all() as Row[]
+    ).map((row) => [Number(row.id), Number(row.last_success_firing)]);
+  }
+
+  observeUserMessage(thread: OwnedThread, messageId: string, at: string): boolean {
+    if (thread.itemId === null) return false;
+    return this.transaction(() => {
+      const inserted = this.db
+        .prepare("INSERT OR IGNORE INTO thread_user_messages (thread_id, message_id) VALUES (?, ?)")
+        .run(thread.threadId, messageId);
+      if (Number(inserted.changes) === 0) return false;
+      return (
+        Number(
+          this.db
+            .prepare(
+              `UPDATE items SET status = 'open', set_aside = 0, updated_at = ?
+         WHERE id = ? AND bot_id = ? AND (status = 'done' OR set_aside != 0)
+           AND (status != 'done' OR follow_up IS NULL)`,
+            )
+            .run(at, thread.itemId, thread.botId).changes,
+        ) !== 0
+      );
+    });
+  }
+
+  recordRoutineWorkerMessage(threadId: string, messageId: string, firingId: string | null) {
+    if (firingId === null) {
+      this.db
+        .prepare("DELETE FROM thread_routine_messages WHERE thread_id = ? AND message_id = ?")
+        .run(threadId, messageId);
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO thread_routine_messages (thread_id, message_id, firing)
+       SELECT ?, ?, seq FROM chat WHERE id = ?`,
+      )
+      .run(threadId, messageId, firingId);
+  }
+
+  routineWorkerFiring(threadId: string, messageId: string): number | null {
+    const row = this.db
+      .prepare("SELECT firing FROM thread_routine_messages WHERE thread_id = ? AND message_id = ?")
+      .get(threadId, messageId);
+    return row === undefined ? null : Number(row.firing);
+  }
+
+  holdWorkerRun(
+    threadId: string,
+    runId: string,
+    messageId: string | undefined,
+    userInput: string | null,
+    firing: number | null,
+    at: string,
+  ): boolean {
+    return this.transaction(() => {
+      const current = this.getThread(threadId);
+      const key = `${runId}${HELD_RUN_SUFFIX}`;
+      if (
+        current === null ||
+        current.lastRunKey === key ||
+        this.workerRunWasReported(threadId, runId)
+      )
+        return false;
+      if (current.heldSourceRunId !== null && current.heldSourceRunId !== runId) {
+        this.db
+          .prepare("INSERT OR IGNORE INTO thread_reported_runs (thread_id, run_id) VALUES (?, ?)")
+          .run(threadId, current.heldSourceRunId);
+      }
+      if (messageId !== undefined) {
+        this.db
+          .prepare("DELETE FROM thread_routine_messages WHERE thread_id = ? AND message_id = ?")
+          .run(threadId, messageId);
+      }
+      this.updateThread(
+        threadId,
+        {
+          status: "running",
+          lastRunKey: key,
+          heldSourceRunId: runId,
+          heldUserInput: userInput,
+          heldRoutineFiring: firing,
+        },
+        at,
+      );
+      return true;
+    });
+  }
+
+  markWorkerRunReported(
+    threadId: string,
+    runId: string,
+    releasedHeldRunId: string | null,
+  ): boolean {
+    return this.transaction(() => {
+      const insert = this.db.prepare(
+        "INSERT OR IGNORE INTO thread_reported_runs (thread_id, run_id) VALUES (?, ?)",
+      );
+      const changed = Number(insert.run(threadId, runId).changes) !== 0;
+      if (changed && releasedHeldRunId !== null) {
+        insert.run(threadId, releasedHeldRunId);
+        this.db
+          .prepare(
+            `UPDATE threads SET held_source_run_id = NULL, held_user_input = NULL, held_routine_firing = NULL
+           WHERE thread_id = ? AND held_source_run_id = ?`,
+          )
+          .run(threadId, releasedHeldRunId);
+      }
+      return changed;
+    });
+  }
+
+  workerRunWasReported(threadId: string, runId: string): boolean {
+    return (
+      this.db
+        .prepare("SELECT 1 FROM thread_reported_runs WHERE thread_id = ? AND run_id = ?")
+        .get(threadId, runId) !== undefined
+    );
+  }
+
+  recordRoutineWorkerResult(
+    thread: OwnedThread,
+    runId: string,
+    messageId: string | undefined,
+    firing: number | null,
+    status: string,
+  ) {
+    this.transaction(() => {
+      if (messageId !== undefined) {
+        this.db
+          .prepare("DELETE FROM thread_routine_messages WHERE thread_id = ? AND message_id = ?")
+          .run(thread.threadId, messageId);
+      }
+      if (firing === null || thread.routineId === null) return;
+      if (status === "failed") {
+        this.db
+          .prepare(
+            "UPDATE threads SET routine_failure_run_id = ?, routine_failure_firing = ? WHERE thread_id = ?",
+          )
+          .run(runId, firing, thread.threadId);
+      }
+      if (status === "completed") {
+        this.db
+          .prepare(
+            "UPDATE routines SET last_success_firing = MAX(COALESCE(last_success_firing, 0), ?) WHERE id = ? AND bot_id = ?",
+          )
+          .run(firing, thread.routineId, thread.botId);
+      }
+    });
   }
 
   /**
@@ -2097,16 +2347,6 @@ class BotDatabase {
         return resolved;
       }
       return this.getThread(threadId)?.routineMessageId ?? null;
-    });
-  }
-
-  /** Detaches any pending or active routine attribution from a thread (e.g. takeover or hand-back). */
-  clearThreadRoutineAttribution(threadId: string) {
-    this.transaction(() => {
-      this.db
-        .prepare("UPDATE threads SET routine_message_id = NULL WHERE thread_id = ?")
-        .run(threadId);
-      this.db.prepare("DELETE FROM thread_routine_runs WHERE thread_id = ?").run(threadId);
     });
   }
 
@@ -2762,6 +3002,78 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
             new BotStoreError({ operation: "reconcileFollowUp", path: filePath, cause }),
         }),
     ),
+    listActiveItemIds: Effect.fn("BotStore.listActiveItemIds")(
+      (...args: Parameters<BotDatabase["listActiveItemIds"]>) =>
+        Effect.try({
+          try: () => database.listActiveItemIds(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "listActiveItemIds", path: filePath, cause }),
+        }),
+    ),
+    listSuccessfulRoutineFirings: Effect.fn("BotStore.listSuccessfulRoutineFirings")(
+      (...args: Parameters<BotDatabase["listSuccessfulRoutineFirings"]>) =>
+        Effect.try({
+          try: () => database.listSuccessfulRoutineFirings(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "listSuccessfulRoutineFirings", path: filePath, cause }),
+        }),
+    ),
+    observeUserMessage: Effect.fn("BotStore.observeUserMessage")(
+      (...args: Parameters<BotDatabase["observeUserMessage"]>) =>
+        Effect.try({
+          try: () => database.observeUserMessage(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "observeUserMessage", path: filePath, cause }),
+        }),
+    ),
+    recordRoutineWorkerMessage: Effect.fn("BotStore.recordRoutineWorkerMessage")(
+      (...args: Parameters<BotDatabase["recordRoutineWorkerMessage"]>) =>
+        Effect.try({
+          try: () => database.recordRoutineWorkerMessage(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "recordRoutineWorkerMessage", path: filePath, cause }),
+        }),
+    ),
+    routineWorkerFiring: Effect.fn("BotStore.routineWorkerFiring")(
+      (...args: Parameters<BotDatabase["routineWorkerFiring"]>) =>
+        Effect.try({
+          try: () => database.routineWorkerFiring(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "routineWorkerFiring", path: filePath, cause }),
+        }),
+    ),
+    recordRoutineWorkerResult: Effect.fn("BotStore.recordRoutineWorkerResult")(
+      (...args: Parameters<BotDatabase["recordRoutineWorkerResult"]>) =>
+        Effect.try({
+          try: () => database.recordRoutineWorkerResult(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "recordRoutineWorkerResult", path: filePath, cause }),
+        }),
+    ),
+    holdWorkerRun: Effect.fn("BotStore.holdWorkerRun")(
+      (...args: Parameters<BotDatabase["holdWorkerRun"]>) =>
+        Effect.try({
+          try: () => database.holdWorkerRun(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "holdWorkerRun", path: filePath, cause }),
+        }),
+    ),
+    markWorkerRunReported: Effect.fn("BotStore.markWorkerRunReported")(
+      (...args: Parameters<BotDatabase["markWorkerRunReported"]>) =>
+        Effect.try({
+          try: () => database.markWorkerRunReported(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "markWorkerRunReported", path: filePath, cause }),
+        }),
+    ),
+    workerRunWasReported: Effect.fn("BotStore.workerRunWasReported")(
+      (...args: Parameters<BotDatabase["workerRunWasReported"]>) =>
+        Effect.try({
+          try: () => database.workerRunWasReported(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "workerRunWasReported", path: filePath, cause }),
+        }),
+    ),
     listItems: Effect.fn("BotStore.listItems")((...args: Parameters<BotDatabase["listItems"]>) =>
       Effect.try({
         try: () => database.listItems(...args),
@@ -2867,18 +3179,6 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
           try: () => database.resolveThreadRunRoutine(...args),
           catch: (cause) =>
             new BotStoreError({ operation: "resolveThreadRunRoutine", path: filePath, cause }),
-        }),
-    ),
-    clearThreadRoutineAttribution: Effect.fn("BotStore.clearThreadRoutineAttribution")(
-      (...args: Parameters<BotDatabase["clearThreadRoutineAttribution"]>) =>
-        Effect.try({
-          try: () => database.clearThreadRoutineAttribution(...args),
-          catch: (cause) =>
-            new BotStoreError({
-              operation: "clearThreadRoutineAttribution",
-              path: filePath,
-              cause,
-            }),
         }),
     ),
     firstUserWords: Effect.fn("BotStore.firstUserWords")(

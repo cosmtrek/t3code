@@ -1096,6 +1096,7 @@ it("updates an item's status when its thread shell clears an approval", async ()
 
 it("folds Done and keeps it open with item and loose thread cards at one panel width", async () => {
   const botId = "done-bot";
+  const settledThreadId = ThreadId.make("loose-thread");
   setup(botId, {
     items: [
       {
@@ -1118,15 +1119,34 @@ it("folds Done and keeps it open with item and loose thread cards at one panel w
         follow: "now",
       },
       {
-        threadId: "loose-thread",
+        threadId: settledThreadId,
         itemId: null,
-        status: "completed",
-        takenOver: false,
+        status: "running",
+        takenOver: true,
+        settled: true,
         title: "Loose work",
         createdAt,
         follow: "now",
       },
     ],
+  });
+  const useShell = vi.mocked(useThreadShell);
+  const readThread = useShell.getMockImplementation();
+  const settledShell = makeThreadFixture({
+    id: settledThreadId,
+    environmentId,
+    title: "Loose work",
+    settledOverride: "settled",
+  });
+  using _shell = {
+    [Symbol.dispose]: () => {
+      if (readThread) useShell.mockImplementation(readThread);
+      else useShell.mockReset();
+    },
+  };
+  useShell.mockImplementation((ref) => {
+    const existing = readThread?.(ref) ?? null;
+    return ref?.threadId === settledThreadId ? settledShell : existing;
   });
   await page.viewport(1440, 900);
   await using screen = await render(
@@ -1149,7 +1169,10 @@ it("folds Done and keeps it open with item and loose thread cards at one panel w
   await expect.element(doneTitle).toHaveAttribute("aria-expanded", "true");
   await expect.element(screen.getByText("Released to customers.")).toBeVisible();
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
-  await expect.element(screen.getByText("Loose work")).toBeVisible();
+  const settledThread = screen.getByRole("button", { name: "Loose work", exact: true });
+  await expect.element(settledThread).toBeVisible();
+  await expect.element(settledThread).toHaveAttribute("aria-description", "Finished");
+  await expect.element(screen.getByRole("button", { name: "Hand back" })).not.toBeInTheDocument();
   await expect.element(screen.getByRole("heading", { name: "Active", exact: true })).toBeVisible();
   await expect.element(screen.getByText("Nothing active.")).toBeVisible();
 
@@ -1163,6 +1186,8 @@ it("folds Done and keeps it open with item and loose thread cards at one panel w
   expect(panel()).toBe(width);
   await screen.getByRole("tab", { name: "Work" }).click();
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
+  await settledThread.click();
+  await expect.element(screen.getByText("Embedded loose-thread")).toBeVisible();
 });
 
 it("opens the memory index and follows an entry link from the Profile", async () => {
