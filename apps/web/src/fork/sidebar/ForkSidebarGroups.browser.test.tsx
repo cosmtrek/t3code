@@ -210,16 +210,21 @@ it("keeps the shortcut toggle beside the Bot button and restores both preference
   );
   const header = screen.getByRole("button", { name: /^Bots/ });
   const row = screen.getByRole("button", { name: /^Release watcher(?! shortcuts)/ });
-  const capsule = screen.getByRole("button", {
+  const toggle = screen.getByRole("button", {
     name: "Release watcher shortcuts (1)",
     exact: true,
   });
   const link = screen.getByRole("link", { name: "Release worker" });
-  await expect.element(capsule).toHaveAttribute("aria-expanded", "false");
-  expect(capsule.element().parentElement).toBe(row.element().parentElement);
-  expect(capsule.element().closest("button button")).toBeNull();
-  await capsule.click();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle.element().closest("li")).toBe(row.element().closest("li"));
+  expect(toggle.element().closest("button button")).toBeNull();
+  (row.element() as HTMLButtonElement).focus();
+  await userEvent.tab();
+  await expect.element(toggle).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
   await expect.element(link).toBeVisible();
+  expect(link.element().childElementCount).toBe(1);
+  expect(link.element().textContent).toBe("Release worker");
   expect(link.element().closest("li")?.parentElement?.closest("li")).toBe(
     row.element().closest("li"),
   );
@@ -231,22 +236,22 @@ it("keeps the shortcut toggle beside the Bot button and restores both preference
   await expect.element(header).toHaveAttribute("aria-expanded", "false");
   await header.click();
   await expect.element(link).toBeVisible();
-  await capsule.click();
-  await expect.element(capsule).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
   expect(screen.router?.state.location.pathname).toBe("/");
   await header.click();
   await expect.element(header).toHaveAttribute("aria-expanded", "false");
 
   await screen.router?.navigate({ to: `/${environmentId}/${thread.id}` });
   await expect.element(header).toHaveAttribute("aria-expanded", "true");
-  await expect.element(capsule).toHaveAttribute("aria-expanded", "true");
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
   await expect.element(link).toHaveAttribute("aria-current", "page");
   await expect.element(link).toHaveClass("bg-sidebar-row-active");
   await expect.element(link).toHaveClass("light:ring-1");
   await screen.router?.navigate({ to: "/" });
   await expect.element(header).toHaveAttribute("aria-expanded", "false");
   await header.click();
-  await expect.element(capsule).toHaveAttribute("aria-expanded", "false");
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
 });
 
 it("moves a managed worker to the Bot shortcuts when its snooze expires", async () => {
@@ -292,7 +297,7 @@ it("moves a managed worker to the Bot shortcuts when its snooze expires", async 
 
 it("counts and opens in-scope workers in the preview while flagging blocked work elsewhere", async () => {
   setup();
-  const local = worker("local-worker", { title: "In-scope worker" });
+  const local = worker("local-worker", { title: "In-scope worker", hasPendingApprovals: true });
   const outside = worker("outside-worker", {
     projectId: otherProjectId,
     title: "Out-of-scope worker",
@@ -311,7 +316,9 @@ it("counts and opens in-scope workers in the preview while flagging blocked work
     exact: true,
   });
   await capsule.click();
-  await expect.element(screen.getByRole("link", { name: "In-scope worker" })).toBeVisible();
+  await expect
+    .element(screen.getByRole("link", { name: "In-scope worker Approval" }))
+    .toBeVisible();
   await expect
     .element(screen.getByRole("link", { name: "Out-of-scope worker" }))
     .not.toBeInTheDocument();
@@ -323,25 +330,51 @@ it("counts and opens in-scope workers in the preview while flagging blocked work
   await expect
     .element(preview.getByRole("link", { name: "Out-of-scope worker" }))
     .not.toBeInTheDocument();
-  await preview.getByRole("link", { name: "In-scope worker" }).click();
+  const previewShortcut = preview.getByRole("link", { name: "In-scope worker Approval" });
+  await expect.element(previewShortcut).toBeVisible();
+  expect(Array.from(previewShortcut.element().children, (child) => child.textContent)).toEqual([
+    "In-scope worker",
+    "Approval",
+  ]);
+  await previewShortcut.click();
   await expect
     .poll(() => screen.router?.state.location.pathname)
     .toBe(`/${environmentId}/${local.id}`);
 });
 
 it.each([
-  { changes: { hasPendingApprovals: true }, held: false, rowStatus: "Needs you", dot: "needs you" },
-  { changes: { hasPendingUserInput: true }, held: false, rowStatus: "Needs you", dot: "needs you" },
-  { changes: {}, held: true, rowStatus: "Working", dot: "working" },
+  {
+    changes: { hasPendingApprovals: true },
+    held: false,
+    rowStatus: "Needs you",
+    childStatus: "Approval",
+    dot: "needs you",
+  },
+  {
+    changes: { hasPendingUserInput: true },
+    held: false,
+    rowStatus: "Needs you",
+    childStatus: "Input",
+    dot: "needs you",
+  },
+  {
+    changes: { pendingGuestMessageCount: 1 },
+    held: false,
+    rowStatus: "Request",
+    childStatus: "Request",
+    dot: "needs you",
+  },
+  { changes: {}, held: true, rowStatus: "Working", childStatus: "Working", dot: "working" },
   {
     changes: {},
     held: false,
     rowStatus: "Failed",
+    childStatus: "Failed",
     dot: "failed",
   },
 ])(
-  "aggregates worker $dot status into the Bot row and collapsed group",
-  async ({ changes, held, rowStatus, dot }) => {
+  "shows $childStatus in the expanded shortcut and rolls it up when hidden",
+  async ({ changes, held, rowStatus, childStatus, dot }) => {
     setup();
     const thread = worker("worker", {
       ...changes,
@@ -368,6 +401,7 @@ it.each([
             bots: [
               {
                 ...listingBot,
+                paused: true,
                 shortcuts: listingBot.shortcuts.map((shortcut) => ({ ...shortcut, held })),
               },
             ],
@@ -377,10 +411,21 @@ it.each([
       />,
     );
     const row = screen.getByRole("button", { name: /^Release watcher(?! shortcuts)/ });
-    await expect.element(row.getByText(rowStatus, { exact: true })).toBeVisible();
+    await expect.element(row).toHaveAccessibleName(new RegExp(rowStatus));
+    const toggle = screen.getByRole("button", { name: "Release watcher shortcuts (1)" });
+    await toggle.click();
+    await expect.element(row).toHaveAccessibleName(/Paused/);
+    await expect.element(row).not.toHaveAccessibleName(new RegExp(rowStatus));
+    const link = screen.getByRole("link", { name: `worker ${childStatus}` });
+    await expect.element(link).toBeVisible();
+    expect(Array.from(link.element().children, (child) => child.textContent)).toEqual([
+      "worker",
+      childStatus,
+    ]);
     const header = screen.getByRole("button", { name: /^Bots/ });
     await header.click();
     await expect.element(header).toHaveAccessibleName(new RegExp(dot));
+    await expect.element(link).not.toBeInTheDocument();
   },
 );
 
