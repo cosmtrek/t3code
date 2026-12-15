@@ -66,6 +66,24 @@ it("files a finished loose thread under Done and lists only enabled connectors",
   expect(view.connectors.map((instance) => instance.id)).toEqual(["on"]);
 });
 
+it("files a settled managed thread under Done even while its item and live run are active", () => {
+  const thread = { ...profile.threads[0]!, threadId: "settled", itemId: 1, settled: true };
+  const item = {
+    id: 1,
+    title: "Ship",
+    status: "open",
+    note: "",
+    updatedAt: "2026-11-29T10:00:00Z",
+    setAside: false,
+  } as const;
+  const view = botWorkspaceView(
+    { ...profile, items: [item], threads: [thread] },
+    new Map([["settled", { status: "working", startedAt: null, updatedAt: thread.createdAt }]]),
+  );
+  expect(view.active).toEqual([{ kind: "item", item, threads: [] }]);
+  expect(view.done).toEqual([{ kind: "thread", thread }]);
+});
+
 it("shows an action's error in its section only while the open tab renders that section", () => {
   const settled = botWorkspaceView({
     ...profile,
@@ -90,8 +108,7 @@ it("shows an action's error in its section only while the open tab renders that 
     ],
   });
   const bare = botWorkspaceView({ ...profile, threads: [] });
-  expect(botWorkspaceErrorInSection(settled, "work", "handback")).toBe(true);
-  expect(botWorkspaceErrorInSection(settled, "profile", "handback")).toBe(false);
+  expect(botWorkspaceErrorInSection(settled, "profile", "reopen")).toBe(false);
   expect(botWorkspaceErrorInSection(settled, "work", "reopen")).toBe(true);
   expect(botWorkspaceErrorInSection(bare, "work", "reopen")).toBe(false);
   for (const action of ["run", "remove"] as const) {
@@ -136,7 +153,7 @@ it("rechecks operation permission, serializes writes, and releases the lock on f
 
   canOperate.mockReturnValue(true);
   const first = runBotWorkspaceAction({ ...input, action: { type: "run", routineId: 10 } });
-  await runBotWorkspaceAction({ ...input, action: { type: "handback", threadId: "t" } });
+  await runBotWorkspaceAction({ ...input, action: { type: "remove", routineId: 10 } });
   expect(post.mock.calls).toEqual([["/bots/routine/run", { botId: "our-bot", routineId: 10 }]]);
 
   request.reject(new Error("That routine does not exist."));
@@ -144,11 +161,6 @@ it("rechecks operation permission, serializes writes, and releases the lock on f
   expect(onError.mock.calls).toEqual([[null], ["That routine does not exist."]]);
   expect(onPending.mock.calls).toEqual([[true], [false]]);
 
-  await runBotWorkspaceAction({ ...input, action: { type: "handback", threadId: "t" } });
-  expect(post).toHaveBeenLastCalledWith("/bots/thread/handback", {
-    botId: "our-bot",
-    threadId: "t",
-  });
   await runBotWorkspaceAction({ ...input, action: { type: "reopen", itemId: 20 } });
   expect(post).toHaveBeenLastCalledWith("/bots/item/reopen", { botId: "our-bot", itemId: 20 });
   await runBotWorkspaceAction({ ...input, action: { type: "remove", routineId: 10 } });

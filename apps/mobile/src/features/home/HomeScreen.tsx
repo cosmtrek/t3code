@@ -15,6 +15,7 @@ import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { RecentSearchList } from "./RecentSearchList";
 import { ForkBotsGroup } from "../../fork/bots/ForkBotsGroup";
+import { useVisibleBotListings } from "../../fork/bots/botListings";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
@@ -439,10 +440,12 @@ export function HomeScreen(props: HomeScreenProps) {
     () => homeProjectDisplayNamesByKey(projects, projectScopes),
     [projects, projectScopes],
   );
-  const botEnvironmentIds =
-    props.selectedEnvironmentId !== null
-      ? [props.selectedEnvironmentId]
-      : (scopedProjectGroup?.projectRefs.map((projectRef) => projectRef.environmentId) ?? null);
+  const botScope = useVisibleBotListings(
+    hasSearchQuery,
+    props.selectedEnvironmentId,
+    scopedProjectGroup,
+  );
+  const hasVisibleBots = botScope.listings.length > 0;
   const projectTitleByProjectKey = useMemo(
     () =>
       new Map(
@@ -660,7 +663,9 @@ export function HomeScreen(props: HomeScreenProps) {
         ? workspace.bottomClearance
         : Math.max(insets.bottom, 16, (fabTop ?? 0) + 12),
   );
-  const listMounted = hasAnyThreads && (Platform.OS !== "android" || threadListItems.length > 0);
+  const listMounted =
+    hasVisibleBots ||
+    (hasAnyThreads && (Platform.OS !== "android" || threadListItems.length > 0));
   // Android unmounts the list for an empty search. A remount measures rows afresh, so a pixel
   // offset drifts; anchor on the row that was at the top when returning to the unfiltered list.
   const [lastListMounted, setLastListMounted] = useState(listMounted);
@@ -1015,7 +1020,7 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
 
-  if (!hasAnyThreads) {
+  if (!hasAnyThreads && !hasVisibleBots) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
@@ -1099,7 +1104,13 @@ export function HomeScreen(props: HomeScreenProps) {
           }
         />
       ) : null}
-      <ForkBotsGroup searching={hasSearchQuery} environmentIds={botEnvironmentIds} />
+      {hasVisibleBots ? (
+        <ForkBotsGroup
+          {...botScope}
+          selectedThreadKey={selectedThreadKey}
+          onSelectThread={props.onSelectThread}
+        />
+      ) : null}
     </>
   );
 
@@ -1142,13 +1153,12 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
 
-  if (Platform.OS === "android" && threadListItems.length === 0) {
+  if (Platform.OS === "android" && !listMounted) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">
           <View className="flex-1">
             {listHeader}
-            <ForkBotsGroup searching={hasSearchQuery} environmentIds={botEnvironmentIds} />
             <View
               className="flex-1 items-center justify-center px-4"
               style={{ paddingBottom: insets.bottom }}
@@ -1218,7 +1228,9 @@ export function HomeScreen(props: HomeScreenProps) {
                 }
                 // Rows inset their own content, so the card needs the same inset to clear the edges.
                 ListEmptyComponent={
-                  <View className={sidebarSurface ? "px-3" : "px-5"}>{listEmpty}</View>
+                  hasVisibleBots ? null : (
+                    <View className={sidebarSurface ? "px-3" : "px-5"}>{listEmpty}</View>
+                  )
                 }
                 style={{ flex: 1 }}
                 automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}

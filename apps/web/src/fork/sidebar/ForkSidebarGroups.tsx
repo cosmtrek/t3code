@@ -19,26 +19,34 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useAtomValue } from "@effect/atom-react";
+import {
+  scopeThreadRef,
+  scopedProjectKey,
+  scopedThreadKey,
+} from "@t3tools/client-runtime/environment";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   AuthOrchestrationOperateScope,
+  ThreadId,
   type EnvironmentId,
+  type ScopedProjectRef,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import {
   botAttention,
   botRowStatus,
-  botWorkThreadKeys,
-  filterBotInternalThreads,
+  filterBotSidebarThreads,
   mergeBotListings,
+  resolveBotShortcuts,
   type BotRowStatus,
+  type BotShortcut,
   type BotSummary,
   type ReorderBotsInput,
 } from "@t3tools/fork-client/bots";
 import { botMessagePreview } from "@t3tools/fork-client/text";
 import { replaceThreadLinks, threadLinkCandidates } from "@t3tools/shared/threadLinks";
-import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import {
@@ -67,13 +75,18 @@ import {
   deriveProviderInstanceEntries,
   shouldShowInstanceBadge,
 } from "../../providerInstances";
-import { useEnvironmentMachines, useEnvironmentProviders } from "../../state/environments";
+import {
+  useEnvironmentMachines,
+  useEnvironmentProviders,
+  useEnvironments,
+} from "../../state/environments";
 import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { useSidebar } from "../../components/ui/sidebar";
 import { toastManager } from "../../components/ui/toast";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
+import { buildThreadRouteParams, isThreadRoutePathname } from "../../threadRoutes";
 import { resolveForkThreadStatus, type ForkThreadStatus } from "../threadStatus";
 import { cn } from "../../lib/utils";
 import { useQuietThreadShells } from "../../state/entities";
@@ -98,14 +111,20 @@ export interface EnvironmentBots {
  * Each connected environment's bots (one without bots, another build, is left out), and the
  * sidebar's threads without the bots' own threads: each bot's row stands for its thread.
  */
-export function useBotSidebar(threads: ReadonlyArray<EnvironmentThreadShell>): {
+export function useBotSidebar(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  isSearching: boolean,
+): {
   readonly botListings: ReadonlyArray<EnvironmentBots>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
 } {
   useForgeDescriptorSync();
   const botListings = useBotListings();
-  const hidden = botWorkThreadKeys(botListings).join("\n");
-  return { botListings, threads: filterBotInternalThreads(threads, hidden) };
+  const nowMs = minuteToMs(useNowMinute());
+  return {
+    botListings,
+    threads: filterBotSidebarThreads(threads, botListings, { isSearching, nowMs }),
+  };
 }
 
 type GroupDot = "attention" | "failed" | "unread" | "working";
@@ -128,6 +147,7 @@ const GROUP_DOT_LABEL: Record<GroupDot, string> = {
 const DOT_ORDER: ReadonlyArray<GroupDot> = ["attention", "failed", "unread", "working"];
 
 const BOTS_COLLAPSED_KEY = "t3code:fork-sidebar-bots-collapsed";
+const BOT_SHORTCUTS_EXPANDED_PREFIX = "t3code:fork-sidebar-bot-shortcuts-expanded";
 const INBOX_COLLAPSED_KEY = "t3code:fork-sidebar-inbox-collapsed";
 const GROUP_PANEL_CLASS = "flex flex-col rounded-lg bg-sidebar-control-surface p-0.5";
 const BOT_DRAG_DISTANCE = 6;
@@ -144,16 +164,24 @@ export function ForkSidebarGroups({
 }: {
   readonly bots: ReadonlyArray<EnvironmentBots>;
   readonly projectScope: ReadonlyArray<{
-    readonly memberProjectRefs: ReadonlyArray<{ readonly environmentId: EnvironmentId }>;
+    readonly memberProjectRefs: ReadonlyArray<ScopedProjectRef>;
   }>;
 }) {
-  const inScope = scopeFilter(projectScope);
+  const { environments: availableEnvironments } = useEnvironments();
+  const refs = projectScope.flatMap((project) => project.memberProjectRefs);
+  const environments = new Set(refs.map((ref) => ref.environmentId));
+  const inScope = (environmentId: EnvironmentId) =>
+    projectScope.length === 0 || environments.has(environmentId);
+  const allowedProjectKeys =
+    projectScope.length === 0 ? undefined : new Set(refs.map(scopedProjectKey));
   const shownBots = bots.filter((listing) => inScope(listing.environmentId));
   return (
     <ul role="presentation" className="mb-2 flex flex-col">
       {shownBots.length > 0 ? (
         <BotsGroup
           listings={shownBots}
+          allowedProjectKeys={allowedProjectKeys}
+          showEnvironment={availableEnvironments.length > 1}
           // Positions are one order across every environment; reordering a subset would
           // renumber it over the hidden bots' slots.
           scoped={bots.some(
@@ -164,18 +192,6 @@ export function ForkSidebarGroups({
       <InboxGroup inScope={inScope} />
     </ul>
   );
-}
-
-function scopeFilter(
-  projectScope: ReadonlyArray<{
-    readonly memberProjectRefs: ReadonlyArray<{ readonly environmentId: EnvironmentId }>;
-  }>,
-): (environmentId: EnvironmentId) => boolean {
-  if (projectScope.length === 0) return () => true;
-  const environments = new Set(
-    projectScope.flatMap((project) => project.memberProjectRefs.map((ref) => ref.environmentId)),
-  );
-  return (environmentId) => environments.has(environmentId);
 }
 
 /** The group's rows on a raised panel, so the threads below do not read as part of it. */
@@ -204,6 +220,7 @@ function GroupHeader({
   count,
   onToggle,
   action,
+  forceExpanded,
 }: {
   readonly icon: ReactNode;
   readonly label: string;
@@ -213,6 +230,7 @@ function GroupHeader({
   readonly count: number;
   readonly onToggle: () => void;
   readonly action?: ReactNode;
+  readonly forceExpanded?: boolean;
 }) {
   return (
     <li className="group/fork-group relative mt-2 flex list-none items-center first:mt-0">
@@ -220,6 +238,7 @@ function GroupHeader({
         type="button"
         onClick={onToggle}
         aria-expanded={!collapsed}
+        aria-disabled={forceExpanded || undefined}
         className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <span className="flex size-4 shrink-0 items-center justify-center text-sidebar-foreground/90 [&_svg]:size-4">
@@ -273,6 +292,8 @@ function GroupRow({
   avatar,
   hoverCard,
   sortable,
+  secondaryAction,
+  children,
 }: {
   readonly botStatus?: BotRowStatus<string>;
   readonly empty?: boolean;
@@ -286,6 +307,8 @@ function GroupRow({
   readonly active?: boolean;
   readonly onClick: () => void;
   readonly sortable?: ReturnType<typeof useSortable> | undefined;
+  readonly secondaryAction?: ReactNode;
+  readonly children?: ReactNode;
 }) {
   const row = (
     <button
@@ -318,7 +341,12 @@ function GroupRow({
         </span>
       </span>
       {!botStatus && (preview === "" || preview === null) ? null : (
-        <span className="mt-0.5 flex w-full min-w-0 items-center gap-2 text-xs">
+        <span
+          className={cn(
+            "mt-0.5 flex w-full min-w-0 items-center gap-2 text-xs",
+            secondaryAction && "pe-14",
+          )}
+        >
           <span
             className={cn(
               "min-w-0 flex-1 truncate",
@@ -354,16 +382,20 @@ function GroupRow({
           : undefined
       }
     >
-      {hoverCard ? (
-        <PreviewCard>
-          <PreviewCardTrigger render={row} />
-          <PreviewCardPopup side="right" align="start" sideOffset={4}>
-            <div className="px-2 py-1">{hoverCard}</div>
-          </PreviewCardPopup>
-        </PreviewCard>
-      ) : (
-        row
-      )}
+      <div className="relative">
+        {hoverCard ? (
+          <PreviewCard>
+            <PreviewCardTrigger render={row} />
+            <PreviewCardPopup side="right" align="start" sideOffset={4}>
+              <div className="px-2 py-1">{hoverCard}</div>
+            </PreviewCardPopup>
+          </PreviewCard>
+        ) : (
+          row
+        )}
+        {secondaryAction}
+      </div>
+      {children}
     </li>
   );
 }
@@ -436,13 +468,25 @@ const botPreviewThreadsAtom = Atom.family((key: string) => {
 function BotPreviewThreads({
   message,
   environmentId,
+  allowedProjectKeys,
 }: {
   message: NonNullable<BotSummary["lastMessage"]>;
   environmentId: EnvironmentId;
+  allowedProjectKeys: ReadonlySet<string> | undefined;
 }) {
   const { text, threadLinks } = message;
   const key = `${environmentId}\n${JSON.stringify(threadLinks ? { text: "", threadLinks } : { text })}`;
-  const rows = useAtomValue(botPreviewThreadsAtom(key));
+  const links = useAtomValue(botPreviewThreadsAtom(key));
+  const rows =
+    allowedProjectKeys === undefined
+      ? links
+      : links.filter(
+          ({ ref, projectId }) =>
+            projectId !== null &&
+            allowedProjectKeys.has(
+              scopedProjectKey({ environmentId: ref.environmentId, projectId }),
+            ),
+        );
   if (rows.length === 0) return null;
 
   return (
@@ -467,6 +511,76 @@ function BotPreviewThreads({
   );
 }
 
+interface BotShortcutRow {
+  readonly ref: ScopedThreadRef;
+  readonly title: string;
+  readonly status: BotShortcut["status"];
+  readonly active: boolean;
+}
+
+const SHORTCUT_DOT_CLASS_NAME = { ...GROUP_DOT_CLASS_NAME, idle: "bg-sidebar-muted-foreground/50" };
+const SHORTCUT_STATUS_LABEL = {
+  attention: "Needs you",
+  failed: "Failed",
+  working: "Working",
+  idle: "Idle",
+};
+
+function BotShortcutList({
+  rows,
+  onOpen,
+  environmentLabel,
+  preview = false,
+}: {
+  readonly rows: ReadonlyArray<BotShortcutRow>;
+  readonly onOpen: () => void;
+  readonly environmentLabel: string | undefined;
+  readonly preview?: boolean;
+}) {
+  return (
+    <ul
+      className={cn(
+        "min-w-0",
+        preview ? "mt-1" : "ms-4 mb-1 border-s border-sidebar-border/60 ps-2",
+      )}
+    >
+      {rows.map(({ ref, title, status, active }) => (
+        <li key={threadKey(ref)}>
+          <Link
+            to="/$environmentId/$threadId"
+            params={buildThreadRouteParams(ref)}
+            activeOptions={{ exact: true }}
+            onClick={onOpen}
+            aria-current={active ? "page" : undefined}
+            aria-description={status === "attention" ? undefined : SHORTCUT_STATUS_LABEL[status]}
+            className={cn(
+              "flex h-7 min-w-0 items-center gap-2 rounded-md px-2 text-xs text-sidebar-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              active
+                ? "bg-sidebar-row-active light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+                : "hover:bg-sidebar-row-hover",
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn("size-1.5 shrink-0 rounded-full", SHORTCUT_DOT_CLASS_NAME[status])}
+            />
+            <span className="min-w-0 flex-1 truncate">{title}</span>
+            {status === "attention" ? (
+              <span className="shrink-0 text-2xs text-warning-foreground">
+                {SHORTCUT_STATUS_LABEL.attention}
+              </span>
+            ) : environmentLabel ? (
+              <span className="max-w-16 truncate text-2xs text-sidebar-muted-foreground">
+                {environmentLabel}
+              </span>
+            ) : null}
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function BotRow({
   id,
   canReorder,
@@ -476,6 +590,11 @@ function BotRow({
   now,
   active,
   onClick,
+  shortcuts,
+  hasBlockedOutsideScope,
+  allowedProjectKeys,
+  showEnvironment,
+  onOpenThread,
 }: {
   readonly id: string;
   readonly canReorder: boolean;
@@ -485,8 +604,21 @@ function BotRow({
   readonly now: number;
   readonly active: boolean;
   readonly onClick: () => void;
+  readonly shortcuts: ReadonlyArray<BotShortcutRow>;
+  readonly hasBlockedOutsideScope: boolean;
+  readonly allowedProjectKeys: ReadonlySet<string> | undefined;
+  readonly showEnvironment: boolean;
+  readonly onOpenThread: () => void;
 }) {
   const sortable = useSortable({ id, disabled: !canReorder });
+  const [preferredExpanded, setPreferredExpanded] = useLocalStorage(
+    `${BOT_SHORTCUTS_EXPANDED_PREFIX}:${id}`,
+    false,
+    Schema.Boolean,
+  );
+  const revealShortcuts = shortcuts.some((shortcut) => shortcut.active);
+  const expanded = revealShortcuts || preferredExpanded;
+  const environmentLabel = showEnvironment ? listing.label : undefined;
   const providers = useEnvironmentProviders();
   const machines = useEnvironmentMachines();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(listing.environmentId));
@@ -512,6 +644,27 @@ function BotRow({
       active={active}
       onClick={onClick}
       sortable={canReorder ? sortable : undefined}
+      secondaryAction={
+        shortcuts.length > 0 ? (
+          <button
+            type="button"
+            aria-label={`${bot.name} shortcuts (${shortcuts.length})`}
+            aria-expanded={expanded}
+            aria-disabled={revealShortcuts || undefined}
+            onClick={() => {
+              if (!revealShortcuts) setPreferredExpanded((value) => !value);
+            }}
+            className="absolute end-1.5 bottom-1 flex h-5 items-center gap-1 rounded-full bg-sidebar-control-surface px-1.5 text-2xs text-sidebar-muted-foreground tabular-nums outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <span
+              aria-hidden
+              className={cn("size-1.5 rounded-full", SHORTCUT_DOT_CLASS_NAME[shortcuts[0]!.status])}
+            />
+            <span aria-hidden>{shortcuts.length}</span>
+            <ChevronDownIcon aria-hidden className={cn("size-3", !expanded && "-rotate-90")} />
+          </button>
+        ) : null
+      }
       provider={
         entry ? (
           <ProviderInstanceIcon
@@ -526,11 +679,34 @@ function BotRow({
         <ThreadHoverCard
           title={bot.name}
           footer={
-            message ? (
+            message || shortcuts.length > 0 || hasBlockedOutsideScope ? (
               <div className="border-t border-border/60 pt-2 text-xs text-muted-foreground">
-                <BotPreviewThreads message={message} environmentId={listing.environmentId} />
-                <p className="line-clamp-3 whitespace-pre-wrap wrap-break-word">{preview}</p>
-                <div className="mt-1">{agoLabel(message.createdAt, now)}</div>
+                {shortcuts.length === 0 && message ? (
+                  <BotPreviewThreads
+                    message={message}
+                    environmentId={listing.environmentId}
+                    allowedProjectKeys={allowedProjectKeys}
+                  />
+                ) : null}
+                {message ? (
+                  <>
+                    <p className="line-clamp-3 whitespace-pre-wrap wrap-break-word">{preview}</p>
+                    <div className="mt-1">{agoLabel(message.createdAt, now)}</div>
+                  </>
+                ) : null}
+                {shortcuts.length > 0 ? (
+                  <BotShortcutList
+                    rows={shortcuts.slice(0, BOT_PREVIEW_THREAD_LIMIT)}
+                    onOpen={onOpenThread}
+                    environmentLabel={environmentLabel}
+                    preview
+                  />
+                ) : null}
+                {hasBlockedOutsideScope ? (
+                  <p className="mt-1 truncate text-warning-foreground">
+                    Waiting in another project
+                  </p>
+                ) : null}
               </div>
             ) : null
           }
@@ -567,44 +743,83 @@ function BotRow({
           ) : null}
         </ThreadHoverCard>
       }
-    />
+    >
+      {expanded && shortcuts.length > 0 ? (
+        <BotShortcutList
+          rows={shortcuts}
+          onOpen={onOpenThread}
+          environmentLabel={environmentLabel}
+        />
+      ) : null}
+    </GroupRow>
   );
 }
 
 function BotsGroup({
   listings,
   scoped,
+  allowedProjectKeys,
+  showEnvironment,
 }: {
   readonly listings: ReadonlyArray<EnvironmentBots>;
   readonly scoped: boolean;
+  readonly allowedProjectKeys: ReadonlySet<string> | undefined;
+  readonly showEnvironment: boolean;
 }) {
   const navigate = useNavigate();
   const closeMobile = useCloseMobileSidebar();
   const pathname = useLocation({ select: (location) => location.pathname });
   const search = useSearch({ strict: false }) as { environmentId?: string; botId?: string };
   const now = minuteToMs(useNowMinute());
-  const [collapsed, setCollapsed] = useLocalStorage(BOTS_COLLAPSED_KEY, false, Schema.Boolean);
+  const [preferredCollapsed, setPreferredCollapsed] = useLocalStorage(
+    BOTS_COLLAPSED_KEY,
+    false,
+    Schema.Boolean,
+  );
   const [creatingIn, setCreatingIn] = useState<EnvironmentId | null>(null);
   const [pendingOrder, setPendingOrder] = useState<ReadonlyMap<string, number> | null>(null);
   const allowedEnvironments = useEnvironmentsWithScope(listings, AuthOrchestrationOperateScope);
-  const threadStatus = useThreadStatuses();
+  const shells = useQuietThreadShells();
+  const shellsByKey = new Map(shells.map((shell) => [`${shell.environmentId}:${shell.id}`, shell]));
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: BOT_DRAG_DISTANCE } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: BOT_DRAG_DISTANCE } }),
   );
-  const rows = mergeBotListings(listings).map(({ listing, bot }) => ({
-    id: `${listing.environmentId}:${bot.id}`,
-    listing,
-    bot,
-    status: botRowStatus(
+  const rows = mergeBotListings(listings).map(({ listing, bot }) => {
+    const { environmentId } = listing;
+    const { shortcuts, hasBlockedOutsideScope } = resolveBotShortcuts(
       bot,
-      blockedStatus(
-        bot.workThreadId === null
-          ? null
-          : (threadStatus.get(`${listing.environmentId}:${bot.workThreadId}`) ?? null),
+      environmentId,
+      shellsByKey,
+      { nowMs: now, ...(allowedProjectKeys === undefined ? {} : { allowedProjectKeys }) },
+    );
+    const workThread =
+      bot.workThreadId === null
+        ? undefined
+        : shellsByKey.get(`${environmentId}:${bot.workThreadId}`);
+    return {
+      id: `${environmentId}:${bot.id}`,
+      listing,
+      bot,
+      status: botRowStatus(
+        bot,
+        blockedStatus(workThread ? resolveForkThreadStatus(workThread) : null),
+        shortcuts,
       ),
-    ),
-  }));
+      shortcuts: shortcuts.map(({ threadId, status }) => {
+        const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
+        return {
+          ref,
+          title: shellsByKey.get(scopedThreadKey(ref))?.title || "Untitled thread",
+          status,
+          active: isThreadRoutePathname(pathname, ref),
+        };
+      }),
+      hasBlockedOutsideScope,
+    };
+  });
+  const revealBots = rows.some(({ shortcuts }) => shortcuts.some((shortcut) => shortcut.active));
+  const collapsed = preferredCollapsed && !revealBots;
   if (pendingOrder) {
     rows.sort(
       (left, right) =>
@@ -692,7 +907,10 @@ function BotsGroup({
         collapsed={collapsed}
         dot={mostPressing(rows.map(({ status }) => botAttention(status)))}
         count={rows.length}
-        onToggle={() => setCollapsed((value) => !value)}
+        forceExpanded={revealBots}
+        onToggle={() => {
+          if (!revealBots) setPreferredCollapsed((value) => !value);
+        }}
         action={newBot}
       />
       {collapsed ? null : (
@@ -710,7 +928,7 @@ function BotsGroup({
               strategy={verticalListSortingStrategy}
             >
               <ul role="presentation" className={GROUP_PANEL_CLASS}>
-                {rows.map(({ id, listing, bot, status }) => (
+                {rows.map(({ id, listing, bot, status, shortcuts, hasBlockedOutsideScope }) => (
                   <BotRow
                     key={id}
                     id={id}
@@ -718,6 +936,11 @@ function BotsGroup({
                     listing={listing}
                     bot={bot}
                     status={status}
+                    shortcuts={shortcuts}
+                    hasBlockedOutsideScope={hasBlockedOutsideScope}
+                    allowedProjectKeys={allowedProjectKeys}
+                    showEnvironment={showEnvironment}
+                    onOpenThread={closeMobile}
                     now={now}
                     active={
                       pathname === "/bots" &&
@@ -747,14 +970,6 @@ function BotsGroup({
   );
 }
 
-/** Each thread's sidebar status, keyed `environmentId:threadId`. */
-function useThreadStatuses(): ReadonlyMap<string, ForkThreadStatus> {
-  const shells = useQuietThreadShells();
-  return new Map(
-    shells.map((shell) => [`${shell.environmentId}:${shell.id}`, resolveForkThreadStatus(shell)]),
-  );
-}
-
 const mostPressing = (dots: ReadonlyArray<GroupDot | null>): GroupDot | null =>
   DOT_ORDER.find((dot) => dots.includes(dot)) ?? null;
 
@@ -773,7 +988,16 @@ function BotStatus({
     case "question":
       return <StatusLabel {...SIDEBAR_STATUS.input} />;
     case "blocked":
-      return <StatusLabel {...SIDEBAR_STATUS[status.status]} />;
+      return (
+        <StatusLabel
+          {...SIDEBAR_STATUS[status.status]}
+          label={
+            status.status === "approval" || status.status === "input"
+              ? "Needs you"
+              : SIDEBAR_STATUS[status.status].label
+          }
+        />
+      );
     case "unread":
       return <UnreadCount count={status.count} />;
     case "working":

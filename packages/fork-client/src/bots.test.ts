@@ -20,6 +20,9 @@ import {
   botRowStatus,
   botWorkThreadKeys,
   filterBotInternalThreads,
+  filterBotSidebarThreads,
+  isBotThreadGraduated,
+  resolveBotShortcuts,
   mergeBotChat,
   mergeBotListings,
   pendingBotMessage,
@@ -31,6 +34,7 @@ import {
   type BotWorkspaceCard,
   type BotWorkspaceThreadLiveState,
   type BotSummary,
+  type BotShortcutSummary,
 } from "./bots.ts";
 
 const bot = (extra: Partial<BotSummary>) =>
@@ -47,6 +51,168 @@ const bot = (extra: Partial<BotSummary>) =>
     memoryThreadId: null,
     ...extra,
   }) as BotSummary;
+
+const nowMs = Date.parse("2026-12-15T10:00:00Z");
+const future = "2026-12-15T11:00:00Z";
+const past = "2026-12-15T09:00:00Z";
+
+it("graduates by pin, group, or an unexpired valid snooze", () => {
+  expect(isBotThreadGraduated({ pinnedAt: past }, nowMs)).toBe(true);
+  expect(isBotThreadGraduated({ group: { id: "group" } }, nowMs)).toBe(true);
+  expect(isBotThreadGraduated({ snoozedUntil: future }, nowMs)).toBe(true);
+  expect(isBotThreadGraduated({ snoozedUntil: DateTime.makeUnsafe(future) }, nowMs)).toBe(true);
+  for (const snoozedUntil of [
+    null,
+    past,
+    DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
+    "invalid",
+  ]) {
+    expect(isBotThreadGraduated({ pinnedAt: null, group: null, snoozedUntil }, nowMs)).toBe(false);
+  }
+});
+
+it("hides managed history by environment and keeps internal threads hidden even in search", () => {
+  const threads = [
+    { id: "work", environmentId: "local" },
+    { id: "memory", environmentId: "local" },
+    { id: "fork-bot-memory_cold", environmentId: "remote" },
+    { id: "fork-bot_cold", environmentId: "remote", worktreePath: "/var/t3/bots/bot_1/workspace" },
+    { id: "fork-bot_worker", environmentId: "local", worktreePath: "/repo" },
+    { id: "done", environmentId: "local" },
+    { id: "done", environmentId: "remote" },
+    { id: "pinned", environmentId: "local", pinnedAt: past },
+    { id: "snoozed", environmentId: "local", snoozedUntil: future },
+    { id: "expired", environmentId: "local", snoozedUntil: past },
+  ];
+  const listings = [
+    {
+      environmentId: "local",
+      bots: [
+        bot({
+          workThreadId: "work",
+          memoryThreadId: "memory",
+          managedThreadIds: ["done", "pinned", "snoozed", "expired", "fork-bot_worker"],
+        }),
+      ],
+    },
+  ];
+  expect(filterBotSidebarThreads(threads, listings, { nowMs })).toEqual([
+    threads[6],
+    threads[7],
+    threads[8],
+  ]);
+  expect(filterBotSidebarThreads(threads, listings, { nowMs, isSearching: true })).toEqual(
+    threads.slice(4),
+  );
+  expect(filterBotSidebarThreads(threads, [], { nowMs })).toEqual(
+    threads.filter((_, index) => index !== 2 && index !== 3),
+  );
+  expect(
+    filterBotSidebarThreads(threads.slice(4), [{ environmentId: "local", bots: [bot({})] }]),
+  ).toEqual(threads.slice(4));
+});
+
+const candidate = (
+  threadId: string,
+  fields: Partial<BotShortcutSummary> = {},
+): BotShortcutSummary => ({
+  threadId,
+  projectId: "p",
+  itemId: 1,
+  routineId: null,
+  follow: "attention",
+  itemActive: false,
+  status: "running",
+  held: false,
+  ...fields,
+});
+
+it("resolves live shortcuts in priority order and identifies requests outside the projects", () => {
+  const shortcuts = [
+    candidate("idle-active", { itemActive: true }),
+    candidate("idle-done"),
+    candidate("routine-finished", { routineId: 1, itemActive: true }),
+    candidate("held", { routineId: 1, held: true }),
+    candidate("input"),
+    candidate("approval"),
+    candidate("failed", { routineId: 1 }),
+    candidate("working"),
+    candidate("archived", { itemActive: true }),
+    candidate("settled", { itemActive: true }),
+    candidate("snoozed", { itemActive: true }),
+    candidate("pinned", { itemActive: true }),
+    candidate("grouped", { itemActive: true }),
+    candidate("outside"),
+    candidate("moved-in", { projectId: "other" }),
+    candidate("wait"),
+    candidate("outside-working", { projectId: "other" }),
+    candidate("missing"),
+  ];
+  const shells = new Map<
+    string,
+    Parameters<typeof resolveBotShortcuts>[2] extends ReadonlyMap<string, infer Shell>
+      ? Shell
+      : never
+  >([
+    ["local:idle-active", { status: "completed", snoozedUntil: past }],
+    ["local:idle-done", { status: "completed" }],
+    ["local:routine-finished", { status: "completed" }],
+    ["local:held", { status: "completed" }],
+    ["local:input", { status: "running", pendingRuntimeRequest: { kind: "user_input" } }],
+    ["local:approval", { hasPendingApprovals: true }],
+    ["local:failed", { runtime: { status: "failed" } }],
+    ["local:working", { runtime: { status: "queued" } }],
+    ["local:archived", { status: "running", archivedAt: past }],
+    ["local:settled", { status: "failed", settledOverride: "settled" }],
+    ["local:snoozed", { status: "running", snoozedUntil: future }],
+    ["local:pinned", { status: "running", pinnedAt: past }],
+    ["local:grouped", { status: "running", group: { id: "group" } }],
+    ["local:outside", { projectId: "other", pendingGuestMessageCount: 1 }],
+    ["local:moved-in", { projectId: "p", status: "running" }],
+    ["local:wait", { status: "running", blockedOnThreadWait: true }],
+    ["local:outside-working", { status: "queued" }],
+    ["remote:missing", { status: "running" }],
+  ]);
+  const options = { allowedProjectKeys: new Set(["local:p"]), nowMs };
+  const result = resolveBotShortcuts({ shortcuts }, "local", shells, options);
+  expect(
+    result.shortcuts.map(({ threadId, status, request }) => [threadId, status, request]),
+  ).toEqual([
+    ["input", "attention", "input"],
+    ["approval", "attention", "approval"],
+    ["failed", "failed", undefined],
+    ["held", "working", undefined],
+    ["working", "working", undefined],
+    ["moved-in", "working", undefined],
+    ["wait", "working", undefined],
+    ["idle-active", "idle", undefined],
+  ]);
+  expect(result.hasBlockedOutsideScope).toBe(true);
+  expect(result.shortcuts.find(({ threadId }) => threadId === "moved-in")?.projectId).toBe("p");
+  const guest = resolveBotShortcuts({ shortcuts }, "local", shells, {
+    allowedProjectKeys: new Set(["local:other"]),
+    nowMs,
+  }).shortcuts;
+  const guestRow = botRowStatus(bot({}), null, guest);
+  expect(guestRow).toEqual({ kind: "blocked", status: "request" });
+  expect(botAttention(guestRow)).toBe("attention");
+  expect(
+    resolveBotShortcuts({ shortcuts }, "local", shells, { nowMs }).hasBlockedOutsideScope,
+  ).toBe(false);
+  expect(resolveBotShortcuts({}, "local", shells, options)).toEqual({
+    shortcuts: [],
+    hasBlockedOutsideScope: false,
+  });
+
+  const [input, approval, failed, held] = result.shortcuts;
+  expect(botRowStatus(bot({ questions: 1 }), null, [input!])).toEqual({ kind: "question" });
+  const attention = botRowStatus(bot({}), "failed", [approval!]);
+  expect(attention).toEqual({ kind: "blocked", status: "approval" });
+  expect(botAttention(attention)).toBe("attention");
+  expect(botAttention(botRowStatus(bot({ unread: 2 }), null, [failed!]))).toBe("failed");
+  expect(botAttention(botRowStatus(bot({ unread: 2 }), null, [held!]))).toBe("unread");
+  expect(botAttention(botRowStatus(bot({}), null, [held!]))).toBe("working");
+});
 
 const said = { role: "bot", text: "hi", createdAt: "2026-11-27T10:00:00Z" } as const;
 

@@ -18,6 +18,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import type * as Tool from "effect/ai/Tool";
 import type * as Toolkit from "effect/ai/Toolkit";
 
+import { BotThreadAccess } from "../fork/bot/threadAccess.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -476,6 +477,22 @@ const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenWithoutBackgroundWait,
 ]);
 
+const guardBotThreadLaunch = Effect.fn("McpToolAccess.guardBotThreadLaunch")(function* (
+  access: Option.Option<BotThreadAccess["Service"]>,
+  scope: McpInvocationContext.McpInvocationScope,
+) {
+  if (Option.isNone(access) || scope.thread === undefined) return;
+  const kind = yield* access.value.hiddenKind(scope.thread.threadId);
+  if (kind === null) return;
+  const message =
+    kind === "work"
+      ? "Start managed workers with t3bot thread start --project ... (--item | --new-item | --routine)."
+      : kind === "memory"
+        ? "Bot memory threads cannot create top-level threads."
+        : "Use delegate_task for a subagent, or report the work to your owning Bot to orchestrate.";
+  return yield* new OrchestratorMcpFailure({ code: "invalid_request", message });
+});
+
 /**
  * Every tool that takes a linked environment runs there the same way: its
  * declaration checks the caller here, and the same call goes to the other
@@ -489,6 +506,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const botThreadAccess = yield* Effect.serviceOption(BotThreadAccess);
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
@@ -501,7 +519,20 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       return yield* Effect.die(
         `${name} acts as its calling thread, so outside clients must not be offered it.`,
       );
-    if (!takesLinkedEnvironment(tool)) continue;
+    if (!takesLinkedEnvironment(tool)) {
+      if (name === "create_threads") {
+        const here = handlers[name] as (
+          params: unknown,
+        ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
+        handlers[name] = (params: unknown) =>
+          Effect.gen(function* () {
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            yield* guardBotThreadLaunch(botThreadAccess, scope);
+            return yield* here(params);
+          });
+      }
+      continue;
+    }
     const forwarded = forwardedOf(declaration) as
       | Forwarded<object, unknown, Tool.Failure<Tools[keyof Tools]>, never>
       | undefined;
@@ -516,9 +547,13 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const target = PeerForwarding.remoteTarget(scope, environmentId);
-        if (target === undefined) return yield* here(params);
+        if (target === undefined) {
+          if (name === "t3_thread_launch") yield* guardBotThreadLaunch(botThreadAccess, scope);
+          return yield* here(params);
+        }
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
+        if (name === "t3_thread_launch") yield* guardBotThreadLaunch(botThreadAccess, scope);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
         const result = yield* forwarding.value.call(scope, tool, target, {
           ...params,

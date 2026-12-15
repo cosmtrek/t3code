@@ -15,6 +15,7 @@ import * as BotRuntime from "./bot/BotRuntime.ts";
 import { startConnectors } from "./bot/connectors/registry.ts";
 import { followThreads, reconcileThreads } from "./bot/events.ts";
 import * as Bots from "./bot/operations.ts";
+import * as BotThreadAccess from "./bot/threadAccess.ts";
 import * as ChannelHub from "./channels/hub.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -136,8 +137,10 @@ export const layer = Layer.mergeAll(
   botsLayer.pipe(Layer.provide(Layer.merge(Inbox.layer, Bots.layer))),
 ).pipe(
   Layer.provide(Artifacts.layer),
-  Layer.provide(
-    Layer.merge(InboxRuntime.layer, BotRuntime.layer.pipe(Layer.provide(BotFiles.layer))),
-  ),
+  Layer.provide(InboxRuntime.layer),
   Layer.provide(ChannelHub.layer.pipe(Layer.provide(FetchHttpClient.layer))),
+);
+
+export const botRuntimeLayer = BotThreadAccess.layer.pipe(
+  Layer.provideMerge(BotRuntime.layer.pipe(Layer.provide(BotFiles.layer))),
 );

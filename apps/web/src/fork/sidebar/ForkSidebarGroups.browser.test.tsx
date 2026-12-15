@@ -1,21 +1,34 @@
-import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import { minuteTick } from "@t3tools/client-runtime/clock";
 import { sourceControlClientsForEnvironment } from "@t3tools/client-runtime/source-control-clients";
 import type { BotSummary } from "@t3tools/fork-client/bots";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
 import { useEnvironments, useEnvironmentProviders } from "../../state/environments";
+import { useQuietThreadShells } from "../../state/entities";
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
-import { refreshBotListing } from "../bot/botListings";
+import { makeThreadFixture } from "../../test-fixtures";
+import { refreshBotListing, useBotListings } from "../bot/botListings";
 import { forkRequest } from "../forkApiAccess";
 import { useInboxOverviews } from "../inbox/useInboxOverviews";
 import { ForkSidebarGroups, useBotSidebar } from "./ForkSidebarGroups";
 import { SIDEBAR_INBOX_ROWS } from "./sidebarAttention";
 
 vi.mock("../inbox/useInboxOverviews", () => ({ useInboxOverviews: vi.fn() }));
-vi.mock("../bot/botListings", () => ({ refreshBotListing: vi.fn(), useBotListings: () => [] }));
+vi.mock("../bot/botListings", () => ({
+  refreshBotListing: vi.fn(),
+  useBotListings: vi.fn(() => []),
+}));
 vi.mock("../forkApiAccess", () => ({
   forkRequest: vi.fn(),
   subscribeForkEvents: () => () => undefined,
@@ -25,7 +38,7 @@ vi.mock("../../state/session", async (original) => ({
   useEnvironmentsWithScope: (listings: { environmentId: EnvironmentId }[]) =>
     new Set(listings.map(({ environmentId }) => environmentId)),
 }));
-vi.mock("../../state/entities", () => ({ useQuietThreadShells: () => [] }));
+vi.mock("../../state/entities", () => ({ useQuietThreadShells: vi.fn(() => []) }));
 vi.mock("../../state/environments", () => ({
   useEnvironmentProviders: vi.fn(),
   useEnvironments: vi.fn(() => ({ environments: [] })),
@@ -44,6 +57,8 @@ vi.mock("../bot/BotsPage", () => ({
 }));
 
 const environmentId = EnvironmentId.make("sidebar-test");
+const projectId = ProjectId.make("release-project");
+const otherProjectId = ProjectId.make("other-project");
 const bot: BotSummary = {
   id: "bot",
   name: "Release watcher",
@@ -67,8 +82,11 @@ function botPreviewPopup() {
 
 function setup(count = 0) {
   vi.mocked(useEnvironmentProviders).mockReset().mockReturnValue(new Map());
+  vi.mocked(useQuietThreadShells).mockReset().mockReturnValue([]);
+  vi.mocked(useBotListings).mockReset().mockReturnValue([]);
   removeLocalStorageItem("t3code:fork-sidebar-bots-collapsed");
   removeLocalStorageItem("t3code:fork-sidebar-inbox-collapsed");
+  removeLocalStorageItem(`t3code:fork-sidebar-bot-shortcuts-expanded:${environmentId}:${bot.id}`);
   vi.mocked(useInboxOverviews)
     .mockReset()
     .mockReturnValue([
@@ -108,6 +126,263 @@ function setup(count = 0) {
       },
     ]);
 }
+
+function worker(id: string, overrides: Parameters<typeof makeThreadFixture>[0] = {}) {
+  return makeThreadFixture({
+    environmentId,
+    projectId,
+    id: ThreadId.make(id),
+    title: id,
+    runtime: null,
+    ...overrides,
+  });
+}
+
+function botWithWorkers(threads: ReadonlyArray<ReturnType<typeof worker>>) {
+  return {
+    ...bot,
+    managedThreadIds: threads.map(({ id }) => id),
+    shortcuts: threads.map(({ id, projectId }) => ({
+      threadId: id,
+      projectId,
+      itemId: 1,
+      routineId: null,
+      follow: "now",
+      status: "running",
+      itemActive: true,
+      held: false,
+    })),
+  } satisfies BotSummary;
+}
+
+it("keeps grouped, pinned, and currently snoozed workers in the main list and releases workers to search", async () => {
+  setup();
+  const managed = [
+    worker("hidden worker"),
+    worker("pinned worker", { pinnedAt: "2026-01-01T00:00:00Z" }),
+    worker("grouped worker", { group: { id: "group", name: "Saved" } }),
+    worker("snoozed worker", { snoozedUntil: "9999-01-01T00:00:00Z" }),
+    worker("expired snooze", { snoozedUntil: "2000-01-01T00:00:00Z" }),
+  ];
+  const internalWork = worker("internal work");
+  const internalMemory = worker("fork-bot-memory_internal");
+  const ordinary = worker("ordinary thread");
+  const input = [ordinary, ...managed, internalWork, internalMemory];
+  vi.mocked(useBotListings).mockReturnValue([
+    {
+      environmentId,
+      label: "Remote machine",
+      bots: [{ ...botWithWorkers(managed), workThreadId: internalWork.id }],
+    },
+  ]);
+  function ThreadList({ searching }: { readonly searching: boolean }) {
+    const { threads } = useBotSidebar(input, searching);
+    return <p>{threads.map(({ title }) => title).join(", ")}</p>;
+  }
+  await using screen = await render(<ThreadList searching={false} />);
+  await expect
+    .element(
+      screen.getByText("ordinary thread, pinned worker, grouped worker, snoozed worker", {
+        exact: true,
+      }),
+    )
+    .toBeVisible();
+  await screen.rerender(<ThreadList searching />);
+  await expect
+    .element(
+      screen.getByText(
+        "ordinary thread, hidden worker, pinned worker, grouped worker, snoozed worker, expired snooze",
+        { exact: true },
+      ),
+    )
+    .toBeVisible();
+});
+
+it("keeps the shortcut toggle beside the Bot button and restores both preferences after a thread route", async () => {
+  setup();
+  const thread = worker("release-worker", { title: "Release worker" });
+  vi.mocked(useQuietThreadShells).mockReturnValue([thread]);
+  await using screen = await render(
+    <ForkSidebarGroups
+      bots={[{ environmentId, label: "Remote machine", bots: [botWithWorkers([thread])] }]}
+      projectScope={[]}
+    />,
+  );
+  const header = screen.getByRole("button", { name: /^Bots/ });
+  const row = screen.getByRole("button", { name: /^Release watcher(?! shortcuts)/ });
+  const capsule = screen.getByRole("button", {
+    name: "Release watcher shortcuts (1)",
+    exact: true,
+  });
+  const link = screen.getByRole("link", { name: "Release worker" });
+  await expect.element(capsule).toHaveAttribute("aria-expanded", "false");
+  expect(capsule.element().parentElement).toBe(row.element().parentElement);
+  expect(capsule.element().closest("button button")).toBeNull();
+  await capsule.click();
+  await expect.element(link).toBeVisible();
+  expect(link.element().closest("li")?.parentElement?.closest("li")).toBe(
+    row.element().closest("li"),
+  );
+  await userEvent.keyboard("{Enter}");
+  await expect.element(link).not.toBeInTheDocument();
+  await userEvent.keyboard(" ");
+  await expect.element(link).toBeVisible();
+  await header.click();
+  await expect.element(header).toHaveAttribute("aria-expanded", "false");
+  await header.click();
+  await expect.element(link).toBeVisible();
+  await capsule.click();
+  await expect.element(capsule).toHaveAttribute("aria-expanded", "false");
+  expect(screen.router?.state.location.pathname).toBe("/");
+  await header.click();
+  await expect.element(header).toHaveAttribute("aria-expanded", "false");
+
+  await screen.router?.navigate({ to: `/${environmentId}/${thread.id}` });
+  await expect.element(header).toHaveAttribute("aria-expanded", "true");
+  await expect.element(capsule).toHaveAttribute("aria-expanded", "true");
+  await expect.element(link).toHaveAttribute("aria-current", "page");
+  await expect.element(link).toHaveClass("bg-sidebar-row-active");
+  await expect.element(link).toHaveClass("light:ring-1");
+  await screen.router?.navigate({ to: "/" });
+  await expect.element(header).toHaveAttribute("aria-expanded", "false");
+  await header.click();
+  await expect.element(capsule).toHaveAttribute("aria-expanded", "false");
+});
+
+it("moves a managed worker to the Bot shortcuts when its snooze expires", async () => {
+  setup();
+  const snoozed = worker("expiring-snooze", { snoozedUntil: "2026-12-15T10:00:00Z" });
+  const bots = [{ environmentId, label: "Remote machine", bots: [botWithWorkers([snoozed])] }];
+  vi.mocked(useQuietThreadShells).mockReturnValue([snoozed]);
+  vi.mocked(useBotListings).mockReturnValue(bots);
+  let minute = "2026-12-15T09:59";
+  const listeners = new Set<() => void>();
+  const getSnapshot = vi.spyOn(minuteTick, "getSnapshot").mockImplementation(() => minute);
+  const subscribe = vi.spyOn(minuteTick, "subscribe").mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  });
+  const Shelf = () => {
+    const { threads } = useBotSidebar([snoozed], false);
+    return (
+      <>
+        <output aria-label="Main list">{threads.length}</output>
+        <ForkSidebarGroups bots={bots} projectScope={[]} />
+      </>
+    );
+  };
+  try {
+    await using screen = await render(<Shelf />);
+    await expect.element(screen.getByLabelText("Main list")).toHaveTextContent("1");
+    const capsule = screen.getByRole("button", {
+      name: "Release watcher shortcuts (1)",
+      exact: true,
+    });
+    await expect.element(capsule).not.toBeInTheDocument();
+
+    minute = "2026-12-15T10:00";
+    for (const listener of listeners) listener();
+    await expect.element(screen.getByLabelText("Main list")).toHaveTextContent("0");
+    await expect.element(capsule).toBeVisible();
+  } finally {
+    getSnapshot.mockRestore();
+    subscribe.mockRestore();
+  }
+});
+
+it("counts and opens in-scope workers in the preview while flagging blocked work elsewhere", async () => {
+  setup();
+  const local = worker("local-worker", { title: "In-scope worker" });
+  const outside = worker("outside-worker", {
+    projectId: otherProjectId,
+    title: "Out-of-scope worker",
+    hasPendingApprovals: true,
+  });
+  vi.mocked(useQuietThreadShells).mockReturnValue([local, outside]);
+  await using screen = await render(
+    <ForkSidebarGroups
+      bots={[{ environmentId, label: "Remote machine", bots: [botWithWorkers([local, outside])] }]}
+      projectScope={[{ memberProjectRefs: [{ environmentId, projectId }] }]}
+    />,
+  );
+  const row = screen.getByRole("button", { name: /^Release watcher(?! shortcuts)/ });
+  const capsule = screen.getByRole("button", {
+    name: "Release watcher shortcuts (1)",
+    exact: true,
+  });
+  await capsule.click();
+  await expect.element(screen.getByRole("link", { name: "In-scope worker" })).toBeVisible();
+  await expect
+    .element(screen.getByRole("link", { name: "Out-of-scope worker" }))
+    .not.toBeInTheDocument();
+  await capsule.click();
+  await row.hover();
+  await expect.poll(() => botPreviewPopup()).not.toBeNull();
+  const preview = page.elementLocator(botPreviewPopup()!);
+  await expect.element(preview.getByText("Waiting in another project")).toBeVisible();
+  await expect
+    .element(preview.getByRole("link", { name: "Out-of-scope worker" }))
+    .not.toBeInTheDocument();
+  await preview.getByRole("link", { name: "In-scope worker" }).click();
+  await expect
+    .poll(() => screen.router?.state.location.pathname)
+    .toBe(`/${environmentId}/${local.id}`);
+});
+
+it.each([
+  { changes: { hasPendingApprovals: true }, held: false, rowStatus: "Needs you", dot: "needs you" },
+  { changes: { hasPendingUserInput: true }, held: false, rowStatus: "Needs you", dot: "needs you" },
+  { changes: {}, held: true, rowStatus: "Working", dot: "working" },
+  {
+    changes: {},
+    held: false,
+    rowStatus: "Failed",
+    dot: "failed",
+  },
+])(
+  "aggregates worker $dot status into the Bot row and collapsed group",
+  async ({ changes, held, rowStatus, dot }) => {
+    setup();
+    const thread = worker("worker", {
+      ...changes,
+      latestRun:
+        dot === "failed"
+          ? {
+              runId: RunId.make("failed-run"),
+              status: "failed",
+              requestedAt: null,
+              startedAt: null,
+              completedAt: null,
+              assistantMessageId: null,
+            }
+          : null,
+    });
+    vi.mocked(useQuietThreadShells).mockReturnValue([thread]);
+    const listingBot = botWithWorkers([thread]);
+    await using screen = await render(
+      <ForkSidebarGroups
+        bots={[
+          {
+            environmentId,
+            label: "Remote machine",
+            bots: [
+              {
+                ...listingBot,
+                shortcuts: listingBot.shortcuts.map((shortcut) => ({ ...shortcut, held })),
+              },
+            ],
+          },
+        ]}
+        projectScope={[]}
+      />,
+    );
+    const row = screen.getByRole("button", { name: /^Release watcher(?! shortcuts)/ });
+    await expect.element(row.getByText(rowStatus, { exact: true })).toBeVisible();
+    const header = screen.getByRole("button", { name: /^Bots/ });
+    await header.click();
+    await expect.element(header).toHaveAccessibleName(new RegExp(dot));
+  },
+);
 
 it("toggles whole headers and keeps their action buttons independent", async () => {
   setup();
@@ -279,7 +554,7 @@ it("narrows bots and inbox to the environments of the chosen projects", async ()
   await using screen = await render(
     <ForkSidebarGroups
       bots={listings}
-      projectScope={[{ memberProjectRefs: [{ environmentId: other }] }]}
+      projectScope={[{ memberProjectRefs: [{ environmentId: other, projectId }] }]}
     />,
   );
   await expect.element(screen.getByRole("button", { name: /Other bot/ })).toBeVisible();
@@ -304,7 +579,7 @@ it("offers no drag while a project scope hides another environment's bots", asyn
   await using screen = await render(
     <ForkSidebarGroups
       bots={listings}
-      projectScope={[{ memberProjectRefs: [{ environmentId }] }]}
+      projectScope={[{ memberProjectRefs: [{ environmentId, projectId }] }]}
     />,
   );
   await expect.element(screen.getByRole("button", { name: /Second watcher/ })).toBeVisible();
@@ -362,7 +637,7 @@ it("opens a clicked bot and optimistically drags bots across environments", asyn
   await expect.poll(() => dragged.getAttribute("aria-pressed")).toBe("true");
   mouse(document, "mousemove", targetY, 1);
   await expect
-    .poll(() => new DOMMatrixReadOnly(middle.parentElement?.style.transform || undefined).m42)
+    .poll(() => new DOMMatrixReadOnly(middle.closest("li")?.style.transform || undefined).m42)
     .toBeGreaterThan(0);
   mouse(middle, "mouseup", targetY, 0);
   mouse(dragged, "click", targetY, 0);
@@ -420,7 +695,7 @@ it("keeps Forge descriptors when thread search removes the fork groups and clear
       },
     ]);
   function SidebarFixture({ searching }: { readonly searching: boolean }) {
-    const { botListings } = useBotSidebar([]);
+    const { botListings } = useBotSidebar([], searching);
     return searching ? (
       <span>Search results</span>
     ) : (

@@ -94,6 +94,8 @@ const makeTestLayer = (
       },
     ),
   );
+import { BOT_USER_TURN_BUSY } from "../fork/bot/userTurn.ts";
+
 const layerTest = makeTestLayer();
 const liveSessionAdapter: typeof adapter = {
   ...adapter,
@@ -122,6 +124,131 @@ const liveSessionAdapter: typeof adapter = {
     ),
 };
 const layerLiveSessionTest = makeTestLayer(undefined, liveSessionAdapter);
+
+it.effect.each(["queued", "unread-steer"] as const)(
+  "rejects a Bot send when direct user work appears after preflight: %s",
+  (kind) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:bot-yield");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:bot-yield"),
+        threadId,
+        projectId: ProjectId.make("project:bot-yield"),
+        title: "Owned worker",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "system",
+        creationSource: "server",
+      });
+      const afterPreflight = yield* Deferred.make<void>();
+      const sendNow = yield* Deferred.make<void>();
+      const botSend = Effect.gen(function* () {
+        assert.deepEqual((yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs, []);
+        yield* Deferred.succeed(afterPreflight, undefined);
+        yield* Deferred.await(sendNow);
+        return yield* Effect.flip(
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("bot-message"),
+            threadId,
+            messageId: MessageId.make("bot-message"),
+            text: "Bot work",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            deliveryIntent: "auto",
+            yieldToDirectUser: true,
+            createdBy: "system",
+            creationSource: "server",
+          }),
+        );
+      });
+      const botSendFiber = yield* Effect.forkChild(botSend);
+      yield* Deferred.await(afterPreflight);
+      const userMessageId = MessageId.make("direct-user-message");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("direct-user-message"),
+        threadId,
+        messageId: userMessageId,
+        text: "User work",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const expectedMessages = [userMessageId];
+      if (kind === "unread-steer") {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const seeded = yield* orchestrator.getThreadRecords(threadId, ["runs", "messages"]);
+        const run = seeded.runs[0]!;
+        const now = yield* DateTime.now;
+        const steerId = MessageId.make("pending-user-steer");
+        expectedMessages.push(steerId);
+        yield* store.apply({
+          type: "message.updated",
+          id: EventId.make("message:pending-steer"),
+          occurredAt: now,
+          threadId,
+          payload: { ...seeded.messages[0]!, id: steerId, text: "Unread steer", runId: run.id },
+        });
+        yield* store.apply({
+          type: "turn-item.updated",
+          id: EventId.make("item:pending-steer"),
+          occurredAt: now,
+          threadId,
+          payload: {
+            type: "user_message",
+            id: TurnItemId.make("turn-item:pending-steer"),
+            threadId,
+            runId: run.id,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "pending",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            messageId: steerId,
+            inputIntent: "steer",
+            text: "Unread steer",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        yield* store.apply({
+          type: "run.updated",
+          id: EventId.make("run:steer-ended"),
+          occurredAt: now,
+          threadId,
+          payload: { ...run, status: "completed", completedAt: now },
+        });
+      }
+      yield* Deferred.succeed(sendNow, undefined);
+      const refused = yield* Fiber.join(botSendFiber);
+      assert.instanceOf(refused, Orchestrator.OrchestratorCommandRejectedError);
+      if (refused._tag === "OrchestratorCommandRejectedError")
+        assert.equal(refused.cause, BOT_USER_TURN_BUSY);
+      const projection = yield* orchestrator.getThreadRecords(threadId, ["runs", "messages"]);
+      assert.deepEqual(
+        projection.messages.map(({ id }) => id).toSorted(),
+        expectedMessages.toSorted(),
+      );
+      assert.deepEqual(
+        projection.runs.map(({ userMessageId }) => userMessageId),
+        [userMessageId],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect.each(
   (["provider.switch", "thread.model-selection.set"] as const).flatMap((type) =>

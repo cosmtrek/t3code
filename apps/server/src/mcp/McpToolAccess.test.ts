@@ -25,12 +25,18 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as ServerConfig from "../config.ts";
+import * as BotFiles from "../fork/bot/BotFiles.ts";
+import * as BotRuntime from "../fork/bot/BotRuntime.ts";
+import { layer as botThreadAccessLayer } from "../fork/bot/threadAccess.ts";
+import * as SpawnGroup from "./spawnGroup.ts";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -727,6 +733,104 @@ it.effect("waits for the run of a turn that the agent started on its own", () =>
   }).pipe(
     Effect.provide(ProviderContinuationRequests.layer.pipe(Layer.provideMerge(probeServer()))),
   ),
+);
+
+const BotGuardToolkit = Toolkit.make(
+  Tool.make("t3_thread_launch", linkedProbe),
+  Tool.make("create_threads", probe).annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenFromOutsideClients,
+  ),
+  Tool.make("delegate_task", probe).annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenFromOutsideClients,
+  ),
+);
+
+it.effect(
+  "refuses Bot callers before local or remote top-level creation and leaves delegation available",
+  () =>
+    Effect.gen(function* () {
+      const work = ThreadId.make("bot-work");
+      const memory = ThreadId.make("bot-memory");
+      const worker = ThreadId.make("bot-worker");
+      const graduated = ThreadId.make("bot-graduated");
+      const botId = "bot";
+      const threadLayer = Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (threadId) =>
+          Effect.succeed({
+            ...liveThreadShell(threadId),
+            ...(threadId === graduated ? { group: { id: "user-group", name: "User group" } } : {}),
+          }),
+      });
+      const registeredBotThreads = Layer.effectDiscard(
+        Effect.gen(function* () {
+          const runtime = yield* BotRuntime.BotRuntime;
+          runtime.workThreads.set(work, botId);
+          runtime.memoryThreads.set(memory, botId);
+          runtime.ownedThreads.set(worker, botId);
+          runtime.ownedThreads.set(graduated, botId);
+        }),
+      );
+      const accessLayer = Layer.merge(botThreadAccessLayer, registeredBotThreads).pipe(
+        Layer.provide(BotRuntime.layer),
+        Layer.provide(BotFiles.layer),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-bot-guard-" })),
+        Layer.provide(NodeServices.layer),
+      );
+      const local: string[] = [];
+      const onTarget: string[] = [];
+      const delegated: string[] = [];
+      const createLocally = () => Effect.sync(() => ({ ran: (local.push("new thread"), "here") }));
+      const registration = McpHttpServer.toolkitRegistration(
+        BotGuardToolkit,
+        McpToolAccess.toLayer(BotGuardToolkit, {
+          t3_thread_launch: McpToolAccess.startsThreads((input) => input, createLocally, "stamped"),
+          create_threads: McpToolAccess.actsAsCaller(createLocally),
+          delegate_task: McpToolAccess.actsAsCaller(() =>
+            Effect.sync(() => ({ ran: (delegated.push("child task"), "delegated") })),
+          ),
+        }),
+      ).pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(accessLayer),
+        Layer.provideMerge(threadLayer),
+        Layer.provide(
+          Layer.mock(PeerForwarding.PeerForwarding)({
+            call: (_scope, _tool, environmentId) =>
+              Effect.sync(() => {
+                onTarget.push(environmentId);
+                return { ran: "remote" } as never;
+              }),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        for (const threadId of [work, memory, worker]) {
+          const scope = { ...threadCaller(threadId), threadGroups: true };
+          expect(yield* call("t3_thread_launch", scope)).toBe("invalid_request");
+          expect(yield* call("t3_thread_launch", scope, { environmentId: box })).toBe(
+            "invalid_request",
+          );
+          expect(yield* call("create_threads", scope)).toBe("invalid_request");
+          expect(yield* call("delegate_task", scope)).toBe("delegated");
+          yield* SpawnGroup.groupSpawnedThread(scope, threads, threadId, () =>
+            Effect.die("SpawnGroup tried to add a hidden Bot thread"),
+          );
+        }
+        expect(local).toEqual([]);
+        expect(onTarget).toEqual([]);
+        expect(delegated).toEqual(["child task", "child task", "child task"]);
+        expect(yield* call("t3_thread_launch", threadCaller(graduated))).toBe("here");
+        expect(
+          yield* call("t3_thread_launch", threadCaller(graduated), { environmentId: box }),
+        ).toBe("remote");
+        expect(onTarget).toEqual([box]);
+        expect(local).toEqual(["new thread"]);
+      }).pipe(Effect.provide(registration));
+    }),
 );
 
 it.effect("refuses to build a thread-bound tool that outside clients would be offered", () =>

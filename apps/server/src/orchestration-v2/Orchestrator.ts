@@ -297,6 +297,8 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
+import { BOT_USER_TURN_BUSY, hasPendingDirectUserTurn } from "../fork/bot/userTurn.ts";
+
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
 );
@@ -519,7 +521,10 @@ type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run
   readonly allowAlreadySettled?: true;
 };
 type DispatchCommand =
-  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
+  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" | "message.dispatch" }>
+  | (Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }> & {
+      readonly yieldToDirectUser?: true;
+    })
   | RunInterruptCommand;
 
 export interface OrchestratorV2DispatchResult {
@@ -19966,6 +19971,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getThreadShell(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       if (shell !== null) yield* refuseAboveDispatchModeLimit(command, threadId, shell);
+    }
+
+    // Both reads and the send run under the thread's dispatch lock. Check before draining its queue.
+    if (command.type === "message.dispatch" && command.yieldToDirectUser === true) {
+      const pending = yield* hasPendingDirectUserTurn((fields, filter) =>
+        projectionStore.getThreadRecords(command.threadId, fields, filter),
+      ).pipe(mapDispatchError(command));
+      if (pending) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: BOT_USER_TURN_BUSY,
+        });
+      }
     }
 
     // The run-end release can lag behind a new send; start the queue first so the send waits behind it.
