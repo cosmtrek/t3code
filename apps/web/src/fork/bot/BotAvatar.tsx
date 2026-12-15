@@ -12,8 +12,9 @@ export function BotAvatar({
     <span
       aria-hidden
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-full bg-primary/15 font-bold text-primary",
-        size === "sm" ? "size-4 text-3xs" : "size-6 text-xs",
+        "flex shrink-0 items-center justify-center bg-foreground/[0.07] font-semibold text-foreground/80",
+        // oxlint-disable-next-line shadcn/no-arbitrary-values -- The compact bot avatar uses a fixed four-pixel radius.
+        size === "sm" ? "size-4 rounded-[4px] text-3xs" : "size-6 rounded-md text-xs",
       )}
     >
       {botInitial(name)}

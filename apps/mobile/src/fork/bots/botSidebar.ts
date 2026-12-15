@@ -49,6 +49,7 @@ type ShortcutShell =
 export type BotSidebarShortcut<Shell> = {
   readonly shell: Shell;
   readonly status: BotShortcut["status"];
+  readonly request: BotShortcut["request"];
   readonly selected: boolean;
 };
 
@@ -78,16 +79,21 @@ export function botSidebarState<Shell extends ShortcutShell, Blocked extends str
       const shell = input.shells.get(key);
       return shell === undefined
         ? []
-        : [{ shell, status: shortcut.status, selected: key === input.selectedThreadKey }];
+        : [
+            {
+              shell,
+              status: shortcut.status,
+              request: shortcut.request,
+              selected: key === input.selectedThreadKey,
+            },
+          ];
     });
+    const workBlocked = workShell === undefined ? null : input.blocked(workShell);
     return {
       listing,
       bot,
-      status: botRowStatus(
-        bot,
-        workShell === undefined ? null : input.blocked(workShell),
-        shortcuts,
-      ),
+      workBlocked,
+      status: botRowStatus(bot, workBlocked, shortcuts),
       shortcutRows,
       revealShortcuts: shortcutRows.some((shortcut) => shortcut.selected),
     };
