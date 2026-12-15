@@ -15,13 +15,14 @@ import {
   ProjectId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   ProviderInstanceId,
+  RunId,
   ThreadId,
   type ChatAttachment,
   type OrchestrationV2AppThread,
   type OrchestrationV2RunStatus,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import { groupBotChat } from "@t3tools/fork-client/bots";
+import { groupBotChat, partitionBotWorkspace } from "@t3tools/fork-client/bots";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -45,7 +46,10 @@ import {
   parseThreadSegmentFromAttachmentId,
   resolveAttachmentPath,
 } from "../../attachmentStore.ts";
-import { OrchestratorProjectionError } from "../../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorCommandRejectedError,
+  OrchestratorProjectionError,
+} from "../../orchestration-v2/Orchestrator.ts";
 import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessions from "../../orchestration-v2/ProviderSessionManager.ts";
@@ -110,10 +114,18 @@ const httpFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 const MODEL = { instanceId: "claudeAgent", model: "claude-haiku-5-5" };
 const SCRATCH = ProjectId.make("scratch");
 
+import { BOT_USER_TURN_BUSY, hasPendingDirectUserTurn } from "./userTurn.ts";
+
 interface Shell {
   readonly latestRunId: string;
+  readonly projectId?: ProjectId;
+  readonly pendingGuestMessageCount?: number;
   readonly status: string;
   readonly title?: string;
+  readonly archived?: boolean;
+  readonly deleted?: boolean;
+  readonly settledOverride?: "settled" | "active";
+  readonly group?: OrchestrationV2AppThread["group"];
   readonly pendingBackgroundTasks?: ReadonlyArray<{
     readonly taskId: string;
     readonly kind: string;
@@ -140,6 +152,12 @@ interface Harness {
   readonly runMessages: Map<string, string>;
   beforeDelivery?: Effect.Effect<void>;
   beforeLaunch?: Effect.Effect<void>;
+  beforeOwnedSend?: (
+    input: ThreadManagement.ThreadManagementSendInput,
+  ) => Effect.Effect<
+    void | ThreadManagement.ThreadManagementSendResult,
+    OrchestratorCommandRejectedError
+  >;
   /** Every packet the bot was sent, launch or send, in order. */
   readonly packets: string[];
   readonly packetAttachments: Array<ReadonlyArray<ChatAttachment>>;
@@ -158,8 +176,18 @@ interface Harness {
   >;
   /** Thread shells, as reconcile reads them after a restart. */
   readonly shells: Map<string, Shell>;
-  /** Messages typed with the user role in a thread, for the takeover check. */
+  /** Messages with the user role in a thread. */
   readonly userMessages: Map<string, Array<UserMessage>>;
+  readonly steerItems: Map<
+    string,
+    Array<{
+      messageId: string;
+      runId: string;
+      type: "user_message";
+      status: "pending" | "completed";
+      inputIntent: "steer" | "promoted_queued_to_steer";
+    }>
+  >;
   /** The runtime mode of each launch, and each later switch of one, in order. */
   readonly modes: string[];
   /** Each thread's runtime mode, as its shell reads. */
@@ -180,11 +208,14 @@ interface Harness {
   /** Projects `thread start` may name, and whether each worker launch saw its thread owned. */
   readonly projects: Array<{ id: string; title: string; workspaceRoot: string }>;
   readonly ownedAtLaunch: boolean[];
+  readonly workAtLaunch: ReadonlyArray<string | undefined>;
+  readonly clearedGroups: ReadonlyArray<OrchestrationV2AppThread["group"]>;
   readonly unavailableThreadRecords: Set<string>;
   readonly layer: Layer.Layer<HarnessServices>;
 }
 
 interface UserMessage {
+  readonly runId?: string | null;
   readonly id?: string;
   readonly text?: string;
   readonly attachments?: ReadonlyArray<ChatAttachment>;
@@ -295,8 +326,11 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
     const pages: Harness["pages"] = new Map();
     const shells = new Map<string, Shell>();
     const userMessages = new Map<string, Array<UserMessage>>();
+    const steerItems: Harness["steerItems"] = new Map();
     const projects: Harness["projects"] = [];
     const ownedAtLaunch: boolean[] = [];
+    const workAtLaunch: Array<string | undefined> = [];
+    const clearedGroups: Array<OrchestrationV2AppThread["group"]> = [];
     const modes: string[] = [];
     const threadModes = new Map<string, string>();
     const models: unknown[] = [];
@@ -328,8 +362,13 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
             schemaVersion: ProjectionStore.ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
             snapshotSequence: 0,
             threads: (options?.threadIds ?? []).flatMap((id) => {
-              const title = shells.get(id)?.title;
-              return title === undefined ? [] : [{ id, title } as never];
+              const shell = shells.get(id);
+              return shell === undefined ||
+                shell.archived ||
+                shell.deleted ||
+                (options?.unsettledOnly && shell.settledOverride === "settled")
+                ? []
+                : [{ id, ...shell } as never];
             }),
             archivedThreads: [],
           }),
@@ -341,29 +380,40 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
             modes.push(command.runtimeMode);
             threadModes.set(command.threadId, command.runtimeMode);
           }
+          if (command.type === "thread.group.set") {
+            const shell = shells.get(command.threadId)!;
+            expect(command.expectedGroup).toEqual(shell.group);
+            clearedGroups.push(command.expectedGroup);
+            shells.set(command.threadId, { ...shell, group: command.group });
+          }
           if (command.type === "thread.stop") stoppedThreads.push(command.threadId);
           if (command.type === "thread.delete") {
             deletedThreads.push(command.threadId);
           }
           return Effect.succeed({} as never);
         },
-        sendToThread: (input) => {
+        sendToThread: Effect.fnUntraced(function* (input) {
+          if (input.yieldToDirectUser && h.beforeOwnedSend) {
+            const override = yield* h.beforeOwnedSend(input);
+            if (override !== undefined) return override;
+          }
           // No turn is ever mid-provider-turn here, so a steer lands in the queue as T3 would.
           if (input.mode === "steer") {
             steeredMessages.push(input.text);
             steeredAttachments.push(input.attachments);
-            return Effect.succeed({ delivery: h.steerDelivery, run: { id: "steer" } } as never);
+            return { delivery: h.steerDelivery, run: { id: "steer" } } as never;
           }
           packets.push(input.text);
           packetAttachments.push(input.attachments);
           sends.push({ mode: input.mode, freshContext: input.freshContext === true });
           const runId = nextRun(input.threadId);
           runMessages.set(runId, input.messageId);
-          return Effect.succeed({
+          return {
             delivery: "queued",
             run: { id: runId },
-          } as never);
-        },
+            message: { attachments: input.attachments },
+          } as never;
+        }),
         interruptThread: ({ runId }) => {
           runStatus.set(runId!, "interrupted");
           return Effect.succeed({ type: "interrupt_requested" } as never);
@@ -396,60 +446,78 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
                   cause: "Temporary database read error",
                 }),
               )
-            : Effect.succeed({
-                thread: { activeProviderThreadId: "pt" },
-                providerTurns: usage.has(input.threadId)
-                  ? [
-                      {
-                        providerThreadId: "pt",
-                        tokenUsage: {
-                          ...usage.get(input.threadId),
-                          updatedAt: "2026-01-01T00:00:00Z",
+            : shells.get(input.threadId)?.projectId !== undefined &&
+                shells.get(input.threadId)?.projectId !== input.projectId
+              ? Effect.fail(new ThreadManagement.ThreadManagementThreadNotFoundError(input))
+              : Effect.succeed({
+                  thread: { activeProviderThreadId: "pt" },
+                  providerTurns: usage.has(input.threadId)
+                    ? [
+                        {
+                          providerThreadId: "pt",
+                          tokenUsage: {
+                            ...usage.get(input.threadId),
+                            updatedAt: "2026-01-01T00:00:00Z",
+                          },
                         },
-                      },
-                    ]
-                  : [],
-                runs: (
-                  filter?.runIds ??
-                  runs.filter((run) => run.threadId === input.threadId).map((run) => run.runId)
-                ).flatMap((id) =>
-                  runStatus.has(id)
-                    ? [{ id, status: runStatus.get(id), userMessageId: runMessages.get(id) }]
+                      ]
                     : [],
-                ),
-                messages:
-                  filter?.messageRoles?.length === 1 && filter.messageRoles[0] === "assistant"
-                    ? (
-                        filter.messageRunIds ??
-                        h.runs
-                          .filter(({ threadId }) => threadId === input.threadId)
-                          .map(({ runId }) => runId)
-                      ).flatMap((id, index) =>
-                        replies.has(id)
-                          ? [{ text: replies.get(id), createdAt: DateTime.makeUnsafe(index) }]
-                          : [],
-                      )
-                    : (userMessages.get(input.threadId) ?? []),
-                turnItems: (pages.get(filter?.turnItemRunId ?? "") ?? []).map((shown, ordinal) =>
-                  typeof shown === "string"
-                    ? {
-                        id: `sent-${ordinal}`,
-                        ordinal,
-                        type: "dynamic_tool",
-                        status: "completed",
-                        toolName: "mcp__t3-code__send_to_user",
-                        output: { sentMessage: shown },
-                      }
-                    : {
-                        id: `page-${ordinal}`,
-                        ordinal,
-                        type: "dynamic_tool",
-                        status: "completed",
-                        toolName: "mcp__t3-code__html_render",
-                        output: { structuredContent: { htmlRender: shown }, content: [] },
-                      },
-                ),
-              } as never),
+                  runs: (
+                    filter?.runIds ??
+                    runs.filter((run) => run.threadId === input.threadId).map((run) => run.runId)
+                  ).flatMap((id) =>
+                    runStatus.has(id)
+                      ? [{ id, status: runStatus.get(id), userMessageId: runMessages.get(id) }]
+                      : [],
+                  ),
+                  messages:
+                    filter?.messageRoles?.length === 1 && filter.messageRoles[0] === "assistant"
+                      ? (
+                          filter.messageRunIds ??
+                          h.runs
+                            .filter(({ threadId }) => threadId === input.threadId)
+                            .map(({ runId }) => runId)
+                        ).flatMap((id, index) =>
+                          replies.has(id)
+                            ? [{ text: replies.get(id), createdAt: DateTime.makeUnsafe(index) }]
+                            : [],
+                        )
+                      : (userMessages.get(input.threadId) ?? [])
+                          .filter(
+                            (message) =>
+                              filter?.messageRunIds === undefined ||
+                              (message.runId != null &&
+                                filter.messageRunIds.includes(RunId.make(message.runId))),
+                          )
+                          .map((message, index) => ({
+                            id: `user-${index}`,
+                            role: "user",
+                            text: "",
+                            attachments: [],
+                            ...message,
+                          })),
+                  turnItems: filter?.turnItemTypes?.includes("user_message")
+                    ? (steerItems.get(input.threadId) ?? [])
+                    : (pages.get(filter?.turnItemRunId ?? "") ?? []).map((shown, ordinal) =>
+                        typeof shown === "string"
+                          ? {
+                              id: `sent-${ordinal}`,
+                              ordinal,
+                              type: "dynamic_tool",
+                              status: "completed",
+                              toolName: "mcp__t3-code__send_to_user",
+                              output: { sentMessage: shown },
+                            }
+                          : {
+                              id: `page-${ordinal}`,
+                              ordinal,
+                              type: "dynamic_tool",
+                              status: "completed",
+                              toolName: "mcp__t3-code__html_render",
+                              output: { structuredContent: { htmlRender: shown }, content: [] },
+                            },
+                      ),
+                } as never),
       }),
       Layer.mock(ProviderSessions.ProviderSessionManagerV2)({
         get: () =>
@@ -466,7 +534,10 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
       Layer.mock(ThreadLaunch.ThreadLaunchService)({
         launch: (input) =>
           Effect.gen(function* () {
-            if (input.projectId === SCRATCH && h.beforeLaunch) yield* h.beforeLaunch;
+            if (input.projectId === SCRATCH && !runtime.memoryThreads.has(input.threadId!)) {
+              workAtLaunch.push(runtime.workThreads.get(input.threadId!));
+              if (h.beforeLaunch) yield* h.beforeLaunch;
+            }
             if (input.projectId !== SCRATCH) {
               ownedAtLaunch.push(runtime.ownedThreads.has(input.threadId!));
               if (input.initialMessage?.text.endsWith("\n\nfail"))
@@ -537,6 +608,7 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
       pages,
       shells,
       userMessages,
+      steerItems,
       steerDelivery: "queued",
       sends,
       titles,
@@ -544,6 +616,8 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
       usage,
       projects,
       ownedAtLaunch,
+      workAtLaunch,
+      clearedGroups,
       modes,
       threadModes,
       models,
@@ -660,7 +734,7 @@ const withChat = <E>(
   );
 
 describe("bot workspace", () => {
-  it.effect("shows owned active, unsettled threads using current T3 state and titles", () =>
+  it.effect("shows all unarchived owned threads using current T3 state and titles", () =>
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
@@ -742,6 +816,28 @@ describe("bot workspace", () => {
         ).toEqual([
           ["running", "T3 running", "running"],
           ["finished", "T3 finished", "completed"],
+          ["timestamp", "T3 timestamp", "completed"],
+          ["override", "T3 override", "completed"],
+        ]);
+        expect(
+          before.threads.filter((thread) => thread.settled).map((thread) => thread.threadId),
+        ).toEqual(["timestamp", "override"]);
+        expect(
+          partitionBotWorkspace(before).done.map(
+            (card) => card.kind === "thread" && card.thread.threadId,
+          ),
+        ).toEqual(expect.arrayContaining(["timestamp", "override"]));
+        const listed = yield* h.bot.listBots().pipe(
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            ...management,
+            getShellSnapshot: (options) => projections.getShellSnapshot(options).pipe(Effect.orDie),
+          }),
+        );
+        expect(listed.bots[0]?.managedThreadIds).toEqual([
+          "override",
+          "timestamp",
+          "finished",
+          "running",
         ]);
 
         const archived = yield* projections.getThread(ThreadId.make("archived"));
@@ -765,6 +861,7 @@ describe("bot workspace", () => {
           "finished",
           "archived",
           "timestamp",
+          "override",
         ]);
         expect((yield* store.listThreads(botId)).map((thread) => thread.threadId)).toEqual([
           "running",
@@ -782,9 +879,14 @@ describe("bot workspace", () => {
               Effect.fail(new OrchestratorProjectionError({ threadId: archived.id })),
           }),
         );
-        expect(fallback.threads).toEqual(
-          (yield* store.listThreads(botId)).map((thread) => ({ ...thread, title: null })),
+        expect(fallback.threads).toMatchObject(
+          (yield* store.listThreads(botId)).map(({ threadId }) => ({
+            threadId,
+            title: null,
+            takenOver: false,
+          })),
         );
+        expect(fallback.threads[0]).not.toHaveProperty("heldUserInput");
       }).pipe(
         Effect.provide(
           ProjectionStore.layer.pipe(
@@ -795,9 +897,192 @@ describe("bot workspace", () => {
       ),
     ),
   );
+  it.effect(
+    "keeps qualified failures until a newer firing succeeds, with no per-worker reads",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const store = h.runtime.existingStore()!;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const at = "2026-11-28T00:00:00Z";
+          const routineId = yield* store.addRoutine(botId, {
+            title: "Routine",
+            prompt: "Check it",
+            schedule: { type: "every", minutes: 60 },
+            nextDueAt: null,
+          });
+          const add = Effect.fnUntraced(function* (threadId: string, status: string) {
+            yield* store.addThread({
+              threadId,
+              botId,
+              projectId: "p",
+              itemId: null,
+              routineId,
+              follow: "routine",
+              createdAt: at,
+            });
+            h.runtime.ownedThreads.set(threadId, botId);
+            h.shells.set(threadId, { latestRunId: `${threadId}-run`, status });
+          });
+          const emitResult = (
+            threadId: string,
+            runId: string,
+            status: string,
+            messageId: string,
+          ) => {
+            h.shells.set(threadId, { latestRunId: runId, status });
+            return followThreads(
+              Stream.make({
+                type: "run.updated",
+                threadId,
+                payload: { id: runId, status, userMessageId: messageId },
+              } as never),
+            );
+          };
+          const ids = Effect.map(h.bot.listBots(), ({ bots }) =>
+            bots[0]?.shortcuts?.map(({ threadId }) => threadId),
+          );
+          for (const threadId of ["failed", "same-firing", "later"])
+            yield* add(threadId, "completed");
+          for (const id of ["firing-one", "firing-two"]) {
+            yield* store.addChat({
+              id,
+              botId,
+              role: "event",
+              text: "Routine fired",
+              createdAt: at,
+            });
+          }
+          yield* store.recordRoutineWorkerMessage("failed", "failed-root", "firing-one");
+          yield* store.recordRoutineWorkerMessage("same-firing", "other-root", "firing-one");
+          yield* emitResult("failed", "failure", "failed", "failed-root");
+          yield* emitResult("same-firing", "sibling", "completed", "other-root");
+          expect(yield* ids).toEqual(["failed"]);
+
+          h.userMessages.set("later", [
+            {
+              id: "manual",
+              runId: "manual-run",
+              createdBy: "user",
+              createdAt: DateTime.makeUnsafe(at),
+            },
+          ]);
+          yield* emitResult("later", "manual-run", "completed", "manual");
+          expect(yield* ids).toEqual(["failed"]);
+
+          for (let i = 0; i < 50; i++) yield* add(`history-${i}`, "completed");
+          const calls: string[] = [];
+          const listed = yield* h.bot.listBots().pipe(
+            Effect.provideService(ThreadManagement.ThreadManagementService, {
+              ...threads,
+              getThreadRecords: (...args) => {
+                calls.push(args[0]);
+                return threads.getThreadRecords(...args);
+              },
+              getProjectThreadRecords: (...args) => {
+                calls.push(args[0].threadId);
+                return threads.getProjectThreadRecords(...args);
+              },
+            }),
+          );
+          expect(listed.bots[0]?.managedThreadIds).toHaveLength(53);
+          expect(calls).toEqual([]);
+
+          yield* store.recordRoutineWorkerMessage("later", "next-root", "firing-two");
+          yield* emitResult("later", "successful-firing", "completed", "next-root");
+          expect(yield* ids).toEqual([]);
+          yield* emitResult("later", "next-manual", "running", "next-manual-root");
+          expect(yield* ids).toEqual(["later"]);
+          expect((yield* h.bot.listBots()).bots[0]?.managedThreadIds).toContain("failed");
+        }),
+      ),
+  );
+
+  it.effect("invalidates listings and Workspace after each worker lifecycle event", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const at = "2026-11-28T00:00:00Z";
+        const itemId = yield* store.addItem(botId, { title: "Open", note: "" }, at);
+        yield* store.addThread({
+          threadId: "worker",
+          botId,
+          projectId: "p",
+          itemId,
+          follow: "now",
+          createdAt: at,
+        });
+        h.runtime.ownedThreads.set("worker", botId);
+        const published: BotEvent[] = [];
+        const unsubscribe = h.runtime.subscribe((event) => published.push(event));
+        const transitions = [
+          ["thread.archived", { archived: true }, [], []],
+          ["thread.unarchived", {}, ["worker"], ["worker"]],
+          ["thread.settled", { settledOverride: "settled" }, ["worker"], []],
+          ["thread.unsettled", { settledOverride: "active" }, ["worker"], ["worker"]],
+          ["thread.deleted", { deleted: true }, [], []],
+        ] as const;
+        yield* followThreads(
+          Stream.fromIterable(transitions).pipe(
+            Stream.flatMap(([type, shape, managedThreadIds, expectedShortcuts]) =>
+              Stream.concat(
+                Stream.fromEffect(
+                  Effect.sync(() => {
+                    h.shells.set("worker", { latestRunId: "run", status: "completed", ...shape });
+                    return { type, threadId: "worker" } as never;
+                  }),
+                ),
+                Stream.fromEffect(
+                  Effect.gen(function* () {
+                    const summary = (yield* h.bot.listBots()).bots[0]!;
+                    expect(summary.managedThreadIds).toEqual(managedThreadIds);
+                    expect(summary.shortcuts?.map(({ threadId }) => threadId)).toEqual(
+                      expectedShortcuts,
+                    );
+                    expect(
+                      (yield* h.bot.readWorkspace(botId)).threads.map(({ threadId }) => threadId),
+                    ).toEqual(managedThreadIds);
+                  }),
+                ).pipe(Stream.drain),
+              ),
+            ),
+          ),
+        );
+        unsubscribe();
+        expect(published).toEqual(transitions.map(() => ({ type: "bots", botId })));
+      }),
+    ),
+  );
 });
 
 describe("bot creation", () => {
+  it.effect(
+    "registers the work thread before launch, rolls back failed starts, and clears an old group",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          h.beforeLaunch = Effect.die("simulated launch defect");
+          yield* h.sendAndDrain({ botId, text: "Start" });
+          expect(h.runs).toHaveLength(0);
+          expect(h.workAtLaunch).toEqual([botId]);
+          expect(h.runtime.workThreads.size).toBe(0);
+          delete h.beforeLaunch;
+          yield* h.sendAndDrain({ botId, text: "Try again" });
+          const { threadId, runId } = h.runs[0]!;
+          const group = { id: "old-bot-group", name: "Bot (bot)" };
+          h.shells.set(threadId, { latestRunId: runId, status: "running", group });
+          yield* h.bot.finishRun(botId, runId, "completed");
+          expect(h.clearedGroups).toEqual([group]);
+          expect(h.shells.get(threadId)?.group).toBeNull();
+          yield* h.sendAndDrain({ botId, text: "Again" });
+          expect(h.clearedGroups).toEqual([group]);
+        }),
+      ),
+  );
+
   it.effect("starts a turn with the brief as its first chat message", () =>
     withHarness((h) =>
       Effect.gen(function* () {
@@ -1944,7 +2229,13 @@ describe("bot turns", () => {
           const routineB = yield* addRoutine("Routine B");
           const itemId = yield* store.addItem(botId, { title: "Item", note: "" }, "t0");
           const tool = (...argv: string[]) => h.bot.runTool({ bot: botId, argv, stdin: "" });
-          const emitRun = (threadId: string, runId: string, status: string, reply?: string) =>
+          const emitRun = (
+            threadId: string,
+            runId: string,
+            status: string,
+            reply?: string,
+            continues?: string,
+          ) =>
             Effect.gen(function* () {
               if (reply !== undefined) h.replies.set(runId, reply);
               h.shells.set(threadId, { latestRunId: runId, title: "Worker", status });
@@ -1952,7 +2243,7 @@ describe("bot turns", () => {
                 Stream.make({
                   type: "run.updated",
                   threadId,
-                  payload: { id: runId, status },
+                  payload: { id: runId, status, restartContinuationOfRunId: continues },
                 } as never),
               );
             });
@@ -2092,16 +2383,12 @@ describe("bot turns", () => {
             status: "completed",
           });
 
-          // S2: `handBack` clears stale routine attribution on the thread.
-          yield* store.updateThread(activeWorker.threadId, { takenOver: true }, "t2");
+          const beforeHandback = yield* store.getThread(activeWorker.threadId);
+          const sentBeforeHandback = h.runs.length;
           yield* h.bot.handBack({ botId, threadId: activeWorker.threadId });
-          expect(yield* store.getThread(activeWorker.threadId)).toMatchObject({
-            takenOver: false,
-            routineMessageId: null,
-          });
-          const handBackRun = h.runs.at(-1)!.runId;
-          h.replies.set(handBackRun, Bots.NO_REPLY);
-          yield* h.bot.finishRun(botId, handBackRun, "completed");
+          yield* h.bot.handBack({ botId, threadId: activeWorker.threadId });
+          expect(yield* store.getThread(activeWorker.threadId)).toEqual(beforeHandback);
+          expect(h.runs).toHaveLength(sentBeforeHandback);
 
           // R6: A failed non-routine waking event replayed alongside a routine wakeup still keeps
           // the reply in main chat even though `wakes` was cleared to 0 on retry.
@@ -2173,6 +2460,7 @@ describe("bot turns", () => {
             "held-continuation-run",
             "completed",
             "## Report\nNothing new.",
+            heldWorkerRun.runId,
           );
           const heldWakeRun = h.runs.at(-1)!.runId;
           h.replies.set(heldWakeRun, Bots.NO_REPLY);
@@ -2367,8 +2655,12 @@ describe("bot turns", () => {
             });
             h.runtime.ownedThreads.set(threadId, botId);
           }
-          const run = (threadId: string, id: string, status: string) =>
-            ({ type: "run.updated", threadId, payload: { id, status } }) as never;
+          const run = (threadId: string, id: string, status: string, continues?: string) =>
+            ({
+              type: "run.updated",
+              threadId,
+              payload: { id, status, restartContinuationOfRunId: continues },
+            }) as never;
           const deploy = {
             taskId: "deploy",
             kind: "command",
@@ -2398,7 +2690,7 @@ describe("bot turns", () => {
           expect(yield* statusOf("t-wait")).toBe("running");
           h.shells.set("t-wait", { latestRunId: "r2", status: "completed" });
           h.replies.set("r2", "Deployed.");
-          yield* followThreads(Stream.make(run("t-wait", "r2", "completed")));
+          yield* followThreads(Stream.make(run("t-wait", "r2", "completed", "r1")));
           expect(yield* statusOf("t-wait")).toBe("completed");
           expect(h.runs).toHaveLength(1);
           expect(h.packets[0]).toContain(
@@ -4097,7 +4389,7 @@ describe("bot turns", () => {
   );
 
   it.effect(
-    "reports what its thread did while the server was down once, and leaves a thread the user took over until handed back",
+    "reports what changed while the server was down and yields only while a user turn is active",
     () =>
       withHarness((h) =>
         Effect.gen(function* () {
@@ -4120,125 +4412,561 @@ describe("bot turns", () => {
           expect(h.runs).toHaveLength(1);
           expect(h.packets[0]).toContain("Thread t-down failed");
 
-          // The user types in a bot's thread: it is theirs, and its end wakes nobody.
-          h.userMessages.set("t-taken", [{ createdBy: "user", createdAt: DateTime.makeUnsafe(0) }]);
+          yield* h.bot.finishRun(botId, h.runs[0]!.runId, "completed");
+          yield* store.updateThread("t-taken", { takenOver: true }, "t0");
+          h.runs.push({ threadId: "t-taken", runId: "r2" });
+          h.userMessages.set("t-taken", [
+            {
+              createdBy: "user",
+              runId: "r2",
+              text: "Please also check the migration",
+              createdAt: DateTime.makeUnsafe(0),
+            },
+          ]);
           const run = (status: string) =>
             ({ type: "run.updated", threadId: "t-taken", payload: { id: "r2", status } }) as never;
-          h.replies.set("r2", "This reply belongs to the user");
-          yield* followThreads(Stream.make(run("running"), run("failed")));
-          expect((yield* store.getThread("t-taken"))?.takenOver).toBe(true);
-          expect((yield* store.memoryBatch(botId, 0)).inputs).toEqual([]);
-          expect((yield* store.queued(botId)).map((event) => event.text)).toEqual([
-            expect.stringContaining("The user took over thread t-taken"),
-          ]);
-          const refused = yield* httpFailure(
+          const send = () =>
             h.bot.runTool({
               bot: botId,
               argv: ["thread", "send", "t-taken", "Carry on"],
               stdin: "",
-            }),
-          );
-          expect(refused.detail).toContain("took this thread over");
-
-          yield* h.bot.handBack({ botId, threadId: "t-taken" });
-          expect((yield* store.getThread("t-taken"))?.takenOver).toBe(false);
-          expect((yield* store.queued(botId)).at(-1)).toMatchObject({ wakes: true });
-          expect((yield* store.queued(botId)).at(-1)?.text).toContain("handed thread t-taken back");
+            });
+          for (const status of ["queued", "running"] as const) {
+            h.runStatus.set("r2", status);
+            yield* followThreads(Stream.make(run(status)));
+            expect((yield* httpFailure(send())).detail).toContain(
+              "Wait for it to finish, then use `thread read`",
+            );
+          }
+          h.replies.set("r2", "The migration is safe");
+          h.runStatus.set("r2", "failed");
+          yield* followThreads(Stream.make(run("failed")));
+          expect(h.packets.at(-1)).toContain("The user added a message directly in this thread");
+          expect(h.packets.at(-1)).toContain("Please also check the migration");
+          expect(h.packets.at(-1)).toContain("The migration is safe");
+          expect(yield* send()).toContain("Sent");
         }),
       ),
   );
 
-  it.effect("reopens a done or set-aside item on handback, but not a settled inbox followUp", () =>
+  it.effect(
+    "reopens a done or set-aside item on a direct user run and preserves a settled inbox follow-up",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const store = h.runtime.existingStore()!;
+          const oldAt = "2026-01-01T00:00:00.000Z";
+          const userRun = (threadId: string, status: "running" | "failed") => {
+            const runId = `${threadId}-run`;
+            h.runtime.ownedThreads.set(threadId, botId);
+            h.userMessages.set(threadId, [
+              {
+                runId,
+                createdBy: "user",
+                createdAt: DateTime.makeUnsafe(0),
+                text: "User follow-up",
+              },
+            ]);
+            return followThreads(
+              Stream.make({
+                type: "run.updated",
+                threadId,
+                payload: { id: runId, status },
+              } as never),
+            );
+          };
+
+          const doneItemId = yield* store.addItem(
+            botId,
+            { title: "Done item", note: "finished earlier" },
+            oldAt,
+          );
+          yield* store.updateItem(botId, doneItemId, { status: "done" }, oldAt);
+          yield* store.addThread({
+            threadId: "t-done",
+            botId,
+            projectId: "p",
+            itemId: doneItemId,
+            follow: "attention",
+            createdAt: oldAt,
+          });
+          yield* store.updateThread("t-done", { takenOver: true }, oldAt);
+
+          yield* h.bot.handBack({ botId, threadId: "t-done" });
+          expect(
+            (yield* store.listItems(botId)).find((item) => item.id === doneItemId)?.status,
+          ).toBe("done");
+          yield* userRun("t-done", "running");
+          const reopened = (yield* store.listItems(botId)).find((item) => item.id === doneItemId);
+          expect(reopened).toMatchObject({ status: "open", setAside: false });
+          expect(reopened?.updatedAt).not.toBe(oldAt);
+          expect(h.packets).toHaveLength(0);
+
+          const asideItemId = yield* store.addItem(botId, { title: "Aside item", note: "" }, oldAt);
+          yield* store.setAsideStale("2026-02-01T00:00:00.000Z");
+          expect(
+            (yield* store.listItems(botId)).find((item) => item.id === asideItemId)?.setAside,
+          ).toBe(true);
+          yield* store.addThread({
+            threadId: "t-aside",
+            botId,
+            projectId: "p",
+            itemId: asideItemId,
+            follow: "attention",
+            createdAt: oldAt,
+          });
+          yield* store.updateThread("t-aside", { takenOver: true }, oldAt);
+
+          yield* userRun("t-aside", "running");
+          const reopenedAside = (yield* store.listItems(botId)).find(
+            (item) => item.id === asideItemId,
+          );
+          expect(reopenedAside).toMatchObject({ status: "open", setAside: false });
+          expect(reopenedAside?.updatedAt).not.toBe(oldAt);
+
+          const followUp = {
+            channelId: "example",
+            delegationId: "del-1",
+            conversationId: "conv-1",
+            anchorMessageId: "msg-1",
+            scope: "chain" as const,
+            untilMessageId: null,
+            untilAt: null,
+            linkedThreadIds: [],
+          };
+          const { itemId: followUpItemId } = yield* store.assignFollowUp(
+            botId,
+            followUp,
+            "Inbox follow-up",
+            "",
+            oldAt,
+            () => "assigned",
+          );
+          yield* store.updateItem(botId, followUpItemId, { status: "done" }, oldAt);
+          yield* store.addThread({
+            threadId: "t-followup",
+            botId,
+            projectId: "p",
+            itemId: followUpItemId,
+            follow: "attention",
+            createdAt: oldAt,
+          });
+          yield* store.updateThread("t-followup", { takenOver: true }, oldAt);
+
+          yield* userRun("t-followup", "failed");
+          const settledFollowUp = (yield* store.listItems(botId)).find(
+            (item) => item.id === followUpItemId,
+          );
+          expect(settledFollowUp).toMatchObject({ status: "done", setAside: false });
+          expect(h.packets.at(-1)).toContain("User follow-up");
+        }),
+      ),
+  );
+
+  it.effect("reopens an item on a new steer without reopening it again on replay", () =>
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
         const store = h.runtime.existingStore()!;
-        const oldAt = "2026-01-01T00:00:00.000Z";
-
-        const doneItemId = yield* store.addItem(
-          botId,
-          { title: "Done item", note: "finished earlier" },
-          oldAt,
-        );
-        yield* store.updateItem(botId, doneItemId, { status: "done" }, oldAt);
+        const at = "2026-11-28T00:00:00Z";
+        const itemId = yield* store.addItem(botId, { title: "Item", note: "" }, at);
         yield* store.addThread({
-          threadId: "t-done",
+          threadId: "steered",
           botId,
           projectId: "p",
-          itemId: doneItemId,
-          follow: "attention",
-          createdAt: oldAt,
+          itemId,
+          follow: "routine",
+          createdAt: at,
         });
-        yield* store.updateThread("t-done", { takenOver: true }, oldAt);
-
-        yield* h.bot.handBack({ botId, threadId: "t-done" });
-        const reopened = (yield* store.listItems(botId)).find((item) => item.id === doneItemId);
-        expect(reopened).toMatchObject({ status: "open", setAside: false });
-        expect(reopened?.updatedAt).not.toBe(oldAt);
-        expect(h.packets).toHaveLength(1);
-        expect(h.packets[0]).toContain(`item #${doneItemId}, reopened`);
-        expect(h.packets[0]).toContain("decide whether to continue or mark the item done again");
-
-        const asideItemId = yield* store.addItem(botId, { title: "Aside item", note: "" }, oldAt);
-        yield* store.setAsideStale("2026-02-01T00:00:00.000Z");
-        expect(
-          (yield* store.listItems(botId)).find((item) => item.id === asideItemId)?.setAside,
-        ).toBe(true);
-        yield* store.addThread({
-          threadId: "t-aside",
-          botId,
-          projectId: "p",
-          itemId: asideItemId,
-          follow: "attention",
-          createdAt: oldAt,
-        });
-        yield* store.updateThread("t-aside", { takenOver: true }, oldAt);
-
-        yield* h.bot.handBack({ botId, threadId: "t-aside" });
-        const reopenedAside = (yield* store.listItems(botId)).find(
-          (item) => item.id === asideItemId,
+        h.runtime.ownedThreads.set("steered", botId);
+        yield* store.updateThread(
+          "steered",
+          { lastRunKey: "running-worker:running", status: "running" },
+          at,
         );
-        expect(reopenedAside).toMatchObject({ status: "open", setAside: false });
-        expect(reopenedAside?.updatedAt).not.toBe(oldAt);
-
-        const followUp = {
-          channelId: "example",
-          delegationId: "del-1",
-          conversationId: "conv-1",
-          anchorMessageId: "msg-1",
-          scope: "chain" as const,
-          untilMessageId: null,
-          untilAt: null,
-          linkedThreadIds: [],
+        yield* store.updateItem(botId, itemId, { status: "done" }, at);
+        const message = {
+          id: "user-steer",
+          createdBy: "user",
+          role: "user",
+          runId: "running-worker",
+          createdAt: DateTime.makeUnsafe(at),
+          text: "Also cover Windows",
+          attachments: [],
         };
-        const { itemId: followUpItemId } = yield* store.assignFollowUp(
-          botId,
-          followUp,
-          "Inbox follow-up",
-          "",
-          oldAt,
-          () => "assigned",
-        );
-        yield* store.updateItem(botId, followUpItemId, { status: "done" }, oldAt);
-        yield* store.addThread({
-          threadId: "t-followup",
-          botId,
-          projectId: "p",
-          itemId: followUpItemId,
-          follow: "attention",
-          createdAt: oldAt,
-        });
-        yield* store.updateThread("t-followup", { takenOver: true }, oldAt);
+        h.userMessages.set("steered", [message]);
+        const emit = (payload: typeof message) =>
+          followThreads(
+            Stream.make({ type: "message.updated", threadId: "steered", payload } as never),
+          );
+        yield* emit(message);
+        expect((yield* store.listItems(botId))[0]?.status).toBe("open");
 
-        yield* h.bot.handBack({ botId, threadId: "t-followup" });
-        const settledFollowUp = (yield* store.listItems(botId)).find(
-          (item) => item.id === followUpItemId,
+        yield* store.updateItem(botId, itemId, { status: "done" }, at);
+        yield* emit(message);
+        yield* followThreads(
+          Stream.make({
+            type: "run.updated",
+            threadId: "steered",
+            payload: { id: "running-worker", status: "completed" },
+          } as never),
         );
-        expect(settledFollowUp).toMatchObject({ status: "done", setAside: false });
-        expect(settledFollowUp?.updatedAt).toBe(oldAt);
-        expect((yield* store.queued(botId)).at(-1)?.text).not.toContain("reopened");
+        expect((yield* store.listItems(botId))[0]?.status).toBe("done");
       }),
     ),
+  );
+
+  it.effect(
+    "keeps user input across a held run and releases it once with the continuation reply",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const store = h.runtime.existingStore()!;
+          const at = "2026-11-28T00:00:00Z";
+          yield* store.addThread({
+            threadId: "held-worker",
+            botId,
+            projectId: "p",
+            itemId: null,
+            follow: "routine",
+            createdAt: at,
+          });
+          h.runtime.ownedThreads.set("held-worker", botId);
+          h.userMessages.set("held-worker", [
+            {
+              id: "user-held",
+              runId: "initial",
+              createdBy: "user",
+              text: "Check the nested task",
+              createdAt: DateTime.makeUnsafe(at),
+            },
+          ]);
+          const run = (id: string, status: string) =>
+            ({
+              type: "run.updated",
+              threadId: "held-worker",
+              payload: {
+                id,
+                status,
+                ...(id === "continuation" ? { restartContinuationOfRunId: "initial" } : {}),
+              },
+            }) as never;
+          h.shells.set("held-worker", {
+            latestRunId: "initial",
+            status: "completed",
+            pendingBackgroundTasks: [{ taskId: "task", kind: "subagent", awaited: true }],
+          });
+          yield* followThreads(Stream.make(run("initial", "completed")));
+          expect((yield* store.getThread("held-worker"))?.lastRunKey).toBe("initial:held");
+          expect(yield* store.queued(botId)).toEqual([]);
+          yield* followThreads(Stream.make(run("unrelated-queued", "cancelled")));
+          expect((yield* store.queued(botId)).map(({ text }) => text)).toEqual([
+            expect.stringContaining("cancelled"),
+          ]);
+          expect((yield* store.queued(botId))[0]?.text).not.toContain("Check the nested task");
+          expect((yield* store.getThread("held-worker"))?.heldSourceRunId).toBe("initial");
+          expect(yield* store.workerRunWasReported("held-worker", "initial")).toBe(false);
+          h.shells.set("held-worker", { latestRunId: "continuation", status: "running" });
+          yield* followThreads(
+            Stream.make(run("continuation", "running"), run("initial", "completed")),
+          );
+          expect(yield* store.queued(botId)).toHaveLength(1);
+          h.shells.set("held-worker", { latestRunId: "continuation", status: "completed" });
+          h.replies.set("continuation", "The nested task is complete");
+          yield* followThreads(
+            Stream.make(
+              run("continuation", "completed"),
+              run("continuation", "completed"),
+              run("initial", "completed"),
+            ),
+          );
+          const events = yield* store.queued(botId);
+          expect(events).toHaveLength(2);
+          expect(events[1]?.text).toContain("Check the nested task");
+          expect(events[1]?.text).toContain("The nested task is complete");
+          expect((yield* store.getThread("held-worker"))?.heldSourceRunId).toBeNull();
+          expect(yield* store.workerRunWasReported("held-worker", "initial")).toBe(true);
+        }),
+      ),
+  );
+
+  it.effect.each(["running", "unread-steer"] as const)(
+    "yields to a racing direct user %s and cleans the staged file and its claim",
+    (kind) =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const store = h.runtime.existingStore()!;
+          const at = "2026-11-28T00:00:00Z";
+          yield* store.addThread({
+            threadId: "racing-worker",
+            botId,
+            projectId: "p",
+            itemId: null,
+            follow: "routine",
+            createdAt: at,
+          });
+          const source = NodePath.join(h.runtime.botsDir, "example.txt");
+          yield* Effect.promise(() => NodeFSP.writeFile(source, "Example attachment"));
+          yield* Effect.promise(() => NodeFSP.mkdir(h.attachmentsDir, { recursive: true }));
+          const files = () =>
+            Effect.promise(async () =>
+              (await NodeFSP.readdir(h.attachmentsDir, { recursive: true, withFileTypes: true }))
+                .filter((entry) => entry.isFile())
+                .map((entry) => entry.name),
+            );
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const ready = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          h.beforeOwnedSend = Effect.fnUntraced(function* (input) {
+            yield* Deferred.succeed(ready, undefined);
+            yield* Deferred.await(release);
+            expect(input.yieldToDirectUser).toBe(true);
+            const pending = yield* hasPendingDirectUserTurn((fields, filter) =>
+              threads.getProjectThreadRecords(input, fields, filter).pipe(Effect.orDie),
+            );
+            expect(pending).toBe(true);
+            return yield* new OrchestratorCommandRejectedError({
+              commandId: input.commandId,
+              commandType: "message.dispatch",
+              cause: BOT_USER_TURN_BUSY,
+            });
+          });
+          const send = h.bot.runTool({
+            bot: botId,
+            argv: ["thread", "send", "--attach", source, "racing-worker", "Bot instruction"],
+            stdin: "",
+          });
+          const sending = yield* httpFailure(send).pipe(Effect.forkChild);
+          yield* Deferred.await(ready);
+          expect(yield* files()).toHaveLength(2);
+          h.runStatus.set("direct", kind === "running" ? "running" : "completed");
+          if (kind === "unread-steer")
+            h.steerItems.set("racing-worker", [
+              {
+                type: "user_message",
+                messageId: "direct",
+                runId: "direct",
+                inputIntent: "steer",
+                status: "pending",
+              },
+            ]);
+          h.runs.push({ threadId: "racing-worker", runId: "direct" });
+          h.userMessages.set("racing-worker", [
+            {
+              id: "direct",
+              runId: "direct",
+              createdBy: "user",
+              createdAt: DateTime.makeUnsafe(at),
+            },
+          ]);
+          yield* Deferred.succeed(release, undefined);
+          expect((yield* Fiber.join(sending)).detail).toBe(BOT_USER_TURN_BUSY);
+          expect(yield* files()).toEqual([]);
+          expect(h.sends).toEqual([]);
+
+          h.beforeOwnedSend = () => Effect.die("The early guard must refuse before intake");
+          expect((yield* httpFailure(send)).detail).toBe(BOT_USER_TURN_BUSY);
+          expect(yield* files()).toEqual([]);
+        }),
+      ),
+  );
+
+  it.effect("reads direct user input and sends in the worker's new project after a move", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const at = "2026-11-28T00:00:00Z";
+        const oldProject = ProjectId.make("old-project");
+        const newProject = ProjectId.make("new-project");
+        const threadId = "moving-worker";
+        yield* store.addThread({
+          threadId,
+          botId,
+          projectId: oldProject,
+          itemId: null,
+          follow: "routine",
+          createdAt: at,
+        });
+        h.runtime.ownedThreads.set(threadId, botId);
+        const published: BotEvent[] = [];
+        const unsubscribe = h.runtime.subscribe((event) => published.push(event));
+        h.shells.set(threadId, { latestRunId: "run", status: "completed", projectId: newProject });
+        yield* followThreads(
+          Stream.make({
+            type: "thread.metadata-updated",
+            threadId,
+            payload: { projectId: newProject },
+          } as never),
+        );
+        unsubscribe();
+        expect((yield* store.getThread(threadId))?.projectId).toBe(newProject);
+        expect(published).toEqual([{ type: "bots", botId }]);
+
+        h.userMessages.set(threadId, [
+          {
+            id: "user",
+            runId: "run",
+            createdBy: "user",
+            text: "Use the new project",
+            createdAt: DateTime.makeUnsafe(at),
+          },
+        ]);
+        h.replies.set("run", "Checked the new checkout");
+        yield* followThreads(
+          Stream.make({
+            type: "run.updated",
+            threadId,
+            payload: { id: "run", status: "completed" },
+          } as never),
+        );
+        const event = (yield* store.queued(botId)).at(-1)?.text;
+        expect(event).toContain("Use the new project");
+        expect(event).toContain("Checked the new checkout");
+        h.beforeOwnedSend = (input) =>
+          Effect.sync(() => {
+            expect(input.projectId).toBe(newProject);
+          });
+        expect(
+          yield* h.bot.runTool({
+            bot: botId,
+            argv: ["thread", "send", threadId, "Continue"],
+            stdin: "",
+          }),
+        ).toContain("Sent");
+      }),
+    ),
+  );
+
+  it.effect("invalidates the Bot list on guest submission, handling, and share closure", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const threadId = "guest-worker";
+        yield* store.addThread({
+          threadId,
+          botId,
+          projectId: "p",
+          itemId: null,
+          follow: "routine",
+          createdAt: "2026-11-28T00:00:00Z",
+        });
+        h.runtime.ownedThreads.set(threadId, botId);
+        const published: BotEvent[] = [];
+        const unsubscribe = h.runtime.subscribe((event) => published.push(event));
+        for (const pendingGuestMessageCount of [1, 0, undefined]) {
+          h.shells.set(threadId, {
+            latestRunId: "run",
+            status: "completed",
+            ...(pendingGuestMessageCount === undefined ? {} : { pendingGuestMessageCount }),
+          });
+          yield* followThreads(
+            Stream.make({ type: "thread.guest-share-updated", threadId } as never),
+          );
+          expect(
+            (yield* h.bot.listBots()).bots[0]?.shortcuts?.map(({ threadId }) => threadId),
+          ).toEqual(pendingGuestMessageCount === 1 ? [threadId] : []);
+        }
+        unsubscribe();
+        expect(published).toEqual(Array.from({ length: 3 }, () => ({ type: "bots", botId })));
+      }),
+    ),
+  );
+
+  it.effect(
+    "forgets rejected and consumed steer attribution but keeps unread steer attribution",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const store = h.runtime.existingStore()!;
+          const routineId = yield* store.addRoutine(botId, {
+            title: "Routine",
+            prompt: "Check it",
+            schedule: { type: "daily", time: "09:00" },
+            nextDueAt: null,
+          });
+          const threadId = "routine-steer-worker";
+          yield* store.addThread({
+            threadId,
+            botId,
+            routineId,
+            projectId: "p",
+            itemId: null,
+            follow: "routine",
+            createdAt: "2026-11-28T00:00:00Z",
+          });
+          h.runtime.ownedThreads.set(threadId, botId);
+          yield* h.bot.runRoutineNow({ botId, routineId });
+          const send = () =>
+            h.bot.runTool({
+              bot: botId,
+              argv: ["thread", "send", threadId, "Check this"],
+              stdin: "",
+            });
+          let recordedId = "";
+          const before = (input: ThreadManagement.ThreadManagementSendInput) =>
+            Effect.gen(function* () {
+              recordedId = input.messageId;
+              expect(
+                yield* store.routineWorkerFiring(threadId, recordedId).pipe(Effect.orDie),
+              ).not.toBeNull();
+            });
+          h.beforeOwnedSend = Effect.fnUntraced(function* (input) {
+            yield* before(input);
+            return yield* new OrchestratorCommandRejectedError({
+              commandId: input.commandId,
+              commandType: "message.dispatch",
+              cause: "Thread stopped",
+            });
+          });
+          yield* httpFailure(send());
+          expect(yield* store.routineWorkerFiring(threadId, recordedId)).toBeNull();
+
+          const steer = (read: boolean) =>
+            Effect.fnUntraced(function* (input: ThreadManagement.ThreadManagementSendInput) {
+              yield* before(input);
+              return {
+                delivery: "steered",
+                run: { id: "active-run", userMessageId: "active-root" },
+                message: { attachments: [] },
+                read,
+              } as never;
+            });
+          h.beforeOwnedSend = steer(true);
+          yield* send();
+          expect(yield* store.routineWorkerFiring(threadId, recordedId)).toBeNull();
+
+          h.beforeOwnedSend = steer(false);
+          yield* send();
+          expect(yield* store.routineWorkerFiring(threadId, recordedId)).not.toBeNull();
+          const startedAt = DateTime.makeUnsafe("2026-11-28T00:00:00Z");
+          const observe = (status: "pending" | "completed", completedAt: DateTime.Utc | null) =>
+            followThreads(
+              Stream.make({
+                type: "turn-item.updated",
+                threadId,
+                payload: {
+                  type: "user_message",
+                  inputIntent: "steer",
+                  messageId: recordedId,
+                  createdBy: "system",
+                  status,
+                  startedAt,
+                  completedAt,
+                },
+              } as never),
+            );
+          yield* observe("pending", null);
+          expect(yield* store.routineWorkerFiring(threadId, recordedId)).not.toBeNull();
+          yield* observe("completed", DateTime.add(startedAt, { seconds: 1 }));
+          expect(yield* store.routineWorkerFiring(threadId, recordedId)).toBeNull();
+        }),
+      ),
   );
 
   it.effect("reopens a done item from the workspace, but not a settled inbox followUp", () =>
@@ -4283,46 +5011,54 @@ describe("bot turns", () => {
     ),
   );
 
-  it.effect(
-    "takes a thread as the user's from a run seen only as ended, and never from T3's own messages",
-    () =>
-      withHarness((h) =>
-        Effect.gen(function* () {
-          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
-          const store = h.runtime.existingStore()!;
-          for (const [threadId, message] of [
-            // The user typed here while the server was down; only the end of their run is seen.
-            ["t-user-down", { createdBy: "user" }],
-            // Messages T3 writes with the user role are not the user's.
-            ["t-notified", { createdBy: "user", notification: {} }],
-            ["t-delegated", { createdBy: "user", delegatedCompletion: {} }],
-            ["t-compacted", { createdBy: "user", idleCompaction: {} }],
-          ] as const) {
-            yield* store.addThread({
-              threadId,
-              botId,
-              projectId: "p",
-              itemId: null,
-              follow: "routine",
-              createdAt: "t0",
-            });
-            h.runtime.ownedThreads.set(threadId, botId);
-            h.userMessages.set(threadId, [{ ...message, createdAt: DateTime.makeUnsafe(0) }]);
-            h.shells.set(threadId, { latestRunId: `${threadId}-run`, status: "completed" });
-          }
-          yield* reconcileThreads();
-          const queued = (yield* store.queued(botId)).map((event) => event.text);
-          expect(queued).toContainEqual(
-            expect.stringContaining("The user took over thread t-user-down"),
-          );
-          expect(queued).not.toContainEqual(expect.stringContaining("t-user-down completed"));
-          expect((yield* store.getThread("t-user-down"))?.takenOver).toBe(true);
-          for (const threadId of ["t-notified", "t-delegated", "t-compacted"]) {
-            expect((yield* store.getThread(threadId))?.takenOver).toBe(false);
-            expect(queued).toContainEqual(expect.stringContaining(`Thread ${threadId} completed`));
-          }
-        }),
-      ),
+  it.effect("attributes a completed run to direct user input, excluding T3 messages", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        for (const [threadId, message] of [
+          // The user typed here while the server was down; only the end of their run is seen.
+          ["t-user-down", { createdBy: "user" }],
+          // Messages T3 writes with the user role are not the user's.
+          ["t-notified", { createdBy: "user", notification: {} }],
+          ["t-delegated", { createdBy: "user", delegatedCompletion: {} }],
+          ["t-compacted", { createdBy: "user", idleCompaction: {} }],
+        ] as const) {
+          yield* store.addThread({
+            threadId,
+            botId,
+            projectId: "p",
+            itemId: null,
+            follow: "routine",
+            createdAt: "t0",
+          });
+          h.runtime.ownedThreads.set(threadId, botId);
+          h.userMessages.set(threadId, [
+            {
+              ...message,
+              runId: `${threadId}-run`,
+              text: threadId,
+              createdAt: DateTime.makeUnsafe(0),
+            },
+          ]);
+          h.shells.set(threadId, { latestRunId: `${threadId}-run`, status: "completed" });
+        }
+        yield* reconcileThreads();
+        const queued = (yield* store.queued(botId)).map((event) => event.text);
+        expect(queued).toContainEqual(
+          expect.stringContaining(
+            "Thread t-user-down completed. The user added a message directly",
+          ),
+        );
+        expect((yield* store.getThread("t-user-down"))?.takenOver).toBe(false);
+        for (const threadId of ["t-notified", "t-delegated", "t-compacted"]) {
+          expect((yield* store.getThread(threadId))?.takenOver).toBe(false);
+          expect(
+            queued.find((event) => event.includes(`Thread ${threadId} completed`)),
+          ).not.toContain("The user added a message directly");
+        }
+      }),
+    ),
   );
 
   it.effect("lists the skills a bot wrote and the shared ones, its own winning a name", () =>
@@ -4536,8 +5272,8 @@ describe("thread prompts and attachments", () => {
         expect(h.packets.at(-1)).toBe("");
         const [sent] = h.packetAttachments.at(-1)!;
         expect(sent).toMatchObject({ type: "file", name: "report.txt", sizeBytes: 9 });
-        // The thread's own send claims it, like a composer upload.
-        expect(AttachmentClaims.attachmentIsPendingUpload(sent!)).toBe(true);
+        expect(AttachmentClaims.attachmentIsPendingUpload(sent!)).toBe(false);
+        expect(parseThreadSegmentFromAttachmentId(sent!.id)).toBe(h.runs.at(-1)?.threadId);
         expect(
           yield* fs.readFileString(
             resolveAttachmentPath({ attachmentsDir: h.attachmentsDir, attachment: sent! })!,

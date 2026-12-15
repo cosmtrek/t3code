@@ -20,7 +20,6 @@ import {
   ThreadId,
   type ChatAttachment,
   type ModelSelection,
-  type OrchestrationV2ConversationMessage,
   type RuntimeMode,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -39,6 +38,7 @@ import {
 import * as ServerConfig from "../../config.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 
+import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Project from "../../project/ProjectService.ts";
@@ -72,6 +72,8 @@ import {
   type Permission,
   type WorkerUserWords,
 } from "./store.ts";
+
+import { BOT_USER_TURN_BUSY, isDirectUserMessage, hasPendingDirectUserTurn } from "./userTurn.ts";
 
 const SAY_CHARS = 20_000;
 const READ_LIMIT = 20;
@@ -287,6 +289,7 @@ const stageAttachments = Effect.fn("ForkBot.stageAttachments")(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const documents = yield* DocumentText.DocumentText;
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const staged: string[] = [];
   return yield* Effect.forEach(files, ({ path, ...file }) =>
     Effect.gen(function* () {
       const attachment = {
@@ -300,6 +303,7 @@ const stageAttachments = Effect.fn("ForkBot.stageAttachments")(function* (
       const target = resolveAttachmentPath({ attachmentsDir, attachment });
       if (target === null) return yield* fail(`${file.name} cannot be attached.`);
       yield* fileSystem.makeDirectory(NodePath.dirname(target), { recursive: true });
+      staged.push(target);
       yield* fileSystem.copyFile(path, target);
       yield* documents.ensure(target);
       return attachment;
@@ -309,7 +313,7 @@ const stageAttachments = Effect.fn("ForkBot.stageAttachments")(function* (
           Effect.fail(new BotOperationError({ stage: "stage-attachment", cause })),
       }),
     ),
-  );
+  ).pipe(Effect.onError(() => AttachmentClaims.releaseClaimedAttachments(staged)));
 });
 
 const workerMessage = (...args: Parameters<typeof buildWorkerMessage>) => {
@@ -538,36 +542,16 @@ const threadUserMessages = Effect.fn("ForkBot.threadUserMessages")(function* (
   return messages;
 });
 
-const isDirectUserMessage = (message: OrchestrationV2ConversationMessage) =>
-  message.createdBy === "user" &&
-  message.notification === undefined &&
-  message.delegatedCompletion === undefined &&
-  message.idleCompaction === undefined;
-
-/**
- * A thread is the user's once they type in it after the bot last had it; messages T3 writes with
- * the user role do not count.
- */
-const takenOverByUser = Effect.fn("ForkBot.takenOverByUser")(function* (
-  projectId: string,
-  threadId: string,
-  handedBackAt: string | null,
-) {
-  const messages = yield* threadUserMessages(projectId, threadId).pipe(
-    Effect.orElseSucceed(() => []),
-  );
-  const latest = messages
-    .toSorted(
-      (left, right) =>
-        DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
-    )
-    .at(-1);
-  return (
-    latest !== undefined &&
-    (handedBackAt === null ||
-      DateTime.toEpochMillis(latest.createdAt) > Date.parse(handedBackAt)) &&
-    isDirectUserMessage(latest)
-  );
+const yieldToUser = Effect.fn("ForkBot.yieldToUser")(function* (owned: OwnedThread) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const input = {
+    projectId: ProjectId.make(owned.projectId),
+    threadId: ThreadId.make(owned.threadId),
+  };
+  const pending = yield* hasPendingDirectUserTurn((fields, filter) =>
+    threads.getProjectThreadRecords(input, fields, filter),
+  ).pipe(Effect.mapError((cause) => new BotOperationError({ stage: "read-owned-thread", cause })));
+  if (pending) return yield* fail(BOT_USER_TURN_BUSY);
 });
 
 const contextLine = (fill: ReturnType<typeof contextFill>) => {
@@ -755,7 +739,7 @@ export const makeToolOperations = ({
       case "workspace": {
         const memoryPath = runtime.files.memory.memoryPath(runtime.botsDir, botId);
         return renderWorkspace(
-          yield* readWorkspace(botId),
+          yield* readWorkspace(botId, false),
           (yield* runtime.files.memory.readFile(memoryPath, BOT_MEMORY_INDEX)) ?? "",
         );
       }
@@ -962,6 +946,7 @@ export const makeToolOperations = ({
     message: string,
     flags: ReadonlyMap<string, string>,
     attachments: ReadonlyArray<ChatAttachment>,
+    messageId: MessageId,
   ) {
     return yield* ThreadMessageIntake.launchThread({
       commandId,
@@ -975,7 +960,7 @@ export const makeToolOperations = ({
         ? { type: "worktree", baseRef: "HEAD" }
         : { type: "root" },
       initialMessage: {
-        messageId: MessageId.make(NodeCrypto.randomUUID()),
+        messageId,
         text: message,
         attachments,
       },
@@ -1002,7 +987,7 @@ export const makeToolOperations = ({
     const bot = (yield* store.getBot(botId))!;
 
     if (sub === "list") {
-      const workspace = yield* readWorkspace(botId);
+      const workspace = yield* readWorkspace(botId, false);
       return workspace.threads.length === 0
         ? "(no threads)"
         : workspace.threads
@@ -1132,6 +1117,9 @@ export const makeToolOperations = ({
             const message = yield* workerMessage(prompt, userWords, context);
             const forwarded = yield* workerAttachmentFiles(files, userWords);
             const attachments = yield* stageAttachments(forwarded.files);
+            const messageId = MessageId.make(NodeCrypto.randomUUID());
+            if (routineMessageId !== null)
+              yield* store.recordRoutineWorkerMessage(threadId, messageId, routineMessageId);
             yield* launchOwned(
               commandId,
               threadId,
@@ -1142,6 +1130,7 @@ export const makeToolOperations = ({
               message,
               flags,
               attachments,
+              messageId,
             );
             return forwarded.notice;
           }).pipe(
@@ -1174,16 +1163,13 @@ export const makeToolOperations = ({
     if (threadId === undefined) return yield* fail("Name the thread.");
 
     if (sub === "send") {
-      const owned = yield* store.getThread(threadId);
-      if (owned?.botId !== botId) return yield* fail("You can only message threads you started.");
-      if (
-        owned.takenOver ||
-        (yield* takenOverByUser(owned.projectId, threadId, owned.handedBackAt))
-      ) {
-        return yield* fail(
-          "The user took this thread over; leave it to them until they hand it back.",
-        );
-      }
+      const registered = yield* store.getThread(threadId);
+      if (registered?.botId !== botId)
+        return yield* fail("You can only message threads you started.");
+      const shell = yield* threads
+        .getThreadShell(ThreadId.make(threadId))
+        .pipe(Effect.orElseSucceed(() => null));
+      const owned = { ...registered, projectId: shell?.projectId ?? registered.projectId };
       const text = yield* threadText(rest.slice(1), flags, stdin);
       const current = yield* currentUserWords(call);
       const files = yield* attachmentFiles(attachPaths);
@@ -1210,50 +1196,81 @@ export const makeToolOperations = ({
         : undefined;
       const message = yield* workerMessage(text, userWords, context);
       const forwarded = yield* workerAttachmentFiles(files, userWords);
-      const attachments = yield* stageAttachments(forwarded.files);
       const routineTurn = owned.routineId === null ? null : yield* store.getTurn(botId);
       const nextRoutineMessageId =
         owned.routineId === null || routineTurn === null || routineTurn.answersUser
           ? null
           : yield* store.turnRoutineMessageIdForRoutine(botId, routineTurn.runId, owned.routineId);
       const resetRoutineBeforeSend = owned.routineId !== null && isTerminalRunStatus(owned.status);
-      if (resetRoutineBeforeSend) {
-        yield* store.updateThread(
-          threadId,
-          { routineMessageId: nextRoutineMessageId },
-          yield* nowIso,
-        );
-      }
-      const sent = yield* threads
-        .sendToThread({
+      yield* yieldToUser(owned);
+      const messageId = MessageId.make(NodeCrypto.randomUUID());
+      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const attachments = yield* stageAttachments(forwarded.files);
+      const sent = yield* Effect.gen(function* () {
+        if (nextRoutineMessageId !== null)
+          yield* store.recordRoutineWorkerMessage(threadId, messageId, nextRoutineMessageId);
+        if (resetRoutineBeforeSend) {
+          yield* store.updateThread(
+            threadId,
+            { routineMessageId: nextRoutineMessageId },
+            yield* nowIso,
+          );
+        }
+        return yield* ThreadMessageIntake.sendToThread({
           projectId: ProjectId.make(owned.projectId),
           commandId: CommandId.make(newId("fork-bot")),
           threadId: ThreadId.make(threadId),
-          messageId: MessageId.make(NodeCrypto.randomUUID()),
+          messageId,
           text: message,
           attachments,
+          yieldToDirectUser: true,
           // A fresh start cannot join a running turn, so it waits for that turn to end.
           ...(fresh ? { mode: "queue", freshContext: true } : { mode: "auto" }),
           createdBy: "system",
           creationSource: "server",
-        })
-        .pipe(
-          Effect.onError(() =>
-            resetRoutineBeforeSend
-              ? nowIso.pipe(
-                  Effect.flatMap((now) =>
-                    store.updateThread(threadId, { routineMessageId: owned.routineMessageId }, now),
-                  ),
-                  Effect.orDie,
-                )
-              : Effect.void,
+        });
+      }).pipe(
+        Effect.onError(() =>
+          resetRoutineBeforeSend
+            ? nowIso.pipe(
+                Effect.flatMap((now) =>
+                  store.updateThread(threadId, { routineMessageId: owned.routineMessageId }, now),
+                ),
+                Effect.orDie,
+              )
+            : Effect.void,
+        ),
+        Effect.ensuring(
+          AttachmentClaims.releaseClaimedAttachments(
+            attachments.flatMap((attachment) => {
+              const path = resolveAttachmentPath({ attachmentsDir, attachment });
+              return path === null ? [] : [path];
+            }),
           ),
-          Effect.mapError(
-            (cause) => new BotOperationError({ stage: "send-to-owned-thread", cause }),
-          ),
-        );
+        ),
+        Effect.catch((cause): Effect.Effect<never, BotOperationError | BotRejection> => {
+          const forget =
+            nextRoutineMessageId !== null &&
+            (cause._tag === "BotStoreError" || ThreadMessageIntake.dispatchWasNotAccepted(cause))
+              ? store.recordRoutineWorkerMessage(threadId, messageId, null).pipe(Effect.orDie)
+              : Effect.void;
+          const rejection =
+            cause._tag === "OrchestratorCommandRejectedError" && cause.cause === BOT_USER_TURN_BUSY
+              ? toolError(BOT_USER_TURN_BUSY)
+              : new BotOperationError({ stage: "send-to-owned-thread", cause });
+          return forget.pipe(Effect.andThen(Effect.fail(rejection)));
+        }),
+      );
       if (current !== null) yield* store.recordForwardedUserWords(threadId, current);
       if (owned.routineId !== null) {
+        if (
+          nextRoutineMessageId !== null &&
+          sent.delivery === "steered" &&
+          sent.read === true &&
+          sent.run.userMessageId !== messageId
+        ) {
+          yield* store.recordRoutineWorkerMessage(threadId, messageId, null);
+        }
         yield* store.recordRoutineSend(
           threadId,
           sent.run.id,
@@ -1314,7 +1331,7 @@ export const makeToolOperations = ({
 
   /**
    * The user's answer to a question. Approving claims it once and runs the stored call, whose own
-   * checks (ownership, takeover) run again; the bot hears the outcome on its next turn.
+   * ownership and permission checks run again; the bot hears the outcome on its next turn.
    */
   const answerQuestion = Effect.fn("ForkBot.answerQuestion")(function* (input: unknown) {
     const runtime = yield* BotRuntime;
@@ -1388,5 +1405,5 @@ export const makeToolOperations = ({
     return { ok: outcome.ok, output: outcome.output };
   });
 
-  return { authenticateTool, runTool, answerQuestion, takenOverByUser };
+  return { authenticateTool, runTool, answerQuestion };
 };

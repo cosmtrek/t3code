@@ -197,3 +197,66 @@ it("loads Forge descriptors on mobile before any thread or bot row exists", asyn
   }
   expect(registry.parseChangeRequestUrl(url)).toBeNull();
 });
+
+it("hides internal and ungraduated managed rows, while search reveals movable workers", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _restore = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _unmount = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  const now = Date.parse("2026-12-15T10:00:00Z");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  using _restoreClock = { [Symbol.dispose]: () => vi.useRealTimers() };
+  const thread = (id: string) => ({ id, environmentId: forgeEnvironment });
+  const threads = [
+    thread("work"),
+    thread("memory"),
+    thread("fork-bot-memory_uncached"),
+    { ...thread("fork-bot_uncached"), worktreePath: "/bots/bot_uncached/workspace" },
+    thread("worker"),
+    { ...thread("pin"), pinnedAt: new Date(now).toISOString() },
+    { ...thread("group"), group: { key: "my-group" } },
+    { ...thread("snoozed"), snoozedUntil: new Date(now + 60_000).toISOString() },
+    { ...thread("expired"), snoozedUntil: new Date(now - 60_000).toISOString() },
+    { ...thread("worker"), environmentId: EnvironmentId.make("other-host") },
+    thread("ordinary"),
+  ];
+  vi.mocked(forkRequest)
+    .mockReset()
+    .mockImplementation((_id, path) =>
+      Promise.resolve(
+        path === "/bots"
+          ? {
+              bots: [
+                {
+                  workThreadId: "work",
+                  memoryThreadId: "memory",
+                  managedThreadIds: ["worker", "pin", "group", "snoozed", "expired"],
+                },
+              ],
+            }
+          : [],
+      ),
+    );
+
+  function ThreadList({ searching }: { searching: boolean }) {
+    return useWithoutBotWorkThreads(threads, searching)
+      .map(({ id, environmentId }) => `${environmentId}:${id}`)
+      .join("\n");
+  }
+
+  await act(async () => {
+    root.render(<ThreadList searching={false} />);
+  });
+  const localIds = () =>
+    (container.textContent ?? "")
+      .split("\n")
+      .filter((key) => key.startsWith(forgeEnvironment))
+      .map((key) => key.slice(forgeEnvironment.length + 1));
+  expect(localIds()).toEqual(["pin", "group", "snoozed", "ordinary"]);
+  expect(container.textContent).toContain("other-host:worker");
+
+  act(() => root.render(<ThreadList searching />));
+  expect(localIds()).toEqual(["worker", "pin", "group", "snoozed", "expired", "ordinary"]);
+});

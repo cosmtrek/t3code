@@ -79,7 +79,11 @@ export interface PacketInput {
   readonly tool: string;
   readonly workspace: {
     readonly items: ReadonlyArray<Item>;
-    readonly threads: ReadonlyArray<OwnedThread & { readonly title: string | null }>;
+    readonly threads: ReadonlyArray<
+      Pick<OwnedThread, "threadId" | "itemId" | "routineId" | "follow"> & {
+        readonly title: string | null;
+      }
+    >;
     readonly routines: ReadonlyArray<Routine>;
   };
   readonly memoryPath: string;

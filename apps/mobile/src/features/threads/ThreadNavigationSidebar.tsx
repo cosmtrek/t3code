@@ -35,7 +35,8 @@ import { Button } from "../../components/ui/Button";
 import { useBarInset } from "../../components/ui/useBarInset";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useProjects } from "../../state/entities";
-import { useWithoutBotWorkThreads } from "../../fork/bots/botListings";
+import { useVisibleBotListings, useWithoutBotWorkThreads } from "../../fork/bots/botListings";
+import { ForkBotsGroup } from "../../fork/bots/ForkBotsGroup";
 import {
   searchThreadShellsAtom,
   steadyNavigationThreadShellsAtom,
@@ -177,7 +178,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   // The workspace keeps a hidden sidebar mounted. Search results read live rows, so the held
   // list is off screen and catches up meanwhile.
   useThreadListOnScreen(tabActive && props.visible && !searching);
-  const threads = useAtomValueWhileVisible(
+  const threadShells = useAtomValueWhileVisible(
     searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
     tabActive,
   );
@@ -203,7 +204,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   } = threadListActions;
   const [selection, setSelection] = useState<ThreadSelectionState>(IDLE_THREAD_SELECTION);
   const pendingTasks = usePendingNewTasks();
-  const launchingThreads = useWithoutBotWorkThreads(useLaunchingThreads(threads));
+  const launchingThreads = useWithoutBotWorkThreads(useLaunchingThreads(threadShells), searching);
   const activeNewTask = useActiveNewTask();
   const queuedThreadKeys = useQueuedThreadKeys();
   const selectDetail = useSelectWorkspaceDetail();
@@ -247,7 +248,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const projectFilterOptions = pickableProjectGroups(
     sortHomeProjectScopes({
       scopes: projectScopes,
-      threads,
+      threads: launchingThreads,
       pendingTasks: [],
       projectSortOrder: "updated_at",
     }),
@@ -275,6 +276,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     [projectScopes],
   );
   const selectedProjectScope = resolveHomeProjectFilterScope(projectScopes, projects, options);
+  const botScope = useVisibleBotListings(
+    searching,
+    options.selectedEnvironmentId,
+    selectedProjectScope,
+  );
+  const hasVisibleBots = botScope.listings.length > 0;
   // This map reaches LegendList's extraData, which re-renders every row whenever it changes
   // identity; the hook keeps it stable.
   const {
@@ -283,7 +290,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     projectTitleByKey: searchProjectTitleByKey,
     environmentLabelById: searchEnvironmentLabelById,
   } = useThreadListSearchMatches({
-    threads,
+    threads: launchingThreads,
     projects,
     environmentLabelsById,
     environmentIds: searchEnvironmentIds,
@@ -345,7 +352,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     collapsedKeys: collapsedProjectFolderKeys,
     selectedThreadKey,
   });
-  const now = useThreadListNow(threads);
+  const now = useThreadListNow(launchingThreads);
   const {
     providersByEnvironmentId,
     machineByEnvironmentId,
@@ -440,7 +447,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   );
   const shelfAnchor = useThreadListShelfAnchor({
     listRef,
-    listMounted: Platform.OS === "ios" || listItems.length > 0,
+    listMounted: Platform.OS === "ios" || listItems.length > 0 || hasVisibleBots,
     estimatedItemSize: 64,
     nativeTopInset: Platform.OS === "ios" ? barInset : 0,
     paddingBottom: Platform.OS === "ios" ? iosListPaddingBottom : androidListPaddingBottom,
@@ -765,6 +772,13 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     !catalogState.isLoadingConnections &&
     !catalogState.hasReadyEnvironment &&
     !catalogState.hasConnectingEnvironment;
+  const botsHeader = hasVisibleBots ? (
+    <ForkBotsGroup
+      {...botScope}
+      selectedThreadKey={activeNewTask ? null : selectedThreadKey}
+      onSelectThread={handleSelectThread}
+    />
+  ) : null;
   const listEmpty = (
     <View>
       <Text
@@ -843,7 +857,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
-                ListEmptyComponent={listEmpty}
+                ListHeaderComponent={botsHeader}
+                ListEmptyComponent={hasVisibleBots ? null : listEmpty}
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>
@@ -873,7 +888,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
-        {listItems.length === 0 ? (
+        {listItems.length === 0 && !hasVisibleBots ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
         ) : (
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
@@ -906,7 +921,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
-                ListEmptyComponent={listEmpty}
+                ListHeaderComponent={botsHeader}
+                ListEmptyComponent={hasVisibleBots ? null : listEmpty}
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>

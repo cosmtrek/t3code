@@ -6,9 +6,9 @@
  */
 import * as NodeCrypto from "node:crypto";
 
-import { BOT_MEMORY_INDEX } from "@t3tools/fork-client/bots";
+import { BOT_MEMORY_INDEX, botShortcutStatus, isBotThreadSettled } from "@t3tools/fork-client/bots";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
-import type { BotSummary, ReorderBotsInput } from "@t3tools/fork-client/bots";
+import type { BotShortcutSummary, BotSummary, ReorderBotsInput } from "@t3tools/fork-client/bots";
 import type { BotScope } from "@t3tools/fork-client/sse";
 import { plainPreview } from "@t3tools/fork-client/text";
 import { replaceThreadLinks, type ThreadLink } from "@t3tools/shared/threadLinks";
@@ -74,6 +74,8 @@ import { briefFor, listInstances } from "./connectors/registry.ts";
 import {
   connectorSettings,
   EVENT_ATTEMPTS,
+  HELD_RUN_SUFFIX,
+  isRoutineFailureSuperseded,
   type Bot,
   type BotSettings,
   type ChatMessage,
@@ -234,7 +236,10 @@ const assignFollowUp = Effect.fn("ForkBot.assignFollowUp")(function* (body: unkn
 });
 
 /** Read the workspace entries needed by the wake packet and CLI. */
-const readWorkspace = Effect.fn("ForkBot.readWorkspace")(function* (botId: string) {
+const readWorkspace = Effect.fn("ForkBot.readWorkspace")(function* (
+  botId: string,
+  includeSettled = true,
+) {
   const runtime = yield* BotRuntime;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const store = yield* runtime.store;
@@ -245,17 +250,33 @@ const readWorkspace = Effect.fn("ForkBot.readWorkspace")(function* (botId: strin
       : yield* threads
           .getShellSnapshot({
             location: "active",
-            unsettledOnly: true,
+            unsettledOnly: !includeSettled,
             threadIds: owned.map((thread) => ThreadId.make(thread.threadId)),
           })
           .pipe(Effect.orElseSucceed(() => null));
-  const titles =
-    snapshot === null ? null : new Map(snapshot.threads.map((thread) => [thread.id, thread.title]));
+  const shells =
+    snapshot === null ? null : new Map(snapshot.threads.map((thread) => [thread.id, thread]));
   return {
     items: yield* store.listItems(botId),
     threads: owned.flatMap((thread) => {
-      const title = titles?.get(ThreadId.make(thread.threadId));
-      return titles !== null && title === undefined ? [] : [{ ...thread, title: title ?? null }];
+      const shell = shells?.get(ThreadId.make(thread.threadId));
+      if (shells !== null && shell === undefined) return [];
+      const {
+        heldUserInput: _heldUserInput,
+        heldSourceRunId: _heldSourceRunId,
+        heldRoutineFiring: _heldRoutineFiring,
+        routineFailureRunId: _routineFailureRunId,
+        routineFailureFiring: _routineFailureFiring,
+        ...visible
+      } = thread;
+      return [
+        {
+          ...visible,
+          title: shell?.title ?? null,
+          takenOver: false,
+          ...(shell === undefined ? {} : { settled: isBotThreadSettled(shell) }),
+        },
+      ];
     }),
     routines: yield* store.listRoutines(botId),
   } satisfies PacketInput["workspace"];
@@ -300,12 +321,64 @@ function summarizeMessage(message: ChatMessage): NonNullable<BotSummary["lastMes
 
 const listBots = Effect.fn("ForkBot.listBots")(function* () {
   const store = (yield* BotRuntime).existingStore();
-  const rows = store === null ? [] : yield* store.listBotSummaries();
+  if (store === null) return { bots: [] };
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const rows = yield* store.listBotSummaries();
+  const owned = yield* store.listThreads();
+  const snapshot =
+    owned.length === 0
+      ? null
+      : yield* threads
+          .getShellSnapshot({
+            location: "active",
+            threadIds: owned.map((thread) => ThreadId.make(thread.threadId)),
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) => new BotOperationError({ stage: "list-owned-threads", cause }),
+            ),
+          );
+  const shells = new Map(snapshot?.threads.map((shell) => [shell.id, shell]));
+  const ownedByBot = Map.groupBy(owned, (thread) => thread.botId);
+  const activeItems = new Set(yield* store.listActiveItemIds());
+  const successfulFirings = new Map(yield* store.listSuccessfulRoutineFirings());
   return {
-    bots: rows.map(({ last, ...bot }): BotSummary => ({
-      ...bot,
-      lastMessage: last === null ? null : summarizeMessage(last),
-    })),
+    bots: rows.map(({ last, ...bot }): BotSummary => {
+      const managedThreadIds: string[] = [];
+      const shortcuts: BotShortcutSummary[] = [];
+      for (const thread of (ownedByBot.get(bot.id) ?? []).toReversed()) {
+        const shell = shells.get(ThreadId.make(thread.threadId));
+        if (shell === undefined) continue;
+        managedThreadIds.push(thread.threadId);
+        if (isBotThreadSettled(shell)) continue;
+        const itemActive = thread.itemId !== null && activeItems.has(thread.itemId);
+        const held =
+          thread.heldSourceRunId !== null || thread.lastRunKey?.endsWith(HELD_RUN_SUFFIX) === true;
+        const status = botShortcutStatus(shell, held);
+        if (status === "idle" && (thread.routineId !== null || !itemActive)) continue;
+        if (
+          status === "failed" &&
+          isRoutineFailureSuperseded(thread, shell.latestRunId, successfulFirings)
+        )
+          continue;
+        shortcuts.push({
+          threadId: thread.threadId,
+          projectId: thread.projectId,
+          itemId: thread.itemId,
+          routineId: thread.routineId,
+          follow: thread.follow,
+          status: shell.status,
+          itemActive,
+          held,
+        });
+      }
+      return {
+        ...bot,
+        lastMessage: last === null ? null : summarizeMessage(last),
+        managedThreadIds,
+        shortcuts,
+      };
+    }),
   };
 });
 
@@ -967,13 +1040,16 @@ const dispatch = Effect.fn("ForkBot.dispatch")(function* (
     return { threadId: bot.workThreadId, runId: sent.run.id };
   }
   const { projectId } = yield* (yield* ManagedProjectFolders).ensureScratchProject;
+  const threadId = ThreadId.make(bot.workThreadId ?? commandId);
+  const runtimeMode = yield* runtimeModeFor(modelSelection, bot.settings.runtimeMode);
+  runtime.workThreads.set(threadId, bot.id);
   const launched = yield* ThreadMessageIntake.launchThread({
     commandId,
-    threadId: ThreadId.make(bot.workThreadId ?? commandId),
+    threadId,
     projectId,
     title: workThreadTitle(bot.name),
     modelSelection,
-    runtimeMode: yield* runtimeModeFor(modelSelection, bot.settings.runtimeMode),
+    runtimeMode,
     interactionMode: "default",
     workspaceStrategy: {
       type: "existing_worktree",
@@ -982,16 +1058,22 @@ const dispatch = Effect.fn("ForkBot.dispatch")(function* (
     initialMessage: { messageId, text: packet, attachments },
     createdBy: "system",
     creationSource: "server",
-  });
+  }).pipe(
+    Effect.onError(() =>
+      Effect.sync(() => {
+        runtime.workThreads.delete(threadId);
+      }),
+    ),
+  );
   const run = launched.projection.runs.find((candidate) => candidate.userMessageId === messageId);
   if (run === undefined) {
+    runtime.workThreads.delete(threadId);
     return yield* new BotRejection({
       code: "work_thread_no_run",
       message: "The work thread started no run.",
     });
   }
   yield* (yield* runtime.store).setWorkThread(bot.id, launched.threadId, projectId);
-  runtime.workThreads.set(launched.threadId, bot.id);
   return { threadId: launched.threadId, runId: run.id };
 });
 
@@ -1016,6 +1098,21 @@ const workThreadFull = Effect.fn("ForkBot.workThreadFull")(function* (bot: Bot) 
   return fill !== null && fill.used / fill.max >= FRESH_AT;
 });
 
+const healWorkThreadGroup = Effect.fn("ForkBot.healWorkThreadGroup")(function* (
+  threadId: ThreadId,
+) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const shell = yield* threads.getThreadShell(threadId);
+  if (shell?.group == null) return;
+  yield* threads.dispatch({
+    type: "thread.group.set",
+    commandId: CommandId.make(newId("fork-bot")),
+    threadId,
+    group: null,
+    expectedGroup: shell.group,
+  });
+});
+
 /** Starts a turn when the user wrote or something that wakes the bot is queued, unless one runs. */
 const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
   const runtime = yield* BotRuntime;
@@ -1023,7 +1120,15 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
     Effect.gen(function* () {
       const store = yield* runtime.store;
       const bot = yield* store.getBot(botId);
-      if (bot === null || bot.paused || (yield* store.getTurn(botId)) !== null) return null;
+      if (bot === null) return null;
+      if (bot.workThreadId !== null) {
+        yield* healWorkThreadGroup(ThreadId.make(bot.workThreadId)).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not clear a bot work thread group.", { cause }),
+          ),
+        );
+      }
+      if (bot.paused || (yield* store.getTurn(botId)) !== null) return null;
       const waiting = yield* store.waitingMessages(botId);
       const queued = yield* store.queued(botId);
       if (waiting.length === 0 && !queued.some((event) => event.wakes)) return null;
@@ -1064,7 +1169,7 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
           name: bot.name,
           instructions: yield* runtime.files.readInstructions(runtime.botsDir, botId),
           tool: toolCommand(runtime, botId),
-          workspace: yield* readWorkspace(botId),
+          workspace: yield* readWorkspace(botId, false),
           memoryPath,
           memoryIndex: (yield* runtime.files.memory.readFile(memoryPath, BOT_MEMORY_INDEX)) ?? "",
           skillsPath: runtime.files.ownSkillsPath(runtime.botsDir, botId),
@@ -1668,7 +1773,6 @@ const renamed = Effect.fn("ForkBot.renamed")(function* (bot: Bot, name: string) 
 
 const HandBackInput = Schema.Struct({ botId: Schema.String, threadId: Schema.String });
 
-/** The user is done with a thread they took over; the bot owns it again from here. */
 const handBack = Effect.fn("ForkBot.handBack")(function* (input: unknown) {
   const runtime = yield* BotRuntime;
   const decoded = yield* decode(HandBackInput, input);
@@ -1678,33 +1782,6 @@ const handBack = Effect.fn("ForkBot.handBack")(function* (input: unknown) {
   if (owned === null || owned.botId !== bot.id) {
     return yield* badRequest("That thread is not this bot's.", "threadId");
   }
-  const handedBackAt = yield* nowIso;
-  yield* store.clearThreadRoutineAttribution(owned.threadId);
-  yield* store.updateThread(owned.threadId, { takenOver: false, handedBackAt }, handedBackAt);
-  let reopenedItem = false;
-  if (owned.itemId !== null) {
-    const item = (yield* store.listItems(bot.id)).find(
-      (candidate) => candidate.id === owned.itemId,
-    );
-    if (
-      item &&
-      (item.status === "done" || item.setAside) &&
-      !(item.followUp && item.status === "done")
-    ) {
-      reopenedItem = yield* store.updateItem(bot.id, item.id, { status: "open" }, handedBackAt);
-    }
-  }
-  const itemLabel =
-    owned.itemId === null ? "" : ` (item #${owned.itemId}${reopenedItem ? ", reopened" : ""})`;
-  const guidance = reopenedItem
-    ? "Read it to see what they did, then decide whether to continue or mark the item done again."
-    : "Read it to see what they did, then carry on.";
-  yield* notify(
-    bot.id,
-    `The user handed thread ${owned.threadId}${itemLabel} back to you. ${guidance}`,
-    true,
-    owned.follow === "now" ? undefined : "profile",
-  );
   return {};
 });
 
@@ -1764,7 +1841,6 @@ const make = Effect.gen(function* () {
     authenticateTool: bind(tools.authenticateTool),
     runTool: bind(tools.runTool),
     answerQuestion: bind(tools.answerQuestion),
-    takenOverByUser: bind(tools.takenOverByUser),
   };
 });
 

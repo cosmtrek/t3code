@@ -28,8 +28,6 @@ export function botWorkspaceErrorInSection(
   type: BotWorkspaceAction["type"],
 ) {
   switch (type) {
-    case "handback":
-      return tab === "work";
     case "reopen":
       return tab === "work" && view.done.length > 0;
     case "run":
@@ -45,8 +43,7 @@ export function invalidatesBotWorkspace(event: ForkEvent, botId: string) {
 export type BotWorkspaceAction =
   | { readonly type: "run"; readonly routineId: number }
   | { readonly type: "remove"; readonly routineId: number }
-  | { readonly type: "reopen"; readonly itemId: number }
-  | { readonly type: "handback"; readonly threadId: string };
+  | { readonly type: "reopen"; readonly itemId: number };
 
 export async function runBotWorkspaceAction(input: {
   readonly lock: { pending: boolean };
@@ -72,9 +69,6 @@ export async function runBotWorkspaceAction(input: {
         break;
       case "reopen":
         await post("/bots/item/reopen", { botId, itemId: action.itemId });
-        break;
-      case "handback":
-        await post("/bots/thread/handback", { botId, threadId: action.threadId });
         break;
     }
   } catch (cause) {

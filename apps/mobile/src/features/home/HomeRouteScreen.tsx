@@ -83,6 +83,7 @@ export function HomeRouteScreen() {
         visible,
       ),
     ),
+    searching,
   );
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();

@@ -476,26 +476,18 @@ function WorkTab({
   readonly doneExpanded: boolean;
   readonly onDoneExpandedChange: (expanded: boolean) => void;
 }) {
-  const handbackError = sectionError("handback");
-  const handbackNotice = handbackError ? (
-    <View className={SECTION_INSET}>
-      <WorkspaceError message={handbackError} />
-    </View>
-  ) : null;
   const reopenError = sectionError("reopen");
   const cardProps = {
     environmentId,
     liveStates,
     disabled,
     onOpenThread,
-    onHandBack: (threadId: string) => onAction({ type: "handback", threadId }),
     onReopen: (itemId: number) => onAction({ type: "reopen", itemId }),
   };
   return (
     <>
       <View className="gap-2">
         <SectionTitle title="Active" />
-        {handbackNotice}
         {view.active.length > 0 ? (
           <View className="gap-2.5">
             {view.active.map((card) => (
@@ -518,7 +510,6 @@ function WorkTab({
         runError={sectionError("run") ?? sectionError("remove")}
         onAction={onAction}
         onOpenThread={onOpenThread}
-        onHandBack={cardProps.onHandBack}
       />
       {view.done.length > 0 ? (
         <View className="gap-2">
@@ -568,13 +559,11 @@ function RoutinesSection({
   runError,
   onAction,
   onOpenThread,
-  onHandBack,
 }: Pick<TabProps, "disabled" | "onAction" | "onOpenThread"> & {
   readonly routines: ReturnType<typeof botWorkspaceView>["routines"];
   readonly environmentId: EnvironmentId;
   readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
   readonly runError: string | null;
-  readonly onHandBack: (threadId: string) => void;
 }) {
   const confirmRemove = (routineId: number, title: string) =>
     Alert.alert(`Delete "${title}"?`, "The routine will stop running.", [
@@ -636,9 +625,7 @@ function RoutinesSection({
                 thread={thread}
                 environmentId={environmentId}
                 liveState={liveStates.get(thread.threadId)}
-                disabled={disabled}
                 onOpen={onOpenThread}
-                onHandBack={onHandBack}
               />
             ))}
           </WorkspaceRow>
@@ -694,7 +681,6 @@ type WorkCardActions = {
   readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
   readonly disabled: boolean;
   readonly onOpenThread: (threadId: string) => void;
-  readonly onHandBack: (threadId: string) => void;
   readonly onReopen: (itemId: number) => void;
 };
 
@@ -705,7 +691,6 @@ function WorkCard({
   liveStates,
   disabled,
   onOpenThread,
-  onHandBack,
   onReopen,
 }: WorkCardActions & { readonly card: BotWorkspaceCard }) {
   const renderThread = (thread: WorkspaceThread) => (
@@ -714,9 +699,7 @@ function WorkCard({
       thread={thread}
       environmentId={environmentId}
       liveState={liveStates.get(thread.threadId)}
-      disabled={disabled}
       onOpen={onOpenThread}
-      onHandBack={onHandBack}
     />
   );
   if (card.kind === "thread") {
@@ -918,7 +901,6 @@ function Age({ at }: { readonly at: string }) {
 }
 
 const THREAD_STATUS = {
-  takenOver: { symbol: "person.crop.circle", tint: "accent-warning-foreground", label: "yours" },
   active: { symbol: "circle.inset.filled", tint: "accent-adaptive-blue-600-400", label: "working" },
   stopped: { symbol: "exclamationmark.circle", tint: "accent-danger-foreground", label: "stopped" },
   finished: { symbol: "checkmark.circle", tint: "accent-icon-subtle", label: "finished" },
@@ -935,14 +917,8 @@ const LIVE_THREAD_STATUS_LABELS = {
   limited: "Limited",
 } as const;
 
-function threadPresentation(state: BotWorkspaceThreadStatus | "takenOver") {
-  if (
-    state === "active" ||
-    state === "stopped" ||
-    state === "finished" ||
-    state === "ready" ||
-    state === "takenOver"
-  ) {
+function threadPresentation(state: BotWorkspaceThreadStatus) {
+  if (state === "active" || state === "stopped" || state === "finished" || state === "ready") {
     return THREAD_STATUS[state];
   }
   const nativeState = state === "preparing" ? "working" : state;
@@ -975,55 +951,41 @@ function ThreadRow({
   thread,
   environmentId,
   liveState,
-  disabled,
   onOpen,
-  onHandBack,
 }: {
   readonly thread: WorkspaceThread;
   readonly environmentId: EnvironmentId;
   readonly liveState: BotWorkspaceThreadLiveState | undefined;
-  readonly disabled: boolean;
   readonly onOpen: (threadId: string) => void;
-  readonly onHandBack: (threadId: string) => void;
 }) {
   const state = liveState?.status ?? botWorkspaceThreadState(thread.status);
   const working = isBotWorkspaceThreadWorking(state);
-  const status = threadPresentation(thread.takenOver ? "takenOver" : state);
+  const status = threadPresentation(state);
   const startedAt = working ? liveState?.startedAt : null;
   const title = thread.title ?? "Untitled thread";
   return (
-    <View className="flex-row items-center gap-2">
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${title}, ${status.label}`}
-        onPress={() => onOpen(thread.threadId)}
-        className="min-h-9 min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
-      >
-        <SymbolView name={status.symbol} size={14} tintColorClassName={status.tint} />
-        <Text
-          numberOfLines={1}
-          className={cn(
-            "min-w-0 flex-1 text-sm",
-            working ? "text-foreground" : "text-foreground-muted",
-          )}
-        >
-          {title}
-        </Text>
-        {thread.takenOver ? null : startedAt ? (
-          <ThreadRunDuration startedAt={startedAt} environmentId={environmentId} />
-        ) : (
-          <Age at={thread.createdAt} />
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${title}, ${status.label}`}
+      onPress={() => onOpen(thread.threadId)}
+      className="min-h-9 min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
+    >
+      <SymbolView name={status.symbol} size={14} tintColorClassName={status.tint} />
+      <Text
+        numberOfLines={1}
+        className={cn(
+          "min-w-0 flex-1 text-sm",
+          working ? "text-foreground" : "text-foreground-muted",
         )}
-      </Pressable>
-      {thread.takenOver ? (
-        <RowAction
-          label="Hand back"
-          accessibilityLabel={`Hand back ${title}`}
-          disabled={disabled}
-          onPress={() => onHandBack(thread.threadId)}
-        />
-      ) : null}
-    </View>
+      >
+        {title}
+      </Text>
+      {startedAt ? (
+        <ThreadRunDuration startedAt={startedAt} environmentId={environmentId} />
+      ) : (
+        <Age at={thread.createdAt} />
+      )}
+    </Pressable>
   );
 }
 

@@ -50,6 +50,29 @@ it("hydrates valid cached bot summaries and ignores corrupt entries", async () =
   expect(Array.from(loaded.entries())).toEqual([["env1", [bot]]]);
 });
 
+it("round-trips shortcut summaries and rejects malformed optional thread data", async () => {
+  const bot = validBot({
+    managedThreadIds: ["worker"],
+    shortcuts: [
+      {
+        threadId: "worker",
+        projectId: "app",
+        itemId: 1,
+        routineId: null,
+        follow: "now",
+        status: "idle",
+        itemActive: true,
+        held: false,
+      },
+    ],
+  });
+  disk.text = JSON.stringify({
+    env1: [bot, { ...bot, managedThreadIds: "worker" }, { ...bot, shortcuts: [null] }],
+  });
+  const { readCachedBotListings } = await import("./botListingsCache");
+  expect(Array.from(readCachedBotListings().entries())).toEqual([["env1", [bot]]]);
+});
+
 it("returns an empty map when the cache file is missing or unreadable JSON", async () => {
   const { readCachedBotListings } = await import("./botListingsCache");
   disk.exists = false;

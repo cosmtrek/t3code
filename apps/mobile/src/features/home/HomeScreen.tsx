@@ -4,6 +4,7 @@ import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ForkBotsGroup } from "../../fork/bots/ForkBotsGroup";
+import { useVisibleBotListings } from "../../fork/bots/botListings";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
@@ -416,10 +417,12 @@ export function HomeScreen(props: HomeScreenProps) {
     pickableProjectGroups(projectScopes),
     v2ProjectScopeKey,
   );
-  const botEnvironmentIds =
-    props.selectedEnvironmentId !== null
-      ? [props.selectedEnvironmentId]
-      : (v2ScopedProjectGroup?.projectRefs.map((projectRef) => projectRef.environmentId) ?? null);
+  const botScope = useVisibleBotListings(
+    hasSearchQuery,
+    props.selectedEnvironmentId,
+    v2ScopedProjectGroup,
+  );
+  const hasVisibleBots = botScope.listings.length > 0;
   const v2ProjectTitleByProjectKey = useMemo(
     () =>
       new Map(
@@ -611,7 +614,9 @@ export function HomeScreen(props: HomeScreenProps) {
         ? workspace.bottomClearance
         : Math.max(insets.bottom, 16, (fabTop ?? 0) + 12),
   );
-  const listMounted = hasAnyThreads && (Platform.OS !== "android" || threadListV2Items.length > 0);
+  const listMounted =
+    hasVisibleBots ||
+    (hasAnyThreads && (Platform.OS !== "android" || threadListV2Items.length > 0));
   // Android unmounts the list for an empty search. A remount measures rows afresh, so a pixel
   // offset drifts; anchor on the row that was at the top when returning to the unfiltered list.
   const [lastListMounted, setLastListMounted] = useState(listMounted);
@@ -884,7 +889,7 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
 
-  if (!hasAnyThreads) {
+  if (!hasAnyThreads && !hasVisibleBots) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
@@ -965,7 +970,13 @@ export function HomeScreen(props: HomeScreenProps) {
           }
         />
       ) : null}
-      <ForkBotsGroup searching={hasSearchQuery} environmentIds={botEnvironmentIds} />
+      {hasVisibleBots ? (
+        <ForkBotsGroup
+          {...botScope}
+          selectedThreadKey={selectedThreadKey}
+          onSelectThread={props.onSelectThread}
+        />
+      ) : null}
     </>
   );
 
@@ -1008,12 +1019,11 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
 
-  if (Platform.OS === "android" && threadListV2Items.length === 0) {
+  if (Platform.OS === "android" && !listMounted) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">
           {listHeader}
-          <ForkBotsGroup searching={hasSearchQuery} environmentIds={botEnvironmentIds} />
           <View
             className="flex-1 items-center justify-center px-4"
             style={{ paddingBottom: insets.bottom }}
@@ -1077,7 +1087,7 @@ export function HomeScreen(props: HomeScreenProps) {
                     />
                   ) : null
                 }
-                ListEmptyComponent={v2ListEmpty}
+                ListEmptyComponent={hasVisibleBots ? null : v2ListEmpty}
                 style={{ flex: 1 }}
                 automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}
                 contentInsetAdjustmentBehavior="never"

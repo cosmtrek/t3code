@@ -20,7 +20,6 @@ import {
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDotIcon,
-  CircleUserRoundIcon,
   ClockIcon,
   QuoteIcon,
   ExternalLinkIcon,
@@ -1598,8 +1597,6 @@ function WorkspaceContent({
     }
     setPending(null);
   };
-  const handBack = (threadId: string) =>
-    void post(`thread:${threadId}`, "/bots/thread/handback", { threadId });
   const runNow = (routineId: number) =>
     void post(`routine:${routineId}`, "/bots/routine/run", { routineId });
   const removeRoutine = async (routineId: number, title: string) => {
@@ -1621,7 +1618,6 @@ function WorkspaceContent({
     environmentId,
     liveStates,
     onOpen: onOpenThread,
-    onHandBack: handBack,
     onReopen: reopen,
     busy: pending !== null,
   };
@@ -2655,7 +2651,6 @@ type CardActions = {
   readonly environmentId: EnvironmentId;
   readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
   readonly onOpen: OpenBotThread;
-  readonly onHandBack: (threadId: string) => void;
   readonly onReopen: (itemId: number) => void;
   readonly busy: boolean;
 };
@@ -2803,16 +2798,11 @@ function WorkspaceCard({
 
 const THREAD_STATUS = {
   ...SIDEBAR_STATUS,
-  takenOver: {
-    icon: CircleUserRoundIcon,
-    className: "text-warning-foreground",
-    label: "Yours until handed back",
-  },
   active: { icon: CircleDotIcon, className: "text-info-foreground", label: "Working" },
   stopped: { icon: CircleAlertIcon, className: "text-destructive-foreground/80", label: "Stopped" },
   finished: { icon: CircleCheckIcon, className: "text-muted-foreground/70", label: "Finished" },
   ready: { icon: CircleCheckIcon, className: "text-success-foreground", label: "Done" },
-} satisfies Record<BotWorkspaceThreadStatus | "takenOver", (typeof SIDEBAR_STATUS)["working"]>;
+} satisfies Record<BotWorkspaceThreadStatus, (typeof SIDEBAR_STATUS)["working"]>;
 
 function ThreadRunDuration({
   startedAt,
@@ -2867,21 +2857,20 @@ function ThreadLink({
   liveState,
   environmentId,
   onOpen,
-  onHandBack,
-  busy,
 }: {
   readonly thread: BotWorkspace["threads"][number];
   readonly liveState: BotWorkspaceThreadLiveState | undefined;
   readonly environmentId: EnvironmentId;
   readonly onOpen: OpenBotThread;
-  readonly onHandBack: (threadId: string) => void;
-  readonly busy: boolean;
 }) {
   const trigger = useSideThreadTrigger();
   const ref = scopeThreadRef(environmentId, ThreadId.make(thread.threadId));
-  const state = liveState?.status ?? botWorkspaceThreadState(thread.status);
+  const state =
+    thread.settled === true
+      ? "finished"
+      : (liveState?.status ?? botWorkspaceThreadState(thread.status));
   const active = isBotWorkspaceThreadWorking(state);
-  const { icon: Icon, className, label } = THREAD_STATUS[thread.takenOver ? "takenOver" : state];
+  const { icon: Icon, className, label } = THREAD_STATUS[state];
   const startedAt = active ? liveState?.startedAt : null;
   return (
     <div className={cn(CARD_ROW, "text-xs")}>
@@ -2904,25 +2893,13 @@ function ThreadLink({
         </TooltipTrigger>
         <TooltipPopup side="top">Wakes the bot {FOLLOW_LABELS[thread.follow]}</TooltipPopup>
       </Tooltip>
-      {thread.takenOver ? (
-        <Button
-          size="xs"
-          variant="ghost-muted"
-          className="-my-1"
-          disabled={busy}
-          onClick={() => onHandBack(thread.threadId)}
-        >
-          Hand back
-        </Button>
-      ) : (
-        <span className="shrink-0 text-muted-foreground/70 tabular-nums">
-          {startedAt ? (
-            <ThreadRunDuration startedAt={startedAt} environmentId={environmentId} />
-          ) : (
-            shortSince(thread.createdAt)
-          )}
-        </span>
-      )}
+      <span className="shrink-0 text-muted-foreground/70 tabular-nums">
+        {startedAt ? (
+          <ThreadRunDuration startedAt={startedAt} environmentId={environmentId} />
+        ) : (
+          shortSince(thread.createdAt)
+        )}
+      </span>
     </div>
   );
 }

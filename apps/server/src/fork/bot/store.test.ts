@@ -62,6 +62,18 @@ const seedLegacy = (file: string) => {
   }
 };
 
+const removeV25 = `
+  DROP TABLE thread_user_messages;
+  DROP TABLE thread_reported_runs;
+  DROP TABLE thread_routine_messages;
+  ALTER TABLE threads DROP COLUMN held_user_input;
+  ALTER TABLE threads DROP COLUMN held_source_run_id;
+  ALTER TABLE threads DROP COLUMN held_routine_firing;
+  ALTER TABLE threads DROP COLUMN routine_failure_run_id;
+  ALTER TABLE threads DROP COLUMN routine_failure_firing;
+  ALTER TABLE routines DROP COLUMN last_success_firing;
+`;
+
 describe("BotStore", () => {
   it.effect("stores sparse positions and leaves omitted bots in their previous order", () =>
     Effect.gen(function* () {
@@ -119,7 +131,8 @@ describe("BotStore", () => {
       );
       {
         using db = new NodeSqlite.DatabaseSync(file);
-        db.exec(`DROP INDEX thread_routine_runs_by_message;
+        db.exec(`${removeV25}
+          DROP INDEX thread_routine_runs_by_message;
           DROP TABLE thread_routine_runs;
           DROP INDEX queue_routine_message;
           DROP INDEX threads_routine_message;
@@ -525,7 +538,11 @@ describe("BotStore", () => {
           itemId: null,
           routineId: routine,
           routineMessageId: null,
+          heldUserInput: null,
+          heldSourceRunId: null,
+          routineFailureRunId: null,
         });
+        expect(yield* reopened.listSuccessfulRoutineFirings()).toEqual([]);
         expect((yield* reopened.recentChat("old", 10)).at(-1)).toMatchObject({
           renders: [{ attachmentId: "page", title: "Report", height: 400 }],
         });
@@ -553,7 +570,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(24);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(25);
           expect(
             raw
               .prepare("SELECT attachments, routine_message_id FROM chat WHERE id = 'reply'")
@@ -596,7 +613,8 @@ describe("BotStore", () => {
       // Simulate a v23 database with a queued routine trigger and a waking item event.
       {
         using db = new NodeSqlite.DatabaseSync(file);
-        db.exec(`DROP INDEX thread_routine_runs_by_message;
+        db.exec(`${removeV25}
+          DROP INDEX thread_routine_runs_by_message;
             DROP TABLE thread_routine_runs;
             DROP INDEX queue_routine_message;
             DROP INDEX threads_routine_message;
@@ -641,6 +659,109 @@ describe("BotStore", () => {
       );
       expect(yield* upgraded.turnReplyRoutineMessageId("bot", "r2")).toBeNull();
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "backfills v24 Routine failures with known firings and retires them after the next success",
+    () =>
+      Effect.gen(function* () {
+        const file = yield* filePath;
+        const botId = "bot";
+        const seeded = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const store = yield* BotStore.make(file);
+            yield* store.createBot(
+              { id: botId, name: "Bot", modelSelection: MODEL, createdAt: AT },
+              "auto",
+            );
+            const routineId = yield* store.addRoutine(botId, {
+              title: "Daily",
+              prompt: "Check it",
+              schedule: { type: "daily", time: "09:00" },
+              nextDueAt: null,
+            });
+            yield* store.addChat({
+              id: "firing-1",
+              botId,
+              role: "event",
+              text: "Routine fired",
+              createdAt: AT,
+            });
+            for (const [threadId, routineMessageId, lastRunKey] of [
+              ["known", "firing-1", "run:old:failed"],
+              ["missing-firing", "missing", "run:other:failed"],
+              ["not-failed", "firing-1", "run:complete:completed"],
+            ] as const) {
+              yield* store.addThread({
+                threadId,
+                botId,
+                routineId,
+                routineMessageId,
+                projectId: "project",
+                itemId: null,
+                follow: "routine",
+                createdAt: AT,
+              });
+              yield* store.updateThread(threadId, { lastRunKey }, AT);
+            }
+            return routineId;
+          }),
+        );
+        {
+          using db = new NodeSqlite.DatabaseSync(file);
+          db.exec(`${removeV25} PRAGMA user_version = 24;`);
+        }
+        const store = yield* BotStore.make(file);
+        const failed = (yield* store.getThread("known"))!;
+        expect(failed).toMatchObject({ routineFailureRunId: "run:old", routineFailureFiring: 1 });
+        for (const id of ["missing-firing", "not-failed"]) {
+          expect(yield* store.getThread(id)).toMatchObject({
+            routineFailureRunId: null,
+            routineFailureFiring: null,
+          });
+        }
+        expect(
+          BotStore.isRoutineFailureSuperseded(
+            failed,
+            "run:old",
+            new Map(yield* store.listSuccessfulRoutineFirings()),
+          ),
+        ).toBe(false);
+        yield* store.addChat({
+          id: "firing-2",
+          botId,
+          role: "event",
+          text: "Routine fired again",
+          createdAt: AT,
+        });
+        yield* store.addThread({
+          threadId: "new",
+          botId,
+          routineId: seeded,
+          projectId: "project",
+          itemId: null,
+          follow: "routine",
+          createdAt: AT,
+        });
+        yield* store.recordRoutineWorkerMessage("new", "new-root", "firing-2");
+        const firing = yield* store.routineWorkerFiring("new", "new-root");
+        yield* store.recordRoutineWorkerResult(
+          (yield* store.getThread("new"))!,
+          "new-run",
+          "new-root",
+          firing,
+          "completed",
+        );
+        const successes = new Map(yield* store.listSuccessfulRoutineFirings());
+        expect(BotStore.isRoutineFailureSuperseded(failed, "run:old", successes)).toBe(true);
+        expect(
+          BotStore.isRoutineFailureSuperseded(
+            (yield* store.getThread("missing-firing"))!,
+            "run:other",
+            successes,
+          ),
+        ).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect.each(["future", "migration"])(

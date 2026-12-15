@@ -1,16 +1,14 @@
 import { useForgeDescriptorSync } from "../forges/useForgeDescriptorSync";
-import type { EnvironmentId } from "@t3tools/contracts";
-import {
-  botWorkThreadKeys,
-  filterBotInternalThreads,
-  type BotSummary,
-} from "@t3tools/fork-client/bots";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { filterBotSidebarThreads, type BotSummary } from "@t3tools/fork-client/bots";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import type { ForkEvent } from "@t3tools/fork-client/sse";
 import { useEffect, useSyncExternalStore } from "react";
 
+import { useThreadListNow } from "../../features/threads/use-thread-list-now";
 import { useEnvironments } from "../../state/environments";
 import { forkRequest, subscribeToForkEvents } from "../forkApi";
+import { botSidebarScope } from "./botSidebar";
 import { readCachedBotListings, writeCachedBotListings } from "./botListingsCache";
 
 export interface BotListing {
@@ -198,18 +196,36 @@ export function useBotListings(): ReadonlyArray<BotListing> {
   });
 }
 
-/**
- * The thread list without the bots' own work and memory threads: each bot's row stands for its
- * thread. Keyed on the joined keys, so the compiler's memo holds while the listing only re-reads.
- */
+export function useVisibleBotListings(
+  searching: boolean,
+  environmentId: EnvironmentId | null,
+  projectScope: {
+    readonly projectRefs: ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly projectId: ProjectId;
+    }>;
+  } | null,
+) {
+  return botSidebarScope(useBotListings(), searching, environmentId, projectScope?.projectRefs);
+}
+
 export function useWithoutBotWorkThreads<Thread extends ThreadLike>(
   threads: ReadonlyArray<Thread>,
+  isSearching = false,
 ): ReadonlyArray<Thread> {
-  return filterBotInternalThreads(threads, botWorkThreadKeys(useBotListings()).join("\n"));
+  const listings = useBotListings();
+  const now = useThreadListNow(threads);
+  return filterBotSidebarThreads(threads, listings, {
+    isSearching,
+    nowMs: Date.parse(now),
+  });
 }
 
 interface ThreadLike {
   readonly environmentId: EnvironmentId;
   readonly id: string;
   readonly worktreePath?: string | null | undefined;
+  readonly pinnedAt?: string | null;
+  readonly group?: unknown;
+  readonly snoozedUntil?: string | null;
 }

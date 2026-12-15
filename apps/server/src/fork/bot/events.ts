@@ -6,7 +6,10 @@
 import {
   isOrchestrationV2WorkActive,
   ThreadId,
+  ProjectId,
+  RunId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import {
@@ -14,18 +17,26 @@ import {
   monitorHoldsWakeCompletion,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import { BotRuntime } from "./BotRuntime.ts";
 import { activityLine, type ActivityLine, isTerminalRunStatus, nowIso } from "./operations.ts";
-import type { OwnedThread } from "./store.ts";
+import { HELD_RUN_SUFFIX, type OwnedThread } from "./store.ts";
+import { isConsumedSteer, isDirectUserMessage, isSteerItem } from "./userTurn.ts";
 import * as Bots from "./operations.ts";
 
 /** What a bot's thread did: a run moved, or it asks for an answer or approval. */
 export type ThreadChange =
-  | { readonly type: "run"; readonly runId: string; readonly status: string }
+  | {
+      readonly type: "run";
+      readonly runId: string;
+      readonly status: string;
+      readonly messageId?: string;
+      readonly continuesRunId?: string;
+    }
   | { readonly type: "request"; readonly requestId: string; readonly kind: string };
 
 const REPLY_CHARS = 800;
@@ -36,8 +47,13 @@ const stoppedEvent = (
   title: string | undefined,
   status: string,
   reply: string | null,
+  userInput: string | undefined,
 ) => {
-  const head = `${describe(thread, title)} ${status.replace("_", " ")}.`;
+  const userContext =
+    userInput === undefined
+      ? ""
+      : ` The user added a message directly in this thread:\n${userInput.replace(/^/gm, "  > ")}\n`;
+  const head = `${describe(thread, title)} ${status.replace("_", " ")}.${userContext}`;
   const read = `\`thread read ${thread.threadId}\``;
   const missing = `The worker left no report; read it with ${read}.`;
   if (reply === null)
@@ -56,9 +72,6 @@ const stoppedEvent = (
   const body = quoted.slice(0, REPLY_CHARS).replace(/[\uD800-\uDBFF]$/u, "");
   return `${head} Its last message:\n${body}… (cut)\n  ${read} has the rest. The worker left no report.`;
 };
-
-/** `lastRunKey` suffix of a run that completed while work it awaits runs on: shown as running. */
-const HELD = ":held";
 
 const holdsCompletion = (shell: OrchestrationV2ThreadShell) =>
   backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
@@ -89,26 +102,62 @@ const mayEndBackgroundWork = (event: OrchestrationV2DomainEvent) => {
 const describe = (thread: OwnedThread, title?: string) =>
   `Thread ${thread.threadId}${title ? ` ${JSON.stringify(title)}` : ""}${thread.itemId === null ? "" : ` (item #${thread.itemId})`}`;
 
+const runUserMessages = Effect.fn("ForkBot.runUserMessages")(function* (
+  owned: OwnedThread,
+  runId: string,
+) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const { messages } = yield* threads
+    .getProjectThreadRecords(
+      { projectId: ProjectId.make(owned.projectId), threadId: ThreadId.make(owned.threadId) },
+      ["messages"],
+      { messageRoles: ["user"], messageRunIds: [RunId.make(runId)] },
+    )
+    .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
+  return messages.toSorted(
+    (left, right) =>
+      DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+  );
+});
+
+function summarizeUserInput(latest: OrchestrationV2ConversationMessage): string {
+  const text =
+    latest.text.trim() ||
+    latest.attachments
+      .map((attachment) => (attachment.type === "image" ? "[Image]" : `[File] ${attachment.name}`))
+      .join(" ") ||
+    "[No text]";
+  return text.length > REPLY_CHARS
+    ? `${text.slice(0, REPLY_CHARS).replace(/[\uD800-\uDBFF]$/u, "")}… (cut)`
+    : text;
+}
+
 /**
  * Records what a bot's thread did and tells the bot when its follow-up says to. The store keeps
  * what was reported, so a run updated many times after it ends, or seen again by reconcile after
  * a restart, is reported once.
  */
 const observeThread = Effect.fn("ForkBot.observeThread")(function* (
-  owned: OwnedThread,
+  registered: OwnedThread,
   change: ThreadChange,
   knownShell?: OrchestrationV2ThreadShell,
 ) {
   const runtime = yield* BotRuntime;
   const bots = yield* Bots.BotOperations;
   const store = yield* runtime.store;
+  const shell =
+    knownShell ??
+    (change.type === "run" && isTerminalRunStatus(change.status)
+      ? yield* readShell(registered.threadId)
+      : null);
+  const owned = { ...registered, projectId: shell?.projectId ?? registered.projectId };
   const botId = owned.botId;
   const touch = Effect.gen(function* () {
     if (owned.itemId !== null) yield* store.updateItem(botId, owned.itemId, {}, yield* nowIso);
   });
 
   if (change.type === "request") {
-    if (owned.takenOver || owned.lastRequestId === change.requestId) return;
+    if (owned.lastRequestId === change.requestId) return;
     yield* store.updateThread(owned.threadId, { lastRequestId: change.requestId }, yield* nowIso);
     yield* touch;
     const what = change.kind === "user_input" ? "a question answered" : "an approval";
@@ -127,27 +176,23 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
     return;
   }
 
-  // A run the bot did not send is the user typing in its thread: it is theirs now. Checked on a
-  // terminal status too, since a run that ended while the server was down arrives only as that.
   const seenRun = owned.lastRunKey?.startsWith(`${change.runId}:`) === true;
-  const takenNow =
-    !owned.takenOver &&
-    !seenRun &&
-    (yield* bots.takenOverByUser(owned.projectId, owned.threadId, owned.handedBackAt));
-  if (takenNow) {
-    yield* store.clearThreadRoutineAttribution(owned.threadId);
-    yield* store.updateThread(owned.threadId, { takenOver: true }, yield* nowIso);
-    yield* bots.notify(
-      botId,
-      `The user took over ${describe(owned).toLowerCase()}. Leave it to them until they hand it back.`,
-      false,
-      owned.follow === "now" ? undefined : "profile",
-    );
+  const key = `${change.runId}:${change.status}`;
+  const terminal = isTerminalRunStatus(change.status);
+  if (terminal && (yield* store.workerRunWasReported(owned.threadId, change.runId))) return;
+  const runMessages =
+    (terminal && owned.lastRunKey !== key) || (!seenRun && owned.itemId !== null)
+      ? yield* runUserMessages(owned, change.runId)
+      : [];
+  const messages = runMessages.filter(isDirectUserMessage);
+  if (owned.itemId !== null) {
+    for (const message of messages) {
+      if (yield* store.observeUserMessage(owned, message.id, yield* nowIso)) runtime.publish(botId);
+    }
   }
-  const takenOver = owned.takenOver || takenNow;
 
-  if (!isTerminalRunStatus(change.status)) {
-    if (owned.routineId !== null && !takenOver && change.status !== "queued") {
+  if (!terminal) {
+    if (owned.routineId !== null && change.status !== "queued") {
       yield* store.resolveThreadRunRoutine(owned.threadId, change.runId, false);
     }
     if (owned.status === change.status && seenRun) return;
@@ -160,57 +205,112 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
       },
       yield* nowIso,
     );
-    runtime.publish(botId, owned.follow === "now" && !takenOver ? undefined : "profile");
+    runtime.publish(botId, owned.follow === "now" ? undefined : "profile");
     return;
   }
 
-  const key = `${change.runId}:${change.status}`;
   if (owned.lastRunKey === key) {
     if (owned.status !== change.status) {
       yield* store.updateThread(owned.threadId, { status: change.status }, yield* nowIso);
-      runtime.publish(botId, owned.follow === "now" && !takenOver ? undefined : "profile");
+      runtime.publish(botId, owned.follow === "now" ? undefined : "profile");
     }
     return;
   }
-  const shell =
-    knownShell ??
-    (change.status === "completed" || !takenOver ? yield* readShell(owned.threadId) : null);
+  if (
+    owned.heldSourceRunId === change.runId &&
+    shell?.latestRunId != null &&
+    shell.latestRunId !== change.runId
+  )
+    return;
+  const runRecord =
+    (owned.routineId === null && owned.heldSourceRunId === null) || change.messageId !== undefined
+      ? undefined
+      : (yield* (yield* ThreadManagement.ThreadManagementService)
+          .getProjectThreadRecords(
+            { projectId: ProjectId.make(owned.projectId), threadId: ThreadId.make(owned.threadId) },
+            ["runs"],
+            { runIds: [RunId.make(change.runId)] },
+          )
+          .pipe(Effect.orElseSucceed(() => ({ runs: [] })))).runs.find(
+          ({ id }) => id === change.runId,
+        );
+  const rootMessageId = change.messageId ?? runRecord?.userMessageId;
+  const rootMessage = runMessages.find(({ id }) => id === rootMessageId);
+  const continuesRunId =
+    change.continuesRunId ??
+    runRecord?.restartContinuationOfRunId ??
+    runRecord?.usageLimitContinuationOfRunId ??
+    runRecord?.manualContinuationOfRunId ??
+    rootMessage?.delegatedCompletion?.parentRunId ??
+    rootMessage?.notification?.sourceRunId;
+  const explicitFiring =
+    owned.routineId === null || rootMessageId === undefined
+      ? null
+      : yield* store.routineWorkerFiring(owned.threadId, rootMessageId);
+  const continuesHeld =
+    owned.heldSourceRunId !== null &&
+    (owned.heldSourceRunId === change.runId ||
+      owned.heldSourceRunId === continuesRunId ||
+      (change.status === "completed" &&
+        shell?.latestRunId === change.runId &&
+        shell.latestRunBackgroundWake === true &&
+        !holdsCompletion(shell)));
+  const preservesHeld = owned.heldSourceRunId !== null && !continuesHeld;
+  const heldUserInput = continuesHeld ? owned.heldUserInput : null;
+  const latestUserMessage = messages.at(-1);
+  const currentInput =
+    latestUserMessage === undefined ? null : summarizeUserInput(latestUserMessage);
+  const userInput =
+    [heldUserInput, currentInput === heldUserInput ? null : currentInput]
+      .filter((text) => text !== null)
+      .join("\n\n") || undefined;
+
+  const firing = explicitFiring ?? (continuesHeld ? owned.heldRoutineFiring : null);
   // It stays running until that work ends; the next run, or `releaseHeld`, reports the end.
   if (
+    !preservesHeld &&
     change.status === "completed" &&
     shell !== null &&
     shell.latestRunId === change.runId &&
     holdsCompletion(shell)
   ) {
-    const held = `${change.runId}${HELD}`;
+    const held = `${change.runId}${HELD_RUN_SUFFIX}`;
     if (owned.lastRunKey === held) return;
-    if (owned.routineId !== null && !takenOver) {
+    if (owned.routineId !== null) {
       yield* store.resolveThreadRunRoutine(owned.threadId, change.runId, true, true);
     }
-    yield* store.updateThread(
-      owned.threadId,
-      { status: "running", lastRunKey: held },
-      yield* nowIso,
-    );
-    runtime.publish(botId, owned.follow === "now" ? undefined : "profile");
-    return;
-  }
-  if (takenOver) {
-    yield* store.updateThread(
-      owned.threadId,
-      { status: change.status, lastRunKey: key },
-      yield* nowIso,
-    );
-    runtime.publish(botId, "profile");
+    if (
+      yield* store.holdWorkerRun(
+        owned.threadId,
+        change.runId,
+        rootMessageId,
+        userInput ?? null,
+        firing,
+        yield* nowIso,
+      )
+    ) {
+      runtime.publish(botId, owned.follow === "now" ? undefined : "profile");
+    }
     return;
   }
   const reply = yield* bots
     .replyOf(owned.projectId, owned.threadId, change.runId, true)
     .pipe(Effect.orElseSucceed(() => null));
+  const releasedHeldRunId = continuesHeld ? owned.heldSourceRunId : null;
+  if (!(yield* store.markWorkerRunReported(owned.threadId, change.runId, releasedHeldRunId)))
+    return;
   if (reply !== null && reply.trim() !== "") {
     yield* store.addMemoryInput(botId, "worker", reply, `${owned.threadId}:${change.runId}`);
   }
-  yield* store.updateThread(owned.threadId, { lastRunKey: key }, yield* nowIso);
+  if (owned.routineId !== null)
+    yield* store.recordRoutineWorkerResult(
+      owned,
+      change.runId,
+      rootMessageId,
+      firing,
+      change.status,
+    );
+  if (!preservesHeld) yield* store.updateThread(owned.threadId, { lastRunKey: key }, yield* nowIso);
   yield* touch;
   const failed = change.status !== "completed";
   const wakes = owned.follow === "now" || (owned.follow === "attention" && failed);
@@ -219,14 +319,18 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
       ? null
       : yield* store.resolveThreadRunRoutine(owned.threadId, change.runId, true);
   const routine =
-    wakes && owned.routineId !== null && routineMessageId !== null
+    wakes &&
+    (!preservesHeld || explicitFiring !== null) &&
+    userInput === undefined &&
+    owned.routineId !== null &&
+    routineMessageId !== null
       ? { messageId: routineMessageId, routineId: owned.routineId }
       : undefined;
   // The status is recorded once the bot woke, so a bot taking up the answer stays working.
   yield* bots
     .notify(
       botId,
-      stoppedEvent(owned, shell?.title, change.status, reply?.trim() ?? null),
+      stoppedEvent(owned, shell?.title, change.status, reply?.trim() ?? null, userInput),
       wakes,
       "profile",
       routine,
@@ -234,7 +338,8 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
     .pipe(
       Effect.ensuring(
         Effect.gen(function* () {
-          yield* store.updateThread(owned.threadId, { status: change.status }, yield* nowIso);
+          if (!preservesHeld)
+            yield* store.updateThread(owned.threadId, { status: change.status }, yield* nowIso);
           runtime.publish(botId, owned.follow === "now" ? undefined : "profile");
         }).pipe(Effect.orDie),
       ),
@@ -243,7 +348,8 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
 
 /** Background work holding a finished turn ended without a new run, as when the user stops it. */
 const releaseHeld = Effect.fn("ForkBot.releaseHeld")(function* (owned: OwnedThread) {
-  if (owned.lastRunKey?.endsWith(HELD) !== true) return;
+  if (owned.heldSourceRunId === null && owned.lastRunKey?.endsWith(HELD_RUN_SUFFIX) !== true)
+    return;
   const shell = yield* readShell(owned.threadId);
   if (shell === null || shell.latestRunId === null || !isTerminalRunStatus(shell.status)) return;
   yield* observeThread(
@@ -297,9 +403,45 @@ export const followThreads = Effect.fn("ForkBot.followThreads")(function* <E, R>
       }
       return;
     }
-    if (!runtime.ownedThreads.has(event.threadId)) return;
+    const botId = runtime.ownedThreads.get(event.threadId);
+    if (botId === undefined) return;
+    switch (event.type) {
+      case "thread.archived":
+      case "thread.unarchived":
+      case "thread.settled":
+      case "thread.unsettled":
+      case "thread.deleted":
+      case "thread.guest-share-updated":
+        runtime.publish(botId);
+        return;
+    }
+    if (event.type === "thread.metadata-updated") {
+      const store = yield* runtime.store;
+      const owned = yield* store.getThread(event.threadId);
+      if (owned !== null && owned.projectId !== event.payload.projectId) {
+        yield* store.updateThread(
+          event.threadId,
+          { projectId: event.payload.projectId },
+          yield* nowIso,
+        );
+        runtime.publish(botId);
+      }
+      return;
+    }
+    if (
+      event.type === "turn-item.updated" &&
+      isSteerItem(event.payload) &&
+      event.payload.createdBy === "system" &&
+      isConsumedSteer(event.payload)
+    ) {
+      yield* (yield* runtime.store).recordRoutineWorkerMessage(
+        event.threadId,
+        event.payload.messageId,
+        null,
+      );
+    }
     // Most items are streamed text or a tool's repeated updates: skip the read for those.
-    const shown = runtime.activity.get(runtime.ownedThreads.get(event.threadId) ?? "")?.key;
+    const shown = runtime.activity.get(botId)?.key;
     const line = event.type === "turn-item.updated" ? activityLine(event.payload, shown) : null;
     const mayRelease = mayEndBackgroundWork(event);
     if (
@@ -312,17 +454,37 @@ export const followThreads = Effect.fn("ForkBot.followThreads")(function* <E, R>
     const owned = yield* (yield* runtime.store).getThread(event.threadId);
     if (owned === null) return;
     if (mayRelease) yield* releaseHeld(owned);
+    if (
+      event.type === "message.updated" &&
+      isDirectUserMessage(event.payload) &&
+      event.payload.runId !== null
+    ) {
+      const reopened = yield* (yield* runtime.store).observeUserMessage(
+        owned,
+        event.payload.id,
+        yield* nowIso,
+      );
+      if (reopened) runtime.publish(botId);
+      return;
+    }
     if (event.type === "turn-item.updated") {
       if (line === null || line.key === shown) return;
-      if (owned.follow === "now" && !owned.takenOver)
-        yield* showActivity(owned.botId, owned.threadId, line);
+      if (owned.follow === "now") yield* showActivity(owned.botId, owned.threadId, line);
       return;
     }
     if (event.type === "run.updated") {
+      const continuesRunId =
+        event.payload.restartContinuationOfRunId ??
+        event.payload.usageLimitContinuationOfRunId ??
+        event.payload.manualContinuationOfRunId;
       yield* observeThread(owned, {
         type: "run",
         runId: event.payload.id,
         status: event.payload.status,
+        ...(event.payload.userMessageId === undefined
+          ? {}
+          : { messageId: event.payload.userMessageId }),
+        ...(continuesRunId === undefined ? {} : { continuesRunId }),
       });
     }
     if (event.type === "runtime-request.updated" && event.payload.status === "pending") {
@@ -354,12 +516,14 @@ export const reconcileThreads = Effect.fn("ForkBot.reconcileThreads")(function* 
   const store = runtime.existingStore();
   if (store === null) return;
   for (const listed of yield* store.listThreads()) {
-    // A held thread is closed out even when the user took it over, or it would stay running.
-    if (listed.takenOver && listed.lastRunKey?.endsWith(HELD) !== true) continue;
     const shell = yield* threads
       .getThreadShell(ThreadId.make(listed.threadId))
       .pipe(Effect.orElseSucceed(() => null));
     if (shell === null) continue;
+    if (shell.projectId !== undefined && shell.projectId !== listed.projectId) {
+      yield* store.updateThread(listed.threadId, { projectId: shell.projectId }, yield* nowIso);
+      runtime.publish(listed.botId);
+    }
     if (shell.latestRunId !== null && shell.status !== "idle") {
       yield* observeThread(
         (yield* store.getThread(listed.threadId)) ?? listed,
