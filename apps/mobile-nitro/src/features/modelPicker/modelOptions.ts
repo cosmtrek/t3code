@@ -1,3 +1,4 @@
+import { projectForkLocalAcpConfig } from "@t3tools/fork-client/local-acp-icons";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
@@ -20,6 +21,7 @@ export type ModelOption = {
   readonly providerKey: string;
   readonly providerLabel: string;
   readonly driver: string;
+  readonly iconUrl?: string | undefined;
   readonly isDefault: boolean;
   readonly isLegacy: boolean;
   readonly capabilities: ModelCapabilities | null;
@@ -31,6 +33,7 @@ export type ProviderGroup = {
   readonly providerKey: string;
   readonly providerLabel: string;
   readonly driver: string;
+  readonly iconUrl?: string | undefined;
   readonly models: ReadonlyArray<ModelOption>;
 };
 
@@ -77,6 +80,7 @@ export function buildModelOptions(
   projectId: ProjectId | null,
 ): ReadonlyArray<ModelOption> {
   if (config === null) return computeModelOptions(config, current, projectId);
+  config = projectForkLocalAcpConfig(config);
   let byArguments = modelOptionsCache.get(config);
   if (!byArguments) {
     byArguments = new Map();
@@ -145,6 +149,7 @@ function computeModelOptions(
         providerKey: provider.instanceId,
         providerLabel,
         driver: provider.driver,
+        iconUrl: provider.iconUrl,
         isDefault: model.isDefault === true,
         isLegacy: model.isLegacy === true,
         capabilities: model.capabilities,
@@ -166,6 +171,7 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
         providerKey: option.providerKey,
         providerLabel: option.providerLabel,
         driver: option.driver,
+        iconUrl: option.iconUrl,
         models: [option],
       });
   }

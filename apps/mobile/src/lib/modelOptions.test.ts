@@ -1,7 +1,11 @@
+import { projectForkLocalAcpConfig } from "@t3tools/fork-client/local-acp-icons";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { createThreadListEnvironmentsAtom } from "../state/thread-list-environments";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -22,6 +26,73 @@ import {
 } from "./modelOptions";
 
 describe("mobile model options", () => {
+  it("refreshes thread and model icons from a settings-only environment update", () => {
+    const environmentId = EnvironmentId.make("host");
+    const instanceId = ProviderInstanceId.make("local_acp");
+    const driver = ProviderDriverKind.make("acpRegistry");
+    const providers: ServerConfig["providers"] = [
+      {
+        instanceId,
+        driver,
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        slashCommands: [],
+        skills: [],
+        auth: { status: "authenticated" },
+        models: [{ slug: "test", name: "Test", isCustom: false, capabilities: null }],
+      },
+    ];
+    const config = {
+      providers,
+      environment: { capabilities: {}, platform: { machine: "laptop" } },
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [instanceId]: { driver, config: { source: "local", commandPath: "dsh" } },
+        },
+      },
+    } as ServerConfig;
+    const rawConfig = Atom.make(config);
+    const configMap = Atom.make(
+      (get) => new Map([[environmentId, projectForkLocalAcpConfig(get(rawConfig))]]),
+    );
+    const list = createThreadListEnvironmentsAtom(
+      configMap,
+      Atom.make<ReadonlyArray<EnvironmentId>>([environmentId]),
+    );
+    const registry = AtomRegistry.make();
+    try {
+      expect(registry.get(list).providersByEnvironmentId.get(environmentId)?.[0]?.iconUrl).toBe(
+        "fork-icon:deepseek",
+      );
+      expect(buildModelOptions(config, null, undefined, null)[0]?.providerIconUrl).toBe(
+        "fork-icon:deepseek",
+      );
+      const updated = {
+        ...config,
+        settings: {
+          ...config.settings,
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              config: { source: "local", commandPath: "dsh", forkLocalAcpIcon: { kind: "none" } },
+            },
+          },
+        },
+      };
+      registry.set(rawConfig, updated);
+      expect(
+        registry.get(list).providersByEnvironmentId.get(environmentId)?.[0]?.iconUrl,
+      ).toBeUndefined();
+      expect(buildModelOptions(updated, null, undefined, null)[0]?.providerIconUrl).toBeUndefined();
+    } finally {
+      registry.dispose();
+    }
+  });
+
   it("reuses options for the same config and rebuilds them for a pushed one", () => {
     const provider = {
       instanceId: "codex",
@@ -131,7 +202,7 @@ describe("mobile model options", () => {
         enabled: true,
         installed: true,
         auth: { status: "authenticated" },
-        models: [{ slug: "test", name: "Test", capabilities: null }],
+        models: [{ slug: "test", name: "Test", isCustom: false, capabilities: null }],
       })),
     } as unknown as ServerConfig;
     expect(

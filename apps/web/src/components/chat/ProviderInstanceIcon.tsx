@@ -1,3 +1,4 @@
+import { isForkLocalAcpIconUrl, LocalAcpIcon } from "../../fork/providers/LocalAcpIcon";
 import { type CSSProperties, memo } from "react";
 
 import {
@@ -119,6 +120,10 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   const [firstGlyph, ...restGlyphs] = isCustomEndpoint
     ? providerInstanceGlyphs(providerInstanceInitials(props.displayName))
     : [];
+  const forkIconUrl =
+    isAcpRegistry && isForkLocalAcpIconUrl(props.acpRegistryIconUrl)
+      ? props.acpRegistryIconUrl
+      : undefined;
   const acpRegistryIconUrl = resolveProviderInstanceAcpRegistryIconUrl({
     driverKind: props.driverKind,
     agentId: props.acpRegistryAgentId,
@@ -134,7 +139,9 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
       style={accentStyle}
       data-provider-accent-color={accentColor}
     >
-      {isAcpRegistry ? (
+      {forkIconUrl ? (
+        <LocalAcpIcon key={forkIconUrl} url={forkIconUrl} className={cn("size-5", iconClassName)} />
+      ) : isAcpRegistry ? (
         <AcpRegistryAgentIcon
           className={cn("size-5 rounded-none bg-transparent", iconClassName)}
           fallbackClassName="size-full"

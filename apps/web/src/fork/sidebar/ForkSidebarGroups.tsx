@@ -1,3 +1,4 @@
+import { serverEnvironment } from "../../state/server";
 import { useForgeDescriptorSync } from "../forges/useForgeDescriptorSync";
 import {
   DndContext,
@@ -61,7 +62,11 @@ import {
   PreviewCardPopup,
   PreviewCardTrigger,
 } from "../../components/ui/preview-card";
-import { deriveProviderInstanceEntries, shouldShowInstanceBadge } from "../../providerInstances";
+import {
+  brandProviderInstanceEntries,
+  deriveProviderInstanceEntries,
+  shouldShowInstanceBadge,
+} from "../../providerInstances";
 import { useEnvironmentMachines, useEnvironmentProviders } from "../../state/environments";
 import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
@@ -484,7 +489,9 @@ function BotRow({
   const sortable = useSortable({ id, disabled: !canReorder });
   const providers = useEnvironmentProviders();
   const machines = useEnvironmentMachines();
-  const entries = deriveProviderInstanceEntries(providers.get(listing.environmentId) ?? []);
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(listing.environmentId));
+  const derived = deriveProviderInstanceEntries(providers.get(listing.environmentId) ?? []);
+  const entries = settings ? brandProviderInstanceEntries(derived, settings) : derived;
   const entry = entries.find((candidate) => candidate.instanceId === bot.modelSelection.instanceId);
   const badge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
   const model = entry?.models.find((candidate) => candidate.slug === bot.modelSelection.model);

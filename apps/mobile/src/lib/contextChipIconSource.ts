@@ -1,3 +1,4 @@
+import { isRasterIconUrl } from "../fork/providers/contextChipIconUrl";
 import type { ContextChipIconRef } from "./composerChipPresentation";
 import { CONTEXT_CHIP_ICON_SOURCES, PROVIDER_CHIP_ICONS } from "./contextChipIcons.generated";
 import { markdownFileIconSource, markdownIconAssetUri } from "./markdownFileIcons";
@@ -11,10 +12,6 @@ export function contextChipIconSource(icon: ContextChipIconRef) {
 export function contextChipIconUri(icon: ContextChipIconRef): string | null {
   return markdownIconAssetUri(contextChipIconSource(icon)) ?? null;
 }
-
-// ACP registry icons are SVG, which native chips cannot decode.
-const isRasterIconUrl = (url: string | undefined): url is string =>
-  url !== undefined && url !== "" && !/\.svg(?:$|[?#])/iu.test(url);
 
 /** A provider's own raster image, else its bundled logo, else a generic glyph; colored logos carry an accent. */
 export function modelChipIcon(model: {

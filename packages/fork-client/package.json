@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./local-acp-icons": {
+      "types": "./src/localAcpIcons.ts",
+      "import": "./src/localAcpIcons.ts"
+    },
     "./forges": {
       "types": "./src/forges/index.ts",
       "import": "./src/forges/index.ts"

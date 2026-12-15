@@ -980,6 +980,9 @@ importers:
       '@t3tools/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@t3tools/fork-client':
+        specifier: workspace:*
+        version: link:../../packages/fork-client
       '@t3tools/shared':
         specifier: workspace:*
         version: link:../../packages/shared

@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import { CircleAlertIcon, GitBranchIcon } from "lucide-react";
@@ -5,7 +6,7 @@ import { useGT } from "gt-react";
 
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import type { useProject } from "~/state/entities";
-import { useEnvironmentProviders } from "~/state/environments";
+import { serverEnvironment } from "~/state/server";
 import { textDirection } from "~/textDirection";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { ProviderInstanceIcon } from "./chat/ProviderInstanceIcon";
@@ -24,7 +25,7 @@ export function ThreadChipHoverCard(props: {
 }) {
   const gt = useGT();
   const { shell } = props;
-  const providers = useEnvironmentProviders();
+  const config = useAtomValue(serverEnvironment.configValueAtom(shell?.environmentId ?? null));
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(
     shell?.environmentId ?? null,
   );
@@ -33,8 +34,7 @@ export function ThreadChipHoverCard(props: {
     : null;
   const provider =
     shell && instanceId
-      ? (providers.get(shell.environmentId)?.find((entry) => entry.instanceId === instanceId) ??
-        null)
+      ? (config?.providers.find((entry) => entry.instanceId === instanceId) ?? null)
       : null;
   const model = shell
     ? provider?.models.find((entry) => entry.slug === shell.modelSelection.model)

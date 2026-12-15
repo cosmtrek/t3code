@@ -342,6 +342,47 @@ Review this list after every sync, and upstream whatever upstream would take.
 | `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2{,.test}.ts`     | Disable memory use and generation on new native threads that opt out.                                                                                                                                                                                      |
 | `evals/{README.md,package.json}`                                          | Document the fork's bot workspace and inbox thread evals and register them.                                                                                                                                                                                |
 
+### Local ACP icon seams
+
+Local ACP icon choices ride in the existing per-environment settings blob. Client projections resolve
+the icon against that environment's provider instances. Registry hydration drops the setting before
+runtime reconciliation so presentation changes keep live ACP sessions.
+
+| Upstream file                                                        | Fork seam                                                                                         |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `apps/server/src/provider/ProviderInstanceRegistryHydration.ts`      | Strip the Local ACP icon field from runtime configs.                                              |
+| `apps/server/src/provider/ProviderInstanceRegistryHydration.test.ts` | Verify live instance reuse for icon changes and replacement for command changes.                  |
+| `apps/web/src/state/server.ts`                                       | Project settings-derived icons into the live config and provider atoms.                           |
+| `apps/web/src/providerInstances.ts`                                  | Resolve Local ACP branding and preserve the Registry CDN allowlist.                               |
+| `apps/web/src/providerInstances.test.ts`                             | Verify Local ACP branding across environments and Registry fallback.                              |
+| `apps/web/src/components/chat/ProviderInstanceIcon.tsx`              | Render themed presets and full-color PNGs with the fork renderer.                                 |
+| `apps/web/src/components/settings/AddProviderInstanceDialog.tsx`     | Mount the Local ACP icon picker and gate submission while processing.                             |
+| `apps/web/src/components/settings/ProviderInstanceCard.tsx`          | Mount the picker with the latest instance configuration and existing save permissions.            |
+| `apps/web/src/components/settings/AcpRegistrySearchStep.tsx`         | Validate raw search result icons before forwarding them to the shared renderer.                   |
+| `apps/web/src/components/ThreadChipHoverCard.tsx`                    | Read the provider from the thread's projected environment config.                                 |
+| `apps/web/src/components/chat/SubagentTooltipContent.tsx`            | Use the derived instance icon in subagent hover cards.                                            |
+| `apps/web/src/components/chat/V2LifecycleRow.tsx`                    | Use instance branding in lifecycle avatars.                                                       |
+| `apps/web/src/components/workflows/WorkflowRunFeed.tsx`              | Forward the projected icon into agent activity and run cards.                                     |
+| `apps/web/src/components/onboarding/WelcomeAgentSetup.tsx`           | Forward the projected icon into agent rows.                                                       |
+| `apps/web/src/components/onboarding/WelcomePage.tsx`                 | Forward the projected icon into the collapsed agent list.                                         |
+| `apps/mobile/src/state/server.ts`                                    | Project settings-derived icons into the live config and provider atoms.                           |
+| `apps/mobile/src/components/ProviderIcon.tsx`                        | Render themed presets and full-color PNGs with native image fallback.                             |
+| `apps/mobile/src/lib/modelOptions.ts`                                | Use the environment icon projection for model options.                                            |
+| `apps/mobile/src/lib/modelOptions.test.ts`                           | Verify settings-only changes reach thread rows and model options.                                 |
+| `apps/mobile/src/lib/contextChipIconSource.ts`                       | Keep fork tokens and data URIs out of the native mention-chip loader.                             |
+| `apps/mobile-nitro/package.json`                                     | Link the shared fork-client package.                                                              |
+| `apps/mobile-nitro/src/state/server.ts`                              | Project settings-derived icons into the live config and provider atoms.                           |
+| `apps/mobile-nitro/src/features/modelPicker/ProviderIcon.tsx`        | Use the fork image loader for presets and PNGs.                                                   |
+| `apps/mobile-nitro/src/features/modelPicker/modelOptions.ts`         | Carry instance icon URLs into model and provider group options.                                   |
+| `apps/mobile-nitro/src/features/modelPicker/modelOptions.test.ts`    | Verify that settings-only changes update picker icons.                                            |
+| `apps/mobile-nitro/src/features/modelPicker/ModelPicker.tsx`         | Forward icons and include them in the recyclable row comparisons.                                 |
+| `apps/mobile-nitro/src/features/thread/Composer.tsx`                 | Render the current model's instance icon.                                                         |
+| `apps/mobile-nitro/src/features/thread/ComposerCommandMenu.tsx`      | Render instance icons in model mention candidates.                                                |
+| `apps/mobile-nitro/src/features/home/ThreadListRow.tsx`              | Keep instance icons in historical provider marks.                                                 |
+| `apps/mobile-nitro/src/features/home/ThreadRowLines.tsx`             | Render the instance marks in configurable agent lines.                                            |
+| `packages/client-runtime/src/state/threadListV2.ts`                  | Expose the existing provider stack with instance metadata in place of the driver-only projection. |
+| `pnpm-lock.yaml`                                                     | Record the Nitro workspace link.                                                                  |
+
 ## Inbox and channels
 
 The inbox (`/inbox`) mirrors the conversations an external chat adapter collects, delegates

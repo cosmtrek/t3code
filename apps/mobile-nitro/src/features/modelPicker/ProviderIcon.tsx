@@ -1,3 +1,4 @@
+import { localAcpIconLoader } from "../../fork/providers/localAcpIconLoader.ts";
 import {
   normalizeProviderAccentColor,
   providerAccentForegroundColor,
@@ -73,6 +74,21 @@ export const ProviderIcon = memo(function ProviderIcon(props: {
         : props.opacity === 0.3
           ? OPACITY_STYLE_03
           : { opacity: props.opacity };
+  const icon = providerIcons[props.driver];
+  if (props.driver === "acpRegistry" && icon !== undefined) {
+    const loader = localAcpIconLoader(props.iconUrl, theme.appearance, icon[theme.appearance]);
+    if (loader !== null) {
+      return (
+        <Image
+          image={loader}
+          recyclingKey={props.iconUrl ?? undefined}
+          resizeMode="contain"
+          layout={sizeLayout}
+          {...(opacityStyle === undefined ? {} : { style: opacityStyle })}
+        />
+      );
+    }
+  }
   const acpIconUrl =
     props.driver === "acpRegistry" ? resolveOfficialAcpRegistryIconUrl(props.iconUrl) : null;
   if (acpIconUrl !== null) {
@@ -85,7 +101,6 @@ export const ProviderIcon = memo(function ProviderIcon(props: {
       />
     );
   }
-  const icon = providerIcons[props.driver];
   if (icon === undefined) {
     return <Icon name="cpu" size={props.size} color={theme.secondary} opacity={props.opacity} />;
   }

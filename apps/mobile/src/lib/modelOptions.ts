@@ -1,3 +1,4 @@
+import { projectForkLocalAcpConfig } from "@t3tools/fork-client/local-acp-icons";
 import {
   normalizeProviderAccentColor,
   resolveProviderInstanceDisplayName,
@@ -385,6 +386,7 @@ export function buildModelOptions(
       includeHidden,
     );
   }
+  config = projectForkLocalAcpConfig(config);
   let byArguments = modelOptionsCache.get(config);
   if (!byArguments) {
     byArguments = new Map();
