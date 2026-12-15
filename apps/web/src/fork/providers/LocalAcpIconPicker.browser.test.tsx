@@ -67,11 +67,14 @@ async function makeImage(color: string): Promise<File> {
   return new File([await canvas.convertToBlob()], "logo.png", { type: "image/png" });
 }
 
-it("selects Auto, Default, a preset, an upload, and resets back to Auto", async () => {
+it("selects Default, clears back to Auto on detected preset, pins preset for custom command, uploads, and resets", async () => {
   await using screen = await render(<Fixture scope="local-acp" />);
   await expect.element(screen.getByText("Automatic (DeepSeek)")).toBeVisible();
   await choose(screen, /^Default ACP$/);
   expect(currentConfig(screen).forkLocalAcpIcon).toEqual({ kind: "none" });
+  await choose(screen, /^DeepSeek \(Auto\)$/);
+  expect(currentConfig(screen)).not.toHaveProperty("forkLocalAcpIcon");
+  await screen.getByRole("button", { name: "Change command" }).click();
   await choose(screen, /^DeepSeek Official$/);
   expect(currentConfig(screen).forkLocalAcpIcon).toEqual({ kind: "preset", presetId: "deepseek" });
   await upload(screen, await makeImage("red"));
@@ -83,7 +86,7 @@ it("selects Auto, Default, a preset, an upload, and resets back to Auto", async 
     });
   await screen.getByRole("button", { name: "Reset icon to automatic" }).click();
   expect(currentConfig(screen)).not.toHaveProperty("forkLocalAcpIcon");
-  await expect.element(screen.getByText("Automatic (DeepSeek)")).toBeVisible();
+  await expect.element(screen.getByText("Automatic (Default)")).toBeVisible();
 });
 
 it("discards out-of-order uploads, keeps later config edits, and cancels on source changes", async () => {
