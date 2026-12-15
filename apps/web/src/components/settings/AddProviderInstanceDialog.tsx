@@ -1,3 +1,10 @@
+import { resolveForkLocalAcpIconUrl } from "@t3tools/fork-client/local-acp-icons";
+import {
+  configWithLocalAcpIcon,
+  LocalAcpIconPicker,
+  LocalAcpIconProcessing,
+  useLocalAcpIconPicker,
+} from "../../fork/providers/LocalAcpIconPicker";
 import { useAtomValue } from "@effect/atom-react";
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
 import { acpRegistryAgentConfig } from "@t3tools/client-runtime/acp-agents";
@@ -401,12 +408,36 @@ export function AddProviderInstanceDialog({
     !driverLocks?.configKeys.has("setupMode");
   const usesChatGpt = choosesCodexAccount && codexAccount === "chatgpt";
 
+  const isLocalAcp = choice.kind === "command";
+  const localConfig = draft.config ?? { source: "local" };
+  const iconPicker = useLocalAcpIconPicker(
+    open && step === 1 && isLocalAcp ? environmentId : null,
+    (icon) => {
+      setDrafts((existing) => {
+        const current = existing[key] ?? newDraft(choice);
+        return {
+          ...existing,
+          [key]: {
+            ...current,
+            config: configWithLocalAcpIcon(current.config ?? { source: "local" }, icon),
+          },
+        };
+      });
+    },
+  );
+  const { isUploadingIcon } = iconPicker;
+  const localIconUrl = isLocalAcp
+    ? resolveForkLocalAcpIconUrl({ driver: ACP_DRIVER_KIND, config: localConfig })
+    : undefined;
+
   const close = () => {
+    iconPicker.cancel();
     closed.current = true;
     onOpenChange(false);
   };
 
   const openDetails = (next: Choice) => {
+    if (choiceKey(next) !== key) iconPicker.cancel();
     // Rendered before focusing: the name field exists only once the step shows.
     flushSync(() => {
       setChoice(next);
@@ -425,12 +456,13 @@ export function AddProviderInstanceDialog({
 
   const goBack = () => {
     if (isSaving) return;
+    iconPicker.cancel();
     setStep(0);
   };
 
   const handleSave = async () => {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
-    if (isSaving || created) return;
+    if (isSaving || isUploadingIcon || created) return;
     if (usesChatGpt) {
       setAddingChatGptAccount(true);
       return;
@@ -715,6 +747,13 @@ export function AddProviderInstanceDialog({
                           />
                         }
                       />
+                      {isLocalAcp ? (
+                        <LocalAcpIconPicker
+                          config={localConfig}
+                          iconUrl={localIconUrl}
+                          picker={iconPicker}
+                        />
+                      ) : null}
                     </SettingsGroup>
 
                     <Collapsible
@@ -845,9 +884,11 @@ export function AddProviderInstanceDialog({
                   type="submit"
                   form={formId}
                   size="sm"
-                  disabled={isSaving || !canManageProviders}
+                  disabled={isSaving || isUploadingIcon || !canManageProviders}
                 >
-                  {isSaving ? (
+                  {isUploadingIcon ? (
+                    <LocalAcpIconProcessing />
+                  ) : isSaving ? (
                     <>
                       <Spinner aria-hidden />
                       <T>Adding…</T>

@@ -1,3 +1,5 @@
+import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts";
+import { pipe } from "effect/Function";
 import {
   ACP_REGISTRY_SEARCH_QUERY_MAX_LENGTH,
   type AcpRegistryPrepareResult,
@@ -327,7 +329,7 @@ function AcpRegistryAgentRow({
             driverKind={ProviderDriverKind.make("acpRegistry")}
             displayName={agent.name}
             acpRegistryAgentId={agent.id}
-            acpRegistryIconUrl={agent.icon ?? undefined}
+            acpRegistryIconUrl={resolveOfficialAcpRegistryIconUrl(agent.icon) ?? undefined}
             iconClassName="size-6 rounded-md text-muted-foreground"
           />
           <h4 dir="auto" className="min-w-0 truncate text-sm font-medium text-foreground">

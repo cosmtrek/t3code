@@ -194,7 +194,11 @@ export interface ThreadRowItemContent {
   readonly environmentMachine: EnvironmentMachineKind | undefined;
   readonly agents: {
     readonly instance: ThreadRowProviderInstance;
-    readonly historyDrivers: ReadonlyArray<string>;
+    readonly historyProviders: ReadonlyArray<{
+      readonly instanceId: string;
+      readonly driver: string;
+      readonly iconUrl?: string | undefined;
+    }>;
     readonly iconUrl: string | undefined;
     readonly nameLabel: string | null;
   } | null;
@@ -397,13 +401,18 @@ export function renderThreadRowToken(
     }
     case "agents": {
       if (content.agents === null) return null;
-      const { instance, historyDrivers, iconUrl, nameLabel } = content.agents;
+      const { instance, historyProviders, iconUrl, nameLabel } = content.agents;
       return (
         <View layout={PROVIDER_ROW_LAYOUT}>
-          {historyDrivers.map((driver, index) => (
+          {historyProviders.map((historical, index) => (
             // oxlint-disable-next-line react/no-array-index-key -- positional history slots
             <View key={index} layout={HISTORY_ICON_LAYOUT}>
-              <ProviderIcon driver={driver} size={12} opacity={0.3 * opacity} />
+              <ProviderIcon
+                driver={historical.driver}
+                iconUrl={historical.iconUrl}
+                size={12}
+                opacity={0.3 * opacity}
+              />
             </View>
           ))}
           <ProviderInstanceIcon

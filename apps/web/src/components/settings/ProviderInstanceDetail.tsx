@@ -1,3 +1,13 @@
+import {
+  localAcpIconConfig,
+  resolveForkLocalAcpIconUrl,
+} from "@t3tools/fork-client/local-acp-icons";
+import {
+  configWithLocalAcpIcon,
+  LocalAcpIconPicker,
+  useLocalAcpIconPicker,
+} from "../../fork/providers/LocalAcpIconPicker";
+import { useLocalAcpInstanceUpdate } from "../../fork/providers/useLocalAcpInstanceUpdate";
 import { usageAccessReadsSentence } from "@t3tools/client-runtime/state/usage-access";
 import {
   readInstanceCustomModels,
@@ -255,6 +265,15 @@ export function ProviderInstanceDetail({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const localConfig = localAcpIconConfig(instance);
+  const editScope = JSON.stringify([environmentId, instanceId]);
+  const instanceEdit = useLocalAcpInstanceUpdate(editScope, instance, onUpdate);
+  const iconPicker = useLocalAcpIconPicker(
+    localConfig === null || readOnly ? null : editScope,
+    (icon) => void instanceEdit.updateConfig((config) => configWithLocalAcpIcon(config, icon)),
+  );
+  const localIconUrl = resolveForkLocalAcpIconUrl(instance);
+  const updateInstance = instanceEdit.update;
   const { name, enabled, tone, summary, versionLabel, version, ...view } = providerInstanceView(
     { instance, provider, projectOverride, isUpdateDispatching },
     m,
@@ -287,7 +306,7 @@ export function ProviderInstanceDetail({
 
   const [customModels, updateCustomModels] = useCustomModelSaves(
     readInstanceCustomModels(instance),
-    (next) => onUpdate(withCustomModels(instance, next)),
+    (next) => updateInstance(withCustomModels(instance, next)),
   );
   const readsUsage = Object.values(PROVIDER_PRESENTATION).some(
     (presentation) => presentation.driverKind === instance.driver,
@@ -298,7 +317,7 @@ export function ProviderInstanceDetail({
   const [enteringKey, setEnteringKey] = useState(false);
   const environmentFieldNames = new Set(signInKey ? [signInKey.name] : []);
   const updateEnvironment = (environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>) =>
-    onUpdate(withProviderEnvironment(instance, environment));
+    updateInstance(withProviderEnvironment(instance, environment));
   const nameSave = useSaveFeedback();
   const usageSave = useSaveFeedback();
   const accountRows = account({
@@ -433,7 +452,7 @@ export function ProviderInstanceDetail({
             instance={instance}
             projectOverride={projectOverride}
             readOnly={readOnly}
-            onUpdate={onUpdate}
+            onUpdate={updateInstance}
           />
         </div>
       </header>
@@ -459,7 +478,7 @@ export function ProviderInstanceDetail({
                   size="xs"
                   variant="outline"
                   disabled={readOnly}
-                  onClick={() => void onUpdate(withProviderEnabled(instance, true))}
+                  onClick={() => void updateInstance(withProviderEnabled(instance, true))}
                 >
                   {gt({ context: "verb, enables a provider" })`Turn on`}
                 </Button>
@@ -596,7 +615,7 @@ export function ProviderInstanceDetail({
               part="signIn"
               value={instance.config}
               idPrefix={`provider-instance-${instanceId}`}
-              onChange={(config) => onUpdate(withProviderConfig(instance, config))}
+              onChange={(config) => updateInstance(withProviderConfig(instance, config))}
               managed={
                 instanceLocks && { keys: instanceLocks.configKeys, reason: instanceLocks.reason }
               }
@@ -619,7 +638,7 @@ export function ProviderInstanceDetail({
                 disabled={readOnly}
                 onCheckedChange={(checked) =>
                   usageSave.track(
-                    onUpdate({ ...instance, usageAccess: checked ? "allowed" : "denied" }),
+                    updateInstance({ ...instance, usageAccess: checked ? "allowed" : "denied" }),
                   )
                 }
                 aria-label={gt`Show ${{ provider: name }} in Usage`}
@@ -637,7 +656,7 @@ export function ProviderInstanceDetail({
               part="launch"
               value={instance.config}
               idPrefix={`provider-instance-${instanceId}`}
-              onChange={(config) => onUpdate(withProviderConfig(instance, config))}
+              onChange={(config) => updateInstance(withProviderConfig(instance, config))}
               managed={
                 instanceLocks && { keys: instanceLocks.configKeys, reason: instanceLocks.reason }
               }
@@ -672,7 +691,7 @@ export function ProviderInstanceDetail({
                 environmentFieldNames,
               )}
               onChange={(environment) =>
-                onUpdate(
+                updateInstance(
                   withGenericProviderEnvironment(instance, environmentFieldNames, environment),
                 )
               }
@@ -711,7 +730,7 @@ export function ProviderInstanceDetail({
                 displayName={name}
                 value={normalizeProviderAccentColor(instance.accentColor)}
                 onCommit={(value) =>
-                  nameSave.track(onUpdate(withProviderAccentColor(instance, value)))
+                  nameSave.track(updateInstance(withProviderAccentColor(instance, value)))
                 }
               />
               <DraftInput
@@ -721,7 +740,7 @@ export function ProviderInstanceDetail({
                 className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
                 value={instance.displayName ?? ""}
                 onCommit={(value) =>
-                  nameSave.track(onUpdate(withProviderDisplayName(instance, value)))
+                  nameSave.track(updateInstance(withProviderDisplayName(instance, value)))
                 }
                 placeholder={driverOption?.label ?? gt`Provider name`}
                 spellCheck={false}
@@ -729,6 +748,14 @@ export function ProviderInstanceDetail({
             </div>
           }
         />
+        {localConfig !== null ? (
+          <LocalAcpIconPicker
+            config={localConfig}
+            iconUrl={localIconUrl}
+            disabled={readOnly}
+            picker={iconPicker}
+          />
+        ) : null}
       </SettingsSection>
 
       {provider?.driver === "acpRegistry" ? (

@@ -1,6 +1,12 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import type { AnyProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as Schema from "effect/Schema";
+import { makeProviderInstanceRegistry } from "./ProviderInstanceRegistry.ts";
 import {
   DEFAULT_SERVER_SETTINGS,
   SecretProviderKind,
@@ -57,6 +63,75 @@ describe("deriveProviderInstanceConfigMap", () => {
     expect(merged[instanceId]).toBe(settings.providerInstances[instanceId]);
   });
 });
+
+effectIt.effect(
+  "keeps Local ACP instances on icon changes and replaces them on launch changes",
+  () =>
+    Effect.gen(function* () {
+      const driverKind = ProviderDriverKind.make("acpRegistry");
+      const id = ProviderInstanceId.make("local_acp");
+      let creates = 0;
+      let closes = 0;
+      const driver: AnyProviderDriver = {
+        driverKind,
+        metadata: { displayName: "Local ACP" },
+        configSchema: Schema.Unknown,
+        defaultConfig: () => ({}),
+        create: (input) =>
+          Effect.gen(function* () {
+            creates++;
+            expect(input.config).not.toHaveProperty("forkLocalAcpIcon");
+            yield* Effect.addFinalizer(() => Effect.sync(() => void closes++));
+            return {
+              instanceId: input.instanceId,
+              enabled: input.enabled,
+              snapshot: {
+                snapshot: Effect.die("unused"),
+                refresh: Effect.die("unused"),
+                changes: Stream.empty,
+              },
+            } as unknown as ProviderInstance;
+          }),
+      };
+      const settings = (commandPath: string, forkLocalAcpIcon: unknown) =>
+        settingsWith({
+          providerInstances: {
+            [id]: {
+              driver: driverKind,
+              config: { source: "local", commandPath, forkLocalAcpIcon },
+            },
+          },
+        });
+      const initial = settings("dsh", { kind: "preset", presetId: "deepseek" });
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [driver],
+        configMap: deriveProviderInstanceConfigMap(initial),
+      });
+
+      const live = yield* registry.getInstance(id);
+      expect(live).toBeDefined();
+      const updated = settings("dsh", { kind: "none" });
+      yield* mutator.reconcile(deriveProviderInstanceConfigMap(updated));
+      expect(updated.providerInstances[id]?.config).toHaveProperty("forkLocalAcpIcon", {
+        kind: "none",
+      });
+      expect(yield* registry.getInstance(id)).toBe(live);
+      expect({ creates, closes }).toEqual({ creates: 1, closes: 0 });
+
+      yield* mutator.reconcile(
+        deriveProviderInstanceConfigMap(settings("new-dsh", { kind: "none" })),
+      );
+      expect(yield* registry.getInstance(id)).not.toBe(live);
+      expect({ creates, closes }).toEqual({ creates: 2, closes: 1 });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        SecretResolver.layer({ drivers: [], secretProviders: Effect.succeed({}) }).pipe(
+          Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
 
 describe("layerSettingsWatcher", () => {
   const provider = (label: string) => ({

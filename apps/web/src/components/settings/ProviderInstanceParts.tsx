@@ -15,6 +15,8 @@ import {
   hasProviderCompatibilityWarning,
   providerVersionState,
 } from "@t3tools/client-runtime/provider-update";
+import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts/acpRegistry";
+import { resolveForkLocalAcpIconUrl } from "@t3tools/fork-client/local-acp-icons";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -80,6 +82,7 @@ export function providerInstanceView(
 export function ProviderTitleIcon({ instance }: { readonly instance: ProviderInstanceConfig }) {
   const accentColor = normalizeProviderAccentColor(instance.accentColor);
   const local = readProviderConfigText(instance.config, "source") === "local";
+  const localIconUrl = resolveForkLocalAcpIconUrl(instance);
   return (
     <ProviderInstanceIcon
       driverKind={instance.driver}
@@ -90,8 +93,10 @@ export function ProviderTitleIcon({ instance }: { readonly instance: ProviderIns
       }
       acpRegistryIconUrl={
         local
-          ? undefined
-          : (readProviderConfigText(instance.config, "registryIconUrl") ?? undefined)
+          ? localIconUrl
+          : (resolveOfficialAcpRegistryIconUrl(
+              readProviderConfigText(instance.config, "registryIconUrl"),
+            ) ?? undefined)
       }
       showBadge={Boolean(accentColor)}
       className="h-5 min-w-5"

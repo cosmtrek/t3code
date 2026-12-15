@@ -1,3 +1,4 @@
+import { projectForkLocalAcpConfig } from "@t3tools/fork-client/local-acp-icons";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -78,6 +79,7 @@ export function buildModelOptions(
   projectId: ProjectId | null,
 ): ReadonlyArray<ModelOption> {
   if (config === null) return computeModelOptions(config, current, projectId);
+  config = projectForkLocalAcpConfig(config);
   let byArguments = modelOptionsCache.get(config);
   if (!byArguments) {
     byArguments = new Map();

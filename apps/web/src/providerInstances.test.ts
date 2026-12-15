@@ -3,6 +3,8 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { describe, expect, it } from "vite-plus/test";
 import {
   applyProviderInstanceSettings,
+  brandProviderInstanceEntries,
+  deriveProviderEntriesByEnvironment,
   deriveProviderInstanceEntries,
   getDefaultProviderInstanceModel,
   isProviderInstancePickerReady,
@@ -376,4 +378,39 @@ describe("resolveProviderInstanceInitials", () => {
       "BA",
     ]);
   });
+});
+
+it("brands Local ACP from each environment and preserves an official registry icon", () => {
+  const instanceId = ProviderInstanceId.make("local_acp");
+  const driver = ProviderDriverKind.make("acpRegistry");
+  const snapshot = {
+    ...provider({ provider: driver, instanceId }),
+    iconUrl: "https://cdn.agentclientprotocol.com/agents/example.svg",
+  };
+  const providers = [snapshot];
+  const auto = {
+    providerInstances: {
+      [instanceId]: { driver, config: { source: "local", commandPath: "dsh" } },
+    },
+    projectSettingsOverrides: {},
+  };
+  const explicitDefault = {
+    ...auto,
+    providerInstances: {
+      [instanceId]: {
+        driver,
+        config: { source: "local", commandPath: "dsh", forkLocalAcpIcon: { kind: "none" } },
+      },
+    },
+  };
+  const projected = deriveProviderEntriesByEnvironment([
+    ["alpha", providers, auto],
+    ["beta", providers, explicitDefault],
+  ]);
+  expect(projected.get("alpha")?.get(instanceId)?.acpRegistryIconUrl).toBe("fork-icon:deepseek");
+  expect(projected.get("beta")?.get(instanceId)?.acpRegistryIconUrl).toBeUndefined();
+  const registry = brandProviderInstanceEntries(deriveProviderInstanceEntries(providers), {
+    providerInstances: { [instanceId]: { driver, config: { source: "registry" } } },
+  });
+  expect(registry[0]?.acpRegistryIconUrl).toBe(snapshot.iconUrl);
 });

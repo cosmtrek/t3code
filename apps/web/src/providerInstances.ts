@@ -1,4 +1,9 @@
+import {
+  localAcpIconConfig,
+  resolveForkLocalAcpIconUrl,
+} from "@t3tools/fork-client/local-acp-icons";
 import * as Function from "effect/Function";
+import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts/acpRegistry";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -159,11 +164,18 @@ function applyProviderInstanceBranding(
     explicitInstance.config !== null && typeof explicitInstance.config === "object"
       ? (explicitInstance.config as Readonly<Record<string, unknown>>)
       : null;
-  if (config?.source === "local") {
-    return { ...entry, acpRegistryAgentId: undefined, acpRegistryIconUrl: undefined };
+  if (localAcpIconConfig(explicitInstance) !== null) {
+    return {
+      ...entry,
+      acpRegistryAgentId: undefined,
+      acpRegistryIconUrl: resolveForkLocalAcpIconUrl(explicitInstance) ?? undefined,
+    };
   }
   const agentId = config?.agentId;
-  const iconUrl = config?.registryIconUrl;
+  const iconUrl =
+    typeof config?.registryIconUrl === "string"
+      ? resolveOfficialAcpRegistryIconUrl(config.registryIconUrl)
+      : null;
   return {
     ...entry,
     ...(typeof agentId === "string" && agentId.trim()

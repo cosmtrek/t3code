@@ -1,3 +1,4 @@
+import { projectForkLocalAcpConfig } from "@t3tools/fork-client/local-acp-icons";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   EnvironmentTheme,
@@ -31,10 +32,28 @@ import { reuseProvidersIgnoringCheckedAt } from "./serverProviders.logic";
 import { type ProviderUpdateCandidate } from "@t3tools/client-runtime/provider-update-all";
 import { reuseProviderUpdateCandidates } from "../components/ProviderUpdateLaunchNotification.logic";
 
-export const serverEnvironment = createServerEnvironmentAtoms(connectionAtomRuntime, {
+const rawServerEnvironment = createServerEnvironmentAtoms(connectionAtomRuntime, {
   initialConfigValueAtom: environmentSession.initialConfigValueAtom,
   omitRefreshedProviders: true,
 });
+
+const configValueAtom = Atom.family(
+  (environmentId: Parameters<typeof rawServerEnvironment.configValueAtom>[0]) =>
+    Atom.make((get) => {
+      const config = get(rawServerEnvironment.configValueAtom(environmentId));
+      return config === null ? null : projectForkLocalAcpConfig(config);
+    }),
+);
+
+export const serverEnvironment = {
+  ...rawServerEnvironment,
+  configValueAtom,
+  providersValueAtom: Atom.family(
+    (environmentId: Parameters<typeof rawServerEnvironment.providersValueAtom>[0]) =>
+      Atom.make((get) => get(configValueAtom(environmentId))?.providers ?? null),
+  ),
+};
+
 export const environmentUpdateStatesAtom = environmentAtomList(
   "web-environment-update-states",
   serverEnvironment.updateStateAtom,

@@ -1,3 +1,4 @@
+import { projectForkLocalAcpConfig } from "@t3tools/fork-client/local-acp-icons";
 import { useAtomValue } from "@effect/atom-react";
 import {
   createOutdatedServerDescriptionCommand,
@@ -27,10 +28,27 @@ export const environmentSession = createEnvironmentSessionAtoms(connectionAtomRu
  * Each environment's live server config: providers with their model catalogs (on demand covers
  * only slash commands and skills), usage limits and the shared settings such as model favorites.
  */
-export const serverEnvironment = createServerEnvironmentAtoms(connectionAtomRuntime, {
+const rawServerEnvironment = createServerEnvironmentAtoms(connectionAtomRuntime, {
   initialConfigValueAtom: environmentSession.initialConfigValueAtom,
   omitRefreshedProviders: true,
 });
+
+const configValueAtom = Atom.family(
+  (environmentId: Parameters<typeof rawServerEnvironment.configValueAtom>[0]) =>
+    Atom.make((get) => {
+      const config = get(rawServerEnvironment.configValueAtom(environmentId));
+      return config === null ? null : projectForkLocalAcpConfig(config);
+    }),
+);
+
+export const serverEnvironment = {
+  ...rawServerEnvironment,
+  configValueAtom,
+  providersValueAtom: Atom.family(
+    (environmentId: Parameters<typeof rawServerEnvironment.providersValueAtom>[0]) =>
+      Atom.make((get) => get(configValueAtom(environmentId))?.providers ?? null),
+  ),
+};
 
 export const describeOutdatedServer = createOutdatedServerDescriptionCommand(connectionAtomRuntime);
 export const updateOutdatedServer = createOutdatedServerUpdateCommand(connectionAtomRuntime);

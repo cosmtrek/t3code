@@ -1,3 +1,4 @@
+import { localAcpIconConfig } from "@t3tools/fork-client/local-acp-icons";
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
@@ -58,6 +59,12 @@ export const deriveProviderInstanceConfigMap = (
   settings: ServerSettings,
 ): ProviderInstanceConfigMap => {
   const merged: Record<string, ProviderInstanceConfig> = { ...settings.providerInstances };
+  for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
+    const config = localAcpIconConfig(instance);
+    if (config === null || !Object.hasOwn(config, "forkLocalAcpIcon")) continue;
+    const { forkLocalAcpIcon: _icon, ...runtimeConfig } = config;
+    merged[instanceId] = { ...instance, config: runtimeConfig };
+  }
 
   for (const driver of BUILT_IN_DRIVERS) {
     if (driver.metadata.hasDefaultInstance === false) continue;

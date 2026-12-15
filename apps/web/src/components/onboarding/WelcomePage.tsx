@@ -1,3 +1,4 @@
+import { isForkLocalAcpIconUrl } from "../../fork/providers/LocalAcpIcon";
 import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -955,13 +956,14 @@ function AgentLogoStack({
 }) {
   if (providers.length === 0 && !acp) return null;
   return (
-    <span className="flex items-center gap-2 opacity-60 grayscale" aria-hidden>
+    <span className="flex items-center gap-2 opacity-60" aria-hidden>
       {providers.slice(0, 6).map((provider) => (
         <ProviderInstanceIcon
           key={provider.instanceId}
           driverKind={provider.driver}
           displayName={agentName(provider)}
-          iconClassName="size-3.5"
+          acpRegistryIconUrl={provider.iconUrl}
+          iconClassName={cn("size-3.5", !isForkLocalAcpIconUrl(provider.iconUrl) && "grayscale")}
         />
       ))}
       {acp ? <ACPRegistryIcon className="size-3.5" /> : null}
