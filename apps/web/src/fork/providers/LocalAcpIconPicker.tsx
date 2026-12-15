@@ -156,6 +156,8 @@ export function LocalAcpIconPicker(props: {
       {props.picker.error}
     </span>
   ) : undefined;
+  const activeTile = value === "auto" ? (autoPreset?.id ?? "default") : value;
+  const gridColsClassName = LOCAL_ACP_ICON_PRESETS.length >= 2 ? "grid-cols-3" : "grid-cols-2";
   const selectPreset = (icon: ForkLocalAcpIconConfig | undefined) => {
     props.picker.select(icon);
     setOpen(false);
@@ -214,70 +216,73 @@ export function LocalAcpIconPicker(props: {
               }
             />
             <PopoverPopup side="bottom" align="end" sideOffset={6} width="md" padding="compact">
-              <div className="grid gap-3 py-1">
-                <div className="grid gap-2">
-                  <div className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Preset icons
+              <div className="grid w-full min-w-0 gap-3 py-1">
+                <div className="grid min-w-0 gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Preset icons
+                    </span>
+                    {hasExplicitIcon ? (
+                      <button
+                        type="button"
+                        className="shrink-0 cursor-pointer rounded text-2xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        onClick={() => selectPreset(undefined)}
+                      >
+                        Reset
+                      </button>
+                    ) : null}
                   </div>
-                  <div className="grid grid-cols-3 gap-2" role="group" aria-label="Preset icons">
+                  <div
+                    className={cn("grid gap-2", gridColsClassName)}
+                    role="group"
+                    aria-label="Preset icons"
+                  >
                     <button
                       type="button"
-                      aria-label={`Auto (${autoPreset?.label ?? "Default"})`}
-                      aria-pressed={value === "auto"}
+                      aria-label={autoPreset === null ? "Default (Auto)" : "Default ACP"}
+                      aria-pressed={activeTile === "default"}
                       className={cn(
                         "flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                        value === "auto"
+                        activeTile === "default"
                           ? "border-ring bg-accent/20 text-foreground"
                           : "border-border/70 bg-background/60 text-foreground hover:bg-muted/50",
                       )}
-                      onClick={() => selectPreset(undefined)}
-                    >
-                      <CurrentIconMark
-                        iconUrl={autoPreset ? `fork-icon:${autoPreset.id}` : null}
-                        className="size-5"
-                      />
-                      <span className="mt-0.5 text-xs font-medium leading-tight">Auto</span>
-                      <span className="text-2xs leading-tight text-muted-foreground">
-                        {autoPreset?.label ?? "Default"}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Default ACP"
-                      aria-pressed={value === "default"}
-                      className={cn(
-                        "flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                        value === "default"
-                          ? "border-ring bg-accent/20 text-foreground"
-                          : "border-border/70 bg-background/60 text-foreground hover:bg-muted/50",
-                      )}
-                      onClick={() => selectPreset({ kind: "none" })}
+                      onClick={() =>
+                        selectPreset(autoPreset === null ? undefined : { kind: "none" })
+                      }
                     >
                       <DefaultAcpGlyph className="size-5" />
                       <span className="mt-0.5 text-xs font-medium leading-tight">Default</span>
-                      <span className="text-2xs leading-tight text-muted-foreground">ACP</span>
+                      <span className="text-2xs leading-tight text-muted-foreground">
+                        {autoPreset === null ? "Auto" : "ACP"}
+                      </span>
                     </button>
-                    {LOCAL_ACP_ICON_PRESETS.map(({ id, label }) => (
-                      <button
-                        key={id}
-                        type="button"
-                        aria-label={`${label} Official`}
-                        aria-pressed={value === id}
-                        className={cn(
-                          "flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                          value === id
-                            ? "border-ring bg-accent/20 text-foreground"
-                            : "border-border/70 bg-background/60 text-foreground hover:bg-muted/50",
-                        )}
-                        onClick={() => selectPreset({ kind: "preset", presetId: id })}
-                      >
-                        <LocalAcpIcon url={`fork-icon:${id}`} className="size-5" />
-                        <span className="mt-0.5 text-xs font-medium leading-tight">{label}</span>
-                        <span className="text-2xs leading-tight text-muted-foreground">
-                          Official
-                        </span>
-                      </button>
-                    ))}
+                    {LOCAL_ACP_ICON_PRESETS.map(({ id, label }) => {
+                      const isDetected = autoPreset?.id === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-label={isDetected ? `${label} (Auto)` : `${label} Official`}
+                          aria-pressed={activeTile === id}
+                          className={cn(
+                            "flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                            activeTile === id
+                              ? "border-ring bg-accent/20 text-foreground"
+                              : "border-border/70 bg-background/60 text-foreground hover:bg-muted/50",
+                          )}
+                          onClick={() =>
+                            selectPreset(isDetected ? undefined : { kind: "preset", presetId: id })
+                          }
+                        >
+                          <LocalAcpIcon url={`fork-icon:${id}`} className="size-5" />
+                          <span className="mt-0.5 text-xs font-medium leading-tight">{label}</span>
+                          <span className="text-2xs leading-tight text-muted-foreground">
+                            {isDetected ? "Auto" : "Official"}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -291,7 +296,7 @@ export function LocalAcpIconPicker(props: {
 
                 <div
                   className={cn(
-                    "flex items-center justify-between gap-2.5 rounded-xl border border-dashed px-3 py-2.5 transition-colors",
+                    "flex min-w-0 items-center justify-between gap-2 rounded-xl border border-dashed px-2.5 py-2.5 transition-colors",
                     isDropTarget ? "border-ring bg-accent/20" : "border-border/80 bg-muted/20",
                   )}
                   onDragEnter={(event) => {
@@ -318,7 +323,7 @@ export function LocalAcpIconPicker(props: {
                     </span>
                     <div className="min-w-0">
                       <p className="truncate text-xs font-medium text-foreground">Custom image</p>
-                      <p className="truncate text-2xs text-muted-foreground">Drop PNG, SVG, WebP</p>
+                      <p className="truncate text-2xs text-muted-foreground">PNG, SVG, WebP</p>
                     </div>
                   </div>
                   <Button
