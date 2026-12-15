@@ -9,6 +9,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import {
   botInitial,
+  botRowStatus,
   mergeBotListings,
   type BotAttention,
   type BotRowStatus,
@@ -19,7 +20,7 @@ import { useNavigationState } from "@react-navigation/native";
 import { useMessages } from "gt-react-native";
 import { Atom } from "effect/reactivity";
 import { useMemo, useSyncExternalStore } from "react";
-import { Platform, Pressable, View, type ViewStyle } from "react-native";
+import { Platform, Pressable, StyleSheet, View, type ViewStyle } from "react-native";
 
 import { ProviderInstanceIcon } from "../../components/ProviderIcon";
 import { RelativeTime } from "../../components/RelativeTime";
@@ -76,8 +77,12 @@ const DOT_CLASS_NAME = {
   failed: "bg-danger-foreground",
   unread: "bg-adaptive-emerald-600-400",
   working: "bg-adaptive-sky-600-400",
-  idle: "bg-foreground-muted",
-} as const satisfies Record<BotAttention | "idle", string>;
+} as const satisfies Record<BotAttention, string>;
+const AVATAR_SIZE = 32;
+// Uniwind sets rem = 14 (1 spacing unit = 3.5pt), so px-3 = 10.5pt and px-4 = 14pt.
+const SHORTCUT_RAIL_LEFT = (Platform.OS === "android" ? 10.5 : 14) + AVATAR_SIZE / 2;
+const SHORTCUT_STEM_TOP = 8.75 + AVATAR_SIZE;
+
 export function ForkBotsGroup(props: {
   readonly listings: ReadonlyArray<BotListing>;
   readonly allowedProjectKeys?: ReadonlySet<string> | undefined;
@@ -181,21 +186,24 @@ export function ForkBotsGroup(props: {
           )}
           style={{ borderRadius: CARD_RADIUS }}
         >
-          {rows.map(({ listing, bot, status, shortcutRows, revealShortcuts }, index) => (
-            <BotRow
-              key={`${listing.environmentId}:${bot.id}`}
-              listing={listing}
-              environmentLabel={listings.length > 1 ? listing.label : null}
-              bot={bot}
-              status={status}
-              pane={pane}
-              selected={selectedBotKey === `${listing.environmentId}:${bot.id}`}
-              shortcutRows={shortcutRows}
-              revealShortcuts={revealShortcuts}
-              onSelectThread={onSelectThread}
-              showTrailingDivider={index < rows.length - 1}
-            />
-          ))}
+          {rows.map(
+            ({ listing, bot, status, workBlocked, shortcutRows, revealShortcuts }, index) => (
+              <BotRow
+                key={`${listing.environmentId}:${bot.id}`}
+                listing={listing}
+                environmentLabel={listings.length > 1 ? listing.label : null}
+                bot={bot}
+                statusWithShortcuts={status}
+                workBlocked={workBlocked}
+                pane={pane}
+                selected={selectedBotKey === `${listing.environmentId}:${bot.id}`}
+                shortcutRows={shortcutRows}
+                revealShortcuts={revealShortcuts}
+                onSelectThread={onSelectThread}
+                showTrailingDivider={index < rows.length - 1}
+              />
+            ),
+          )}
         </View>
       )}
     </View>
@@ -206,7 +214,8 @@ function BotRow(props: {
   readonly listing: BotListing;
   readonly environmentLabel: string | null;
   readonly bot: BotSummary;
-  readonly status: BotRowStatus<ThreadListV2Status>;
+  readonly statusWithShortcuts: BotRowStatus<ThreadListV2Status>;
+  readonly workBlocked: ThreadListV2Status | null;
   readonly pane: "screen" | "sidebar";
   readonly selected: boolean;
   readonly showTrailingDivider: boolean;
@@ -219,13 +228,15 @@ function BotRow(props: {
   const selectDetail = useSelectWorkspaceDetail();
   const sidebarPane = props.pane === "sidebar";
   const appearance = getThreadListV2RowAppearance(theme, sidebarPane, props.selected);
-  const { bot, status, selected, shortcutRows, revealShortcuts } = props;
+  const { bot, selected, shortcutRows, revealShortcuts } = props;
   const preferenceKey = `botShortcutsExpanded:${props.listing.environmentId}:${bot.id}`;
   const preferredExpanded = useSyncExternalStore(
     (listener) => subscribeForkPreference(preferenceKey, listener),
     () => readForkPreference(preferenceKey) === true,
   );
   const expanded = preferredExpanded || revealShortcuts;
+  const showShortcuts = expanded && shortcutRows.length > 0;
+  const status = expanded ? botRowStatus(bot, props.workBlocked) : props.statusWithShortcuts;
   const provider = useBotProvider(props.listing.environmentId, bot);
   const surfaceColor = selected ? theme["--color-thread-selected"] : theme["--color-grouped-card"];
   const rowStyle: ViewStyle = { backgroundColor: surfaceColor, borderRadius: ROW_RADIUS };
@@ -238,42 +249,89 @@ function BotRow(props: {
     ? selectedThreadRowColors.mutedForegroundClassName
     : appearance.mutedForegroundClassName;
 
+  const shortcutToggle =
+    shortcutRows.length > 0 ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Shortcuts for ${bot.name}, ${shortcutRows.length}`}
+        disabled={revealShortcuts}
+        accessibilityState={{ expanded, disabled: revealShortcuts }}
+        className="shrink-0 flex-row items-center justify-center gap-0.5 active:opacity-70"
+        style={{ minHeight: 32, minWidth: 36 }}
+        hitSlop={6}
+        onPress={() => writeForkPreference(preferenceKey, !preferredExpanded)}
+      >
+        <Text className={cn("text-xs tabular-nums", muted)}>{shortcutRows.length}</Text>
+        <SymbolView
+          name={expanded ? "chevron.down" : "chevron.right"}
+          size={9}
+          tintColorClassName={
+            selected ? selectedThreadRowColors.iconTintClassName : "accent-icon-subtle"
+          }
+        />
+      </Pressable>
+    ) : null;
   const content = (
-    <View className="flex-row items-start gap-3">
-      <View className="size-9 items-center justify-center rounded-full bg-primary/15">
+    <View pointerEvents="box-none" className="flex-row items-start gap-3">
+      <View
+        pointerEvents="none"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        className="items-center justify-center rounded-[9px] bg-foreground/[0.08]"
+        style={{ width: AVATAR_SIZE, height: AVATAR_SIZE }}
+      >
         <Text
           className={cn(
-            "text-sm font-t3-bold",
-            selected ? selectedThreadRowColors.foregroundClassName : "text-primary-text",
+            "text-xs font-t3-semibold",
+            selected ? selectedThreadRowColors.foregroundClassName : "text-foreground/80",
           )}
         >
           {botInitial(bot.name)}
         </Text>
       </View>
-      <View className="min-w-0 flex-1">
-        <View className="flex-row items-center gap-2">
-          <Text
-            className={cn(
-              "flex-1 text-base",
-              !recede && "font-t3-medium",
-              foreground,
-              recede && "opacity-55",
-            )}
-            numberOfLines={1}
-          >
-            {bot.name}
-          </Text>
-          <BotStatus
-            status={status}
-            selected={selected}
-            tertiary={appearance.tertiaryForegroundClassName}
-          />
+      <View pointerEvents="box-none" className="min-w-0 flex-1">
+        <View pointerEvents="box-none" className="flex-row items-center gap-2">
+          <View pointerEvents="box-none" className="min-w-0 flex-1 flex-row items-center gap-1">
+            <View
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              className="min-w-0 shrink"
+            >
+              <Text
+                className={cn(
+                  "text-base",
+                  !recede && "font-t3-medium",
+                  foreground,
+                  recede && "opacity-55",
+                )}
+                numberOfLines={1}
+              >
+                {bot.name}
+              </Text>
+            </View>
+            {shortcutToggle}
+          </View>
+          {status.kind === "none" ? null : (
+            <View
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              className="shrink-0"
+            >
+              <BotStatus
+                status={status}
+                selected={selected}
+                tertiary={appearance.tertiaryForegroundClassName}
+              />
+            </View>
+          )}
         </View>
         <View
-          className={cn(
-            "mt-0.5 flex-row items-center gap-2",
-            shortcutRows.length > 0 && "min-h-8 pr-12",
-          )}
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          className="mt-0.5 flex-row items-center gap-2"
         >
           <Text
             className={cn(
@@ -308,10 +366,7 @@ function BotRow(props: {
   );
 
   return (
-    <View
-      className={cn("overflow-hidden", status.kind === "paused" && "opacity-60")}
-      style={{ borderRadius: ROW_RADIUS }}
-    >
+    <View className="overflow-hidden" style={{ borderRadius: ROW_RADIUS }}>
       <View>
         <RowPressable
           accessibilityRole="button"
@@ -321,7 +376,7 @@ function BotRow(props: {
           accessibilityState={{ selected }}
           interactionClassName={appearance.interactionClassName}
           interactionOpacity={appearance.interactionOpacity}
-          style={rowStyle}
+          style={[rowStyle, StyleSheet.absoluteFill]}
           onPress={() =>
             selectDetail({
               name: "Bot",
@@ -329,41 +384,36 @@ function BotRow(props: {
             })
           }
         >
-          <View className={Platform.OS === "android" ? "px-3 py-2.5" : "px-4 py-2.5"}>
-            {content}
-          </View>
+          {null}
         </RowPressable>
-        {shortcutRows.length > 0 ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Shortcuts for ${bot.name}, ${shortcutRows.length}`}
-            disabled={revealShortcuts}
-            accessibilityState={{ expanded, disabled: revealShortcuts }}
-            className={cn(
-              "absolute bottom-2.5 min-h-8 min-w-9 items-end justify-center active:opacity-70",
-              Platform.OS === "android" ? "right-3" : "right-4",
-            )}
-            onPress={() => writeForkPreference(preferenceKey, !preferredExpanded)}
-          >
-            <View className="flex-row items-center gap-1 rounded-full bg-foreground/10 px-2 py-0.5">
-              <Text className={cn("text-xs tabular-nums", muted)}>{shortcutRows.length}</Text>
-              <SymbolView
-                name={expanded ? "chevron.down" : "chevron.right"}
-                size={9}
-                tintColorClassName={
-                  selected ? selectedThreadRowColors.iconTintClassName : "accent-icon-subtle"
-                }
-              />
-            </View>
-          </Pressable>
+        <View
+          pointerEvents="box-none"
+          className={cn(
+            Platform.OS === "android" ? "px-3 py-2.5" : "px-4 py-2.5",
+            status.kind === "paused" && "opacity-60",
+          )}
+        >
+          {content}
+        </View>
+        {showShortcuts ? (
+          <View
+            pointerEvents="none"
+            className="absolute bottom-0 w-px bg-foreground"
+            style={{
+              top: SHORTCUT_STEM_TOP,
+              left: SHORTCUT_RAIL_LEFT,
+              opacity: revealShortcuts ? 0.35 : 0.2,
+            }}
+          />
         ) : null}
       </View>
-      {expanded
-        ? shortcutRows.map((shortcut) => (
+      {showShortcuts
+        ? shortcutRows.map((shortcut, index) => (
             <BotShortcutRow
               key={shortcut.shell.id}
               shortcut={shortcut}
-              environmentLabel={props.environmentLabel}
+              last={index === shortcutRows.length - 1}
+              activeGroup={revealShortcuts}
               pane={props.pane}
               onSelectThread={props.onSelectThread}
             />
@@ -377,78 +427,96 @@ function BotRow(props: {
 }
 
 function BotShortcutRow({
-  shortcut: { shell, status, selected },
-  environmentLabel,
+  shortcut: { shell, status, request, selected },
+  last,
+  activeGroup,
   pane,
   onSelectThread,
 }: {
   readonly shortcut: BotSidebarShortcut<EnvironmentThreadShell>;
-  readonly environmentLabel: string | null;
+  readonly last: boolean;
+  readonly activeGroup: boolean;
   readonly pane: "screen" | "sidebar";
   readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
 }) {
   const theme = useUniwindTheme();
+  const m = useMessages();
   const appearance = getThreadListV2RowAppearance(theme, pane === "sidebar", selected);
   const title = shell.title || "Untitled thread";
-  const hint = status === "attention" ? "Needs you" : environmentLabel;
+  const displayStatus = status === "attention" ? request : status === "idle" ? undefined : status;
+  const entry = displayStatus ? STATUS_LABEL_BY_STATUS[displayStatus] : undefined;
+  const label = entry?.label ? m(entry.label) : null;
+  const railColor = theme["--color-foreground"];
   return (
-    <RowPressable
-      accessibilityRole="button"
-      accessibilityLabel={[title, status === "attention" ? hint : status, environmentLabel]
-        .filter(Boolean)
-        .join(", ")}
-      accessibilityState={{ selected }}
-      interactionClassName={appearance.interactionClassName}
-      interactionOpacity={appearance.interactionOpacity}
-      style={{
-        backgroundColor: selected
-          ? theme["--color-thread-selected"]
-          : theme["--color-grouped-card"],
-        borderRadius: ROW_RADIUS,
-      }}
-      onPress={() => onSelectThread(shell)}
-    >
-      <View
-        className={cn(
-          "min-h-10 flex-row items-center gap-2",
-          Platform.OS === "android" ? "pl-[60px] pr-3" : "pl-16 pr-4",
-        )}
+    <View>
+      <RowPressable
+        accessibilityRole="button"
+        accessibilityLabel={label ? `${title}, ${label}` : title}
+        accessibilityState={{ selected }}
+        interactionClassName={appearance.interactionClassName}
+        interactionOpacity={appearance.interactionOpacity}
+        style={{
+          backgroundColor: selected
+            ? theme["--color-thread-selected"]
+            : theme["--color-grouped-card"],
+          borderRadius: ROW_RADIUS,
+        }}
+        onPress={() => onSelectThread(shell)}
       >
-        <View className={cn("size-1.5 rounded-full", DOT_CLASS_NAME[status])} />
-        <Text
+        <View
           className={cn(
-            "min-w-0 flex-1 text-sm",
-            selected ? selectedThreadRowColors.foregroundClassName : appearance.foregroundClassName,
+            "min-h-10 flex-row items-center gap-2",
+            Platform.OS === "android" ? "pl-[60px] pr-3" : "pl-16 pr-4",
           )}
-          numberOfLines={1}
         >
-          {title}
-        </Text>
-        {hint ? (
           <Text
             className={cn(
-              "max-w-[30%] text-xs",
+              "min-w-0 flex-1 text-sm",
               selected
-                ? selectedThreadRowColors.mutedForegroundClassName
-                : status === "attention"
-                  ? "text-warning-foreground"
-                  : appearance.mutedForegroundClassName,
+                ? selectedThreadRowColors.foregroundClassName
+                : appearance.foregroundClassName,
+              status === "working" &&
+                (selected
+                  ? selectedThreadRowColors.mutedForegroundClassName
+                  : appearance.mutedForegroundClassName),
             )}
             numberOfLines={1}
           >
-            {hint}
+            {title}
           </Text>
-        ) : (
-          <SymbolView
-            name="chevron.right"
-            size={12}
-            tintColorClassName={
-              selected ? selectedThreadRowColors.iconTintClassName : "accent-icon-subtle"
-            }
-          />
+          {label ? (
+            <Text
+              className={cn(
+                "shrink-0 text-xs",
+                selected ? selectedThreadRowColors.mutedForegroundClassName : entry?.className,
+              )}
+              numberOfLines={1}
+            >
+              {label}
+            </Text>
+          ) : null}
+        </View>
+      </RowPressable>
+      <View
+        pointerEvents="none"
+        needsOffscreenAlphaCompositing
+        className="absolute inset-y-0 w-5"
+        style={{ left: SHORTCUT_RAIL_LEFT, opacity: activeGroup ? 0.35 : 0.2 }}
+      >
+        {last ? null : (
+          <View className="absolute inset-y-0 left-0 w-px" style={{ backgroundColor: railColor }} />
         )}
+        <View
+          className="absolute top-0 left-0 h-1/2 w-full"
+          style={{
+            borderColor: railColor,
+            borderLeftWidth: 1,
+            borderBottomWidth: 1,
+            borderBottomLeftRadius: 6,
+          }}
+        />
       </View>
-    </RowPressable>
+    </View>
   );
 }
 

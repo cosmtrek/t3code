@@ -1,32 +1,71 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { RegistryContext } from "@effect/atom-react";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import { sourceControlClientsForEnvironment } from "@t3tools/client-runtime/source-control-clients";
-import type { BotChatEvent, BotChatMessage } from "@t3tools/fork-client/bots";
-import type { ReactNode } from "react";
+import type { BotChatEvent, BotChatMessage, BotSummary } from "@t3tools/fork-client/bots";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import type { ComponentProps, ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { environmentThreadShells } from "../../state/threads";
+import { makeThreadShellFixture } from "../../test-fixtures";
 import { forkRequest } from "../forkApi";
+import { writeForkPreference } from "../forkPreferences";
 import { useWithoutBotWorkThreads } from "./botListings";
 import { BotInboxCard } from "./BotInboxCard";
+import { ForkBotsGroup } from "./ForkBotsGroup";
+
+function NativeButton({
+  accessibilityLabel,
+  accessibilityState,
+  children,
+  className,
+  disabled,
+  onPress,
+}: {
+  accessibilityLabel: string;
+  accessibilityState?: { expanded?: boolean; selected?: boolean };
+  children?: ReactNode;
+  className?: string;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={accessibilityLabel}
+      aria-expanded={accessibilityState?.expanded}
+      className={className}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {children}
+    </button>
+  );
+}
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
-  View: ({ children, className }: { children?: ReactNode; className?: string }) => (
-    <div className={className}>{children}</div>
+  StyleSheet: { absoluteFill: {} },
+  View: ({ children, className, style }: ComponentProps<"div">) => (
+    <div className={className} style={style}>
+      {children}
+    </div>
   ),
-  Pressable: ({
-    accessibilityLabel,
-    onPress,
-  }: {
-    accessibilityLabel: string;
-    onPress: () => void;
-  }) => <button type="button" aria-label={accessibilityLabel} onClick={onPress} />,
+  Pressable: NativeButton,
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children, numberOfLines }: { children?: ReactNode; numberOfLines?: number }) => (
-    <span data-lines={numberOfLines}>{children}</span>
+  AppText: ({
+    children,
+    className,
+    numberOfLines,
+  }: ComponentProps<"span"> & { numberOfLines?: number }) => (
+    <span className={className} data-lines={numberOfLines}>
+      {children}
+    </span>
   ),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({
@@ -37,7 +76,58 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 vi.mock("../../lib/openExternalUrl", () => ({
   tryOpenExternalUrl: vi.fn(async () => true),
 }));
+vi.mock("@react-navigation/native", () => ({ useNavigationState: () => null }));
+vi.mock("gt-react-native", () => ({
+  msg: (value: unknown) =>
+    typeof value === "string" ? value : (parts: TemplateStringsArray) => parts[0],
+  useMessages: () => (message: string) => message,
+}));
+vi.mock("../../components/ProviderIcon", () => ({ ProviderInstanceIcon: () => null }));
+vi.mock("../../components/RelativeTime", () => ({ RelativeTime: () => null }));
+vi.mock("../../components/ui/Pane", () => ({ usePaneRole: () => "sidebar" }));
+vi.mock("../../components/ui/RowPressable", () => ({ RowPressable: NativeButton }));
+vi.mock("../../features/layout/workspace/useSelectWorkspaceDetail", () => ({
+  useSelectWorkspaceDetail: () => selectDetail,
+}));
+vi.mock("../../features/threads/thread-list-v2-items", () => ({
+  STATUS_LABEL_BY_STATUS: {
+    approval: { label: "Approval" },
+    input: { label: "Input" },
+    request: { label: "Request" },
+    working: { label: "Working" },
+    failed: { label: "Failed" },
+  },
+}));
+vi.mock("../../features/threads/use-thread-list-now", () => ({
+  useThreadListNow: () => "2026-12-15T10:00:00Z",
+}));
+vi.mock("../../lib/useUniwindTheme", () => ({
+  useUniwindTheme: () => ({ "--color-foreground": "black" }),
+}));
+vi.mock("../../state/entities", () => ({ useEnvironmentServerConfig: () => undefined }));
+vi.mock("../../state/threads", () => ({
+  environmentThreadShells: {
+    hiddenThreadKeysAtom: Atom.make(new Set()),
+    quietThreadShellAtom: vi.fn(),
+  },
+}));
+vi.mock("../forkPreferences", () => {
+  const values = new Map<string, boolean>();
+  const listeners = new Set<() => void>();
+  return {
+    readForkPreference: (key: string) => values.get(key),
+    writeForkPreference: (key: string, value: boolean) => {
+      values.set(key, value);
+      for (const listener of listeners) listener();
+    },
+    subscribeForkPreference: (_key: string, listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+});
 
+const selectDetail = vi.fn();
 const forgeEnvironment = EnvironmentId.make("mobile-forge-example");
 
 vi.mock("../../state/environments", () => ({
@@ -259,4 +349,122 @@ it("hides internal and ungraduated managed rows, while search reveals movable wo
 
   act(() => root.render(<ThreadList searching />));
   expect(localIds()).toEqual(["worker", "pin", "group", "snoozed", "expired", "ordinary"]);
+});
+
+it("shows shortcut status once, keeping the collapsed group signal and idle titles clean", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _restore = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _unmount = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const worker = (title: string, state: Partial<EnvironmentThreadShell> = {}) =>
+    makeThreadShellFixture({
+      id: ThreadId.make(title.toLowerCase()),
+      title: title + " worker",
+      environmentId: forgeEnvironment,
+      ...state,
+    });
+  const latestRun = (status: "running" | "failed") => ({
+    runId: RunId.make(status),
+    status,
+    requestedAt: null,
+    startedAt: null,
+    completedAt: null,
+    assistantMessageId: null,
+  });
+  const workers = [
+    [worker("Build", { hasPendingApprovals: true }), "Approval"],
+    [worker("Review", { hasPendingUserInput: true }), "Input"],
+    [worker("Guest", { pendingGuestMessageCount: 1 }), "Request"],
+    [worker("Deploy", { latestRun: latestRun("running") }), "Working"],
+    [worker("Check", { latestRun: latestRun("failed") }), "Failed"],
+    [worker("Notes"), null],
+  ] as const;
+  const shells = new Map(workers.map(([shell]) => [shell.id, shell]));
+  vi.mocked(environmentThreadShells.quietThreadShellAtom).mockImplementation(({ threadId }) =>
+    Atom.make<EnvironmentThreadShell | null>(shells.get(threadId) ?? null),
+  );
+  selectDetail.mockClear();
+  writeForkPreference("botsGroupCollapsed", false);
+  writeForkPreference(`botShortcutsExpanded:${forgeEnvironment}:release`, false);
+  const bot: BotSummary = {
+    id: "release",
+    name: "Release watcher",
+    sortIndex: null,
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+    working: false,
+    paused: true,
+    lastMessage: null,
+    unread: 0,
+    questions: 0,
+    workThreadId: null,
+    memoryThreadId: null,
+    shortcuts: workers.map(([shell]) => ({
+      threadId: shell.id,
+      projectId: shell.projectId,
+      itemId: 1,
+      routineId: null,
+      follow: "now",
+      status: "idle",
+      itemActive: true,
+      held: false,
+    })),
+  };
+  const onSelectThread = vi.fn();
+  const listings = [
+    { environmentId: forgeEnvironment, label: "Example host", bots: [bot] },
+    { environmentId: EnvironmentId.make("other-host"), label: "Other host", bots: [] },
+  ];
+  const renderGroup = (selectedThreadKey: string | null) =>
+    act(() =>
+      root.render(
+        <RegistryContext value={registry}>
+          <ForkBotsGroup
+            listings={listings}
+            selectedThreadKey={selectedThreadKey}
+            onSelectThread={onSelectThread}
+          />
+        </RegistryContext>,
+      ),
+    );
+  const button = (label: string) =>
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const botButton = () =>
+    container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Release watcher, Example host"]',
+    )!;
+  const toggle = () => button("Shortcuts for Release watcher, 6")!;
+  const header = () => button("Bots, 1 bot")!;
+
+  await renderGroup(null);
+  expect(botButton().getAttribute("aria-label")).toContain("Needs you");
+  expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  expect(container.querySelector("button button")).toBeNull();
+  act(() => toggle().click());
+  expect(selectDetail).not.toHaveBeenCalled();
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  expect(botButton().getAttribute("aria-label")).toContain("Paused");
+  expect(botButton().getAttribute("aria-label")).not.toContain("Needs you");
+  for (const [shell, label] of workers) {
+    const shortcut = button(label ? `${shell.title}, ${label}` : shell.title)!;
+    expect(Array.from(shortcut.firstElementChild!.children, (child) => child.textContent)).toEqual(
+      label ? [shell.title, label] : [shell.title],
+    );
+  }
+  act(() => button("Notes worker")!.click());
+  expect(onSelectThread).toHaveBeenCalledWith(workers[5][0]);
+  act(() => header().click());
+  expect(header().getAttribute("aria-expanded")).toBe("false");
+  expect(header().querySelector(".bg-warning-foreground")).not.toBeNull();
+  expect(button("Build worker, Approval")).toBeNull();
+  await renderGroup(`${forgeEnvironment}:${workers[0][0].id}`);
+  expect(header().getAttribute("aria-expanded")).toBe("true");
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  expect(toggle().disabled).toBe(true);
+  expect(botButton().getAttribute("aria-label")).toContain("Paused");
+  expect(button("Build worker, Approval")?.querySelector('[data-lines="1"]')?.className).toContain(
+    "text-thread-selected-foreground",
+  );
 });

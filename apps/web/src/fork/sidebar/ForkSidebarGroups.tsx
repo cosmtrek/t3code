@@ -57,7 +57,7 @@ import {
   PauseIcon,
   PlusIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
 import { ThreadContextChip } from "../../components/ThreadContextChip";
@@ -75,11 +75,7 @@ import {
   deriveProviderInstanceEntries,
   shouldShowInstanceBadge,
 } from "../../providerInstances";
-import {
-  useEnvironmentMachines,
-  useEnvironmentProviders,
-  useEnvironments,
-} from "../../state/environments";
+import { useEnvironmentMachines, useEnvironmentProviders } from "../../state/environments";
 import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { useSidebar } from "../../components/ui/sidebar";
@@ -167,7 +163,6 @@ export function ForkSidebarGroups({
     readonly memberProjectRefs: ReadonlyArray<ScopedProjectRef>;
   }>;
 }) {
-  const { environments: availableEnvironments } = useEnvironments();
   const refs = projectScope.flatMap((project) => project.memberProjectRefs);
   const environments = new Set(refs.map((ref) => ref.environmentId));
   const inScope = (environmentId: EnvironmentId) =>
@@ -181,7 +176,6 @@ export function ForkSidebarGroups({
         <BotsGroup
           listings={shownBots}
           allowedProjectKeys={allowedProjectKeys}
-          showEnvironment={availableEnvironments.length > 1}
           // Positions are one order across every environment; reordering a subset would
           // renumber it over the hidden bots' slots.
           scoped={bots.some(
@@ -293,6 +287,7 @@ function GroupRow({
   hoverCard,
   sortable,
   secondaryAction,
+  shortcutActive,
   children,
 }: {
   readonly botStatus?: BotRowStatus<string>;
@@ -308,46 +303,39 @@ function GroupRow({
   readonly onClick: () => void;
   readonly sortable?: ReturnType<typeof useSortable> | undefined;
   readonly secondaryAction?: ReactNode;
+  readonly shortcutActive?: boolean;
   readonly children?: ReactNode;
 }) {
-  const row = (
-    <button
-      ref={sortable?.setActivatorNodeRef}
-      {...sortable?.attributes}
-      {...sortable?.listeners}
-      type="button"
-      aria-current={active ? "page" : undefined}
-      onClick={onClick}
-      className={cn(
-        "group/sidebar-row relative flex w-full cursor-pointer flex-col justify-center rounded-md px-2.5 py-1.5 ps-9 text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        botStatus?.kind === "paused" && "opacity-60",
-        active
-          ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
-          : "text-sidebar-foreground hover:bg-sidebar-row-hover",
-      )}
-    >
-      {avatar ? <span className="absolute top-1.5 left-1 flex">{avatar}</span> : null}
+  const id = useId();
+  const showPreview = botStatus || (preview !== "" && preview !== null);
+  const rowLayout = "relative flex w-full flex-col justify-center px-2.5 py-1.5 ps-9";
+  const content = (
+    <>
+      {avatar ? <span className="absolute start-1 top-1.5 flex">{avatar}</span> : null}
       <span className="flex h-6 min-w-0 items-center gap-2.5">
-        <span
-          className={cn(
-            "min-w-0 flex-1 truncate text-sm font-medium",
-            botStatus?.kind === "working" ? "text-muted-foreground" : "text-foreground",
-          )}
-        >
-          {title}
+        <span className="flex min-w-0 flex-1 items-center gap-1">
+          <span
+            id={id + "-title"}
+            className={cn(
+              "min-w-0 truncate text-sm font-medium",
+              botStatus?.kind === "working" ? "text-muted-foreground" : "text-foreground",
+            )}
+          >
+            {title}
+          </span>
+          {secondaryAction}
         </span>
-        <span className="flex shrink-0 items-center tabular-nums text-xs text-secondary-label">
+        <span
+          id={id + "-status"}
+          className="flex shrink-0 items-center tabular-nums text-xs text-secondary-label"
+        >
           {status}
         </span>
       </span>
-      {!botStatus && (preview === "" || preview === null) ? null : (
-        <span
-          className={cn(
-            "mt-0.5 flex w-full min-w-0 items-center gap-2 text-xs",
-            secondaryAction && "pe-14",
-          )}
-        >
+      {showPreview ? (
+        <span className="mt-0.5 flex w-full min-w-0 items-center gap-2 text-xs">
           <span
+            id={id + "-preview"}
             className={cn(
               "min-w-0 flex-1 truncate",
               empty
@@ -363,7 +351,32 @@ function GroupRow({
           </span>
           {provider}
         </span>
+      ) : null}
+    </>
+  );
+  const row = (
+    <button
+      ref={sortable?.setActivatorNodeRef}
+      {...sortable?.attributes}
+      {...sortable?.listeners}
+      type="button"
+      aria-current={active ? "page" : undefined}
+      aria-labelledby={
+        secondaryAction
+          ? `${id}-title ${id}-status ${showPreview ? id + "-preview" : ""}`
+          : undefined
+      }
+      onClick={onClick}
+      className={cn(
+        "group/sidebar-row cursor-pointer rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        secondaryAction ? "absolute inset-0" : rowLayout,
+        botStatus?.kind === "paused" && "opacity-60",
+        active
+          ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+          : "text-sidebar-foreground hover:bg-sidebar-row-hover",
       )}
+    >
+      {secondaryAction ? null : content}
     </button>
   );
   return (
@@ -393,7 +406,26 @@ function GroupRow({
         ) : (
           row
         )}
-        {secondaryAction}
+        {secondaryAction ? (
+          <div
+            className={cn(
+              rowLayout,
+              "pointer-events-none select-none",
+              botStatus?.kind === "paused" && "opacity-60",
+            )}
+          >
+            {content}
+          </div>
+        ) : null}
+        {children ? (
+          <span
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute start-4 top-7.5 bottom-0 w-px bg-sidebar-foreground",
+              shortcutActive ? "opacity-40" : "opacity-20",
+            )}
+          />
+        ) : null}
       </div>
       {children}
     </li>
@@ -514,45 +546,44 @@ function BotPreviewThreads({
 interface BotShortcutRow {
   readonly ref: ScopedThreadRef;
   readonly title: string;
-  readonly status: BotShortcut["status"];
+  readonly status: "working" | "failed" | BotShortcut["request"];
   readonly active: boolean;
 }
-
-const SHORTCUT_DOT_CLASS_NAME = { ...GROUP_DOT_CLASS_NAME, idle: "bg-sidebar-muted-foreground/50" };
-const SHORTCUT_STATUS_LABEL = {
-  attention: "Needs you",
-  failed: "Failed",
-  working: "Working",
-  idle: "Idle",
-};
 
 function BotShortcutList({
   rows,
   onOpen,
-  environmentLabel,
   preview = false,
 }: {
   readonly rows: ReadonlyArray<BotShortcutRow>;
   readonly onOpen: () => void;
-  readonly environmentLabel: string | undefined;
   readonly preview?: boolean;
 }) {
+  const activeGroup = rows.some((row) => row.active);
   return (
-    <ul
-      className={cn(
-        "min-w-0",
-        preview ? "mt-1" : "ms-4 mb-1 border-s border-sidebar-border/60 ps-2",
-      )}
-    >
-      {rows.map(({ ref, title, status, active }) => (
-        <li key={threadKey(ref)}>
+    <ul className={cn("min-w-0", preview ? "mt-1" : "mb-1")}>
+      {rows.map(({ ref, title, status, active }, index) => (
+        <li key={threadKey(ref)} className={preview ? undefined : "relative ps-7"}>
+          {preview ? null : (
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute inset-y-0 start-4 w-3 text-sidebar-foreground",
+                activeGroup ? "opacity-40" : "opacity-20",
+              )}
+            >
+              {index < rows.length - 1 ? (
+                <span className="absolute inset-y-0 start-0 w-px bg-current" />
+              ) : null}
+              <span className="absolute start-0 top-0 h-1/2 w-full rounded-es border-s border-b border-current" />
+            </span>
+          )}
           <Link
             to="/$environmentId/$threadId"
             params={buildThreadRouteParams(ref)}
             activeOptions={{ exact: true }}
             onClick={onOpen}
             aria-current={active ? "page" : undefined}
-            aria-description={status === "attention" ? undefined : SHORTCUT_STATUS_LABEL[status]}
             className={cn(
               "flex h-7 min-w-0 items-center gap-2 rounded-md px-2 text-xs text-sidebar-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               active
@@ -561,19 +592,14 @@ function BotShortcutList({
             )}
           >
             <span
-              aria-hidden
-              className={cn("size-1.5 shrink-0 rounded-full", SHORTCUT_DOT_CLASS_NAME[status])}
-            />
-            <span className="min-w-0 flex-1 truncate">{title}</span>
-            {status === "attention" ? (
-              <span className="shrink-0 text-2xs text-warning-foreground">
-                {SHORTCUT_STATUS_LABEL.attention}
-              </span>
-            ) : environmentLabel ? (
-              <span className="max-w-16 truncate text-2xs text-sidebar-muted-foreground">
-                {environmentLabel}
-              </span>
-            ) : null}
+              className={cn(
+                "min-w-0 flex-1 truncate",
+                status === "working" && "text-muted-foreground",
+              )}
+            >
+              {title}
+            </span>
+            {status ? <StatusLabel {...SIDEBAR_STATUS[status]} /> : null}
           </Link>
         </li>
       ))}
@@ -586,28 +612,28 @@ function BotRow({
   canReorder,
   listing,
   bot,
-  status,
+  statusWithShortcuts,
+  workBlocked,
   now,
   active,
   onClick,
   shortcuts,
   hasBlockedOutsideScope,
   allowedProjectKeys,
-  showEnvironment,
   onOpenThread,
 }: {
   readonly id: string;
   readonly canReorder: boolean;
   readonly listing: EnvironmentBots;
   readonly bot: BotSummary;
-  readonly status: BotRowStatus<Exclude<ForkThreadStatus, "ready">>;
+  readonly statusWithShortcuts: BotRowStatus<Exclude<ForkThreadStatus, "ready">>;
+  readonly workBlocked: ReturnType<typeof blockedStatus>;
   readonly now: number;
   readonly active: boolean;
   readonly onClick: () => void;
   readonly shortcuts: ReadonlyArray<BotShortcutRow>;
   readonly hasBlockedOutsideScope: boolean;
   readonly allowedProjectKeys: ReadonlySet<string> | undefined;
-  readonly showEnvironment: boolean;
   readonly onOpenThread: () => void;
 }) {
   const sortable = useSortable({ id, disabled: !canReorder });
@@ -618,7 +644,7 @@ function BotRow({
   );
   const revealShortcuts = shortcuts.some((shortcut) => shortcut.active);
   const expanded = revealShortcuts || preferredExpanded;
-  const environmentLabel = showEnvironment ? listing.label : undefined;
+  const status = expanded ? botRowStatus(bot, workBlocked) : statusWithShortcuts;
   const providers = useEnvironmentProviders();
   const machines = useEnvironmentMachines();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(listing.environmentId));
@@ -654,12 +680,8 @@ function BotRow({
             onClick={() => {
               if (!revealShortcuts) setPreferredExpanded((value) => !value);
             }}
-            className="absolute end-1.5 bottom-1 flex h-5 items-center gap-1 rounded-full bg-sidebar-control-surface px-1.5 text-2xs text-sidebar-muted-foreground tabular-nums outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="pointer-events-auto relative z-10 flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 text-2xs text-secondary-label tabular-nums outline-none hover:bg-sidebar-row-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
-            <span
-              aria-hidden
-              className={cn("size-1.5 rounded-full", SHORTCUT_DOT_CLASS_NAME[shortcuts[0]!.status])}
-            />
             <span aria-hidden>{shortcuts.length}</span>
             <ChevronDownIcon aria-hidden className={cn("size-3", !expanded && "-rotate-90")} />
           </button>
@@ -698,7 +720,6 @@ function BotRow({
                   <BotShortcutList
                     rows={shortcuts.slice(0, BOT_PREVIEW_THREAD_LIMIT)}
                     onOpen={onOpenThread}
-                    environmentLabel={environmentLabel}
                     preview
                   />
                 ) : null}
@@ -743,13 +764,10 @@ function BotRow({
           ) : null}
         </ThreadHoverCard>
       }
+      shortcutActive={revealShortcuts}
     >
       {expanded && shortcuts.length > 0 ? (
-        <BotShortcutList
-          rows={shortcuts}
-          onOpen={onOpenThread}
-          environmentLabel={environmentLabel}
-        />
+        <BotShortcutList rows={shortcuts} onOpen={onOpenThread} />
       ) : null}
     </GroupRow>
   );
@@ -759,12 +777,10 @@ function BotsGroup({
   listings,
   scoped,
   allowedProjectKeys,
-  showEnvironment,
 }: {
   readonly listings: ReadonlyArray<EnvironmentBots>;
   readonly scoped: boolean;
   readonly allowedProjectKeys: ReadonlySet<string> | undefined;
-  readonly showEnvironment: boolean;
 }) {
   const navigate = useNavigate();
   const closeMobile = useCloseMobileSidebar();
@@ -797,21 +813,19 @@ function BotsGroup({
       bot.workThreadId === null
         ? undefined
         : shellsByKey.get(`${environmentId}:${bot.workThreadId}`);
+    const workBlocked = blockedStatus(workThread ? resolveForkThreadStatus(workThread) : null);
     return {
       id: `${environmentId}:${bot.id}`,
       listing,
       bot,
-      status: botRowStatus(
-        bot,
-        blockedStatus(workThread ? resolveForkThreadStatus(workThread) : null),
-        shortcuts,
-      ),
-      shortcuts: shortcuts.map(({ threadId, status }) => {
+      workBlocked,
+      status: botRowStatus(bot, workBlocked, shortcuts),
+      shortcuts: shortcuts.map(({ threadId, status, request }) => {
         const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
         return {
           ref,
           title: shellsByKey.get(scopedThreadKey(ref))?.title || "Untitled thread",
-          status,
+          status: status === "attention" ? request : status === "idle" ? undefined : status,
           active: isThreadRoutePathname(pathname, ref),
         };
       }),
@@ -928,28 +942,38 @@ function BotsGroup({
               strategy={verticalListSortingStrategy}
             >
               <ul role="presentation" className={GROUP_PANEL_CLASS}>
-                {rows.map(({ id, listing, bot, status, shortcuts, hasBlockedOutsideScope }) => (
-                  <BotRow
-                    key={id}
-                    id={id}
-                    canReorder={canReorder}
-                    listing={listing}
-                    bot={bot}
-                    status={status}
-                    shortcuts={shortcuts}
-                    hasBlockedOutsideScope={hasBlockedOutsideScope}
-                    allowedProjectKeys={allowedProjectKeys}
-                    showEnvironment={showEnvironment}
-                    onOpenThread={closeMobile}
-                    now={now}
-                    active={
-                      pathname === "/bots" &&
-                      search.environmentId === listing.environmentId &&
-                      search.botId === bot.id
-                    }
-                    onClick={() => open(listing.environmentId, bot.id)}
-                  />
-                ))}
+                {rows.map(
+                  ({
+                    id,
+                    listing,
+                    bot,
+                    status,
+                    workBlocked,
+                    shortcuts,
+                    hasBlockedOutsideScope,
+                  }) => (
+                    <BotRow
+                      key={id}
+                      id={id}
+                      canReorder={canReorder}
+                      listing={listing}
+                      bot={bot}
+                      statusWithShortcuts={status}
+                      workBlocked={workBlocked}
+                      shortcuts={shortcuts}
+                      hasBlockedOutsideScope={hasBlockedOutsideScope}
+                      allowedProjectKeys={allowedProjectKeys}
+                      onOpenThread={closeMobile}
+                      now={now}
+                      active={
+                        pathname === "/bots" &&
+                        search.environmentId === listing.environmentId &&
+                        search.botId === bot.id
+                      }
+                      onClick={() => open(listing.environmentId, bot.id)}
+                    />
+                  ),
+                )}
               </ul>
             </SortableContext>
           </DndContext>
