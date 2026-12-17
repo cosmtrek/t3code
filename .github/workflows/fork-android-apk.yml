@@ -72,7 +72,7 @@ jobs:
 
       # Release notes compare against the previous android tag.
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: useblacksmith/checkout@v1
         with:
           fetch-depth: 0
           filter: blob:none

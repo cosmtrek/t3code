@@ -50,7 +50,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: useblacksmith/checkout@v1
 
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
@@ -126,7 +126,7 @@ jobs:
     needs: cli
     if: inputs.desktop
     # A Namespace profile, which must be a macOS arm64 one: GitHub's own macOS runners queue long.
-    runs-on: namespace-profile-macos
+    runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 60
     env:
       VERSION: ${{ inputs.version }}
@@ -212,7 +212,7 @@ jobs:
     steps:
       # Release notes compare against the previous release tag.
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: useblacksmith/checkout@v1
         with:
           fetch-depth: 0
           filter: blob:none
