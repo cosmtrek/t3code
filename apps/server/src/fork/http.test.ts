@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -12,7 +13,9 @@ import * as Artifacts from "./inbox/artifacts.ts";
 import * as BotStore from "./bot/store.ts";
 import * as InboxStore from "./inbox/store.ts";
 
-import { attachmentDisposition, okRevalidated, makeRoute } from "./http.ts";
+import { BotOperations } from "./bot/operations.ts";
+import type { InboxOperations } from "./inbox/operations.ts";
+import { attachmentDisposition, okRevalidated, makeRoute, toolRoute } from "./http.ts";
 
 describe("okRevalidated", () => {
   it("answers 304 to the tag it gave, weak or not, and 200 once the value changes", () => {
@@ -39,6 +42,46 @@ describe("attachmentDisposition", () => {
 
 // The routes under test never touch the fork runtimes, so empty stand-ins are enough.
 const unusedService = <S>() => ({}) as S;
+
+it.effect("limits Bot tool JSON separately from other Fork request bodies", () =>
+  Effect.gen(function* () {
+    const bot = {
+      ...unusedService<BotOperations["Service"]>(),
+      authenticateTool: (_token: string | undefined, input: unknown) =>
+        Effect.succeed(input as { bot: string; argv: ReadonlyArray<string>; stdin: string }),
+      runTool: () => Effect.succeed("Accepted."),
+    };
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      toolRoute(
+        bot,
+        unusedService<InboxOperations["Service"]>(),
+        unusedService<InboxRuntime["Service"]>(),
+        unusedService<BotRuntime["Service"]>(),
+        unusedService<Artifacts.Artifacts["Service"]>(),
+      ),
+      { disableLogger: true },
+    );
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const request = (stdin: string) =>
+      Effect.promise(() =>
+        handler(
+          new Request("http://localhost/api/fork/bots/tool", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              bot: "bot",
+              argv: ["render", "--title", "Chart", "-"],
+              stdin,
+              stdinEncoding: "base64",
+            }),
+          }),
+          Context.empty() as Parameters<typeof handler>[1],
+        ),
+      );
+    expect((yield* request(Buffer.alloc(512_000, 34).toString("base64"))).status).toBe(200);
+    expect((yield* request("x".repeat(768 * 1024))).status).toBe(400);
+  }),
+);
 
 describe("makeRoute", () => {
   it.effect("keeps the legacy defect's HTTP 500 response for a store failure", () =>

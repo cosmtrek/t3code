@@ -146,6 +146,22 @@ describe("writeCli", () => {
       yield* run(["thread", "send", "t1", "--", "--attach", "x"]);
       const twice = yield* run(["thread", "send", "t1", "-", "--prompt-file", "prompt.md"]);
       const missing = yield* run(["thread", "send", "t1", "--prompt-file=nope.md"]);
+      const page = "<p>你好</p>";
+      NodeFS.writeFileSync(NodePath.join(work, "page.html"), page);
+      expect((yield* run(["render", "--title", "Map", "--file", "page.html"])).code).toBe(0);
+      expect((yield* run(["render", "--title", "Map", "-"], page)).code).toBe(0);
+      const oversized = yield* run(["render", "--title", "Map", "-"], "你".repeat(170_667));
+      expect(oversized).toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining("512,000 UTF-8 bytes"),
+      });
+      const largeFile = NodePath.join(work, "large.html");
+      NodeFS.writeFileSync(largeFile, "");
+      NodeFS.truncateSync(largeFile, 64 * 1024 * 1024);
+      expect(yield* run(["render", "--title", "Map", "--file", "large.html"])).toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining("512,000 UTF-8 bytes"),
+      });
       server.close();
 
       expect(bodies).toEqual([
@@ -156,6 +172,12 @@ describe("writeCli", () => {
         },
         { bot: "b1", argv: ["thread", "start", "--project=Repo", "-"], stdin: prompt },
         { bot: "b1", argv: ["thread", "send", "t1", "--", "--attach", "x"], stdin: "" },
+        ...Array.from({ length: 2 }, () => ({
+          bot: "b1",
+          argv: ["render", "--title", "Map", "-"],
+          stdin: Buffer.from(page).toString("base64"),
+          stdinEncoding: "base64",
+        })),
       ]);
       expect(twice.code).toBe(1);
       expect(twice.stderr).toContain("give the text once");

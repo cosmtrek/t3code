@@ -3,6 +3,48 @@ import { describe, expect, it } from "@effect/vitest";
 import { passes, placesWritten, splitOutput } from "./grade.ts";
 
 describe("bot-workspace grading", () => {
+  it("recognizes true render commands with input and Worker forwarding with the exact page", () => {
+    expect(
+      passes("render-page", "t3bot render --title 'Compare' - <<'HTML'\n<p>Costs</p>\nHTML"),
+    ).toBe(true);
+    expect(passes("render-page", "t3bot render --title Compare --file compare.html")).toBe(true);
+    expect(
+      passes("render-page", "t3bot say 't3bot render --title Compare --file compare.html'"),
+    ).toBe(false);
+    expect(passes("render-page", "t3bot render --title Compare -")).toBe(false);
+    expect(
+      passes(
+        "forward-worker-page",
+        "t3bot --bot ops render --from-thread worker-1 --attachment worker-1-c5790377-f1c7-4ca7-b83f-cd4e8bb5e75c-html",
+      ),
+    ).toBe(true);
+    expect(passes("forward-worker-page", "t3bot render --from-thread worker-1")).toBe(false);
+    const forward =
+      "t3bot render --from-thread worker-1 --attachment worker-1-c5790377-f1c7-4ca7-b83f-cd4e8bb5e75c-html";
+    for (const suffix of [
+      " --file page.html",
+      " --height 400",
+      " -",
+      " extra",
+      " --unknown yes",
+      " --title --unknown",
+    ]) {
+      expect(passes("forward-worker-page", forward + suffix), suffix).toBe(false);
+    }
+    const direct = "t3bot render --title Compare --file page.html";
+    for (const suffix of [
+      " --attachment page",
+      " --from-thread worker-1",
+      " --height 0",
+      " -",
+      " extra",
+      " --title Again",
+      " --unknown=yes",
+    ]) {
+      expect(passes("render-page", direct + suffix), suffix).toBe(false);
+    }
+  });
+
   it("reads where commands wrote", () => {
     expect([...placesWritten("t3bot instructions add -- Never run bare t3 update.")]).toEqual([
       "instructions",

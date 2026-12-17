@@ -154,6 +154,8 @@ describe("wake packet", () => {
       "## What happened",
       "## New from the user",
     ]);
+    expect(packet.sections.howToAct).toContain("t3bot --bot bot render");
+    expect(packet.sections.howToAct).toContain("t3bot --bot bot render --from-thread");
     expect(packet.sections.items).toContain(
       '#1 [open] Item 1\n    thread linked "Prior task" (follow now)\nThreads not tied to an item:\n  thread unlinked "Standalone" (follow now)',
     );

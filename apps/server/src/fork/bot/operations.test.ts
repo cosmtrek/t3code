@@ -1,3 +1,8 @@
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Option from "effect/Option";
+import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
+import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
+import * as HtmlRender from "../../htmlRender/HtmlRender.ts";
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date-in-effect -- Bots keep their role in a temporary folder; routines run on local wall-clock dates.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -26,6 +31,7 @@ import { groupBotChat, partitionBotWorkspace } from "@t3tools/fork-client/bots";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import { systemError } from "effect/PlatformError";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -42,6 +48,8 @@ import { delegationIdFor } from "../inbox/derive.ts";
 
 import * as ServerConfig from "../../config.ts";
 import {
+  createAttachmentId,
+  resolveAttachmentPathById,
   createPendingAttachmentId,
   parseThreadSegmentFromAttachmentId,
   resolveAttachmentPath,
@@ -151,6 +159,7 @@ interface Harness {
   readonly stoppedThreads: string[];
   readonly runMessages: Map<string, string>;
   beforeDelivery?: Effect.Effect<void>;
+  beforeMeasure?: Effect.Effect<void>;
   beforeLaunch?: Effect.Effect<void>;
   beforeOwnedSend?: (
     input: ThreadManagement.ThreadManagementSendInput,
@@ -241,7 +250,11 @@ type HarnessServices =
   | FileSystem.FileSystem
   | Project.ProjectService;
 
-const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?: string) =>
+const harness = (
+  providedStore?: BotStore.BotStore["Service"],
+  providedBotsDir?: string,
+  withRenderer = false,
+) =>
   Effect.gen(function* () {
     const store =
       providedStore ?? (yield* BotStore.make(":memory:").pipe(Effect.provide(NodeServices.layer)));
@@ -348,8 +361,36 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
       runStatus.set(runId, "running");
       return runId;
     };
+    const renderLayer = withRenderer
+      ? HtmlRender.layer.pipe(
+          Layer.provideMerge(ThreadViewers.layer),
+          Layer.provide(
+            Layer.succeed(PreviewBrowser.PreviewBrowser, {
+              executable: Effect.die("This test has no Chrome."),
+              installed: Effect.suspend(() =>
+                (h.beforeMeasure ?? Effect.void).pipe(Effect.as(Option.none())),
+              ),
+            }),
+          ),
+          Layer.provide(McpProviderSessions.layer),
+          Layer.provide(
+            Layer.effect(
+              ServerConfig.ServerConfig,
+              ServerConfig.ServerConfig.pipe(
+                Effect.map((config) => ({ ...config, attachmentsDir })),
+              ),
+            ),
+          ),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), botsDir)),
+          Layer.provide(NodeServices.layer),
+        )
+      : Layer.mock(HtmlRender.HtmlRender)({});
     const bot = yield* Bots.BotOperations.pipe(
-      Effect.provide(Bots.layer.pipe(Layer.provide(Layer.succeed(BotRuntime, runtime)))),
+      Effect.provide(
+        Bots.layer.pipe(
+          Layer.provide(Layer.merge(Layer.succeed(BotRuntime, runtime), renderLayer)),
+        ),
+      ),
     );
     const layer = Layer.mergeAll(
       Layer.succeed(Bots.BotOperations, bot),
@@ -467,7 +508,14 @@ const harness = (providedStore?: BotStore.BotStore["Service"], providedBotsDir?:
                     runs.filter((run) => run.threadId === input.threadId).map((run) => run.runId)
                   ).flatMap((id) =>
                     runStatus.has(id)
-                      ? [{ id, status: runStatus.get(id), userMessageId: runMessages.get(id) }]
+                      ? [
+                          {
+                            id,
+                            ordinal: runs.findIndex((run) => run.runId === id),
+                            status: runStatus.get(id),
+                            userMessageId: runMessages.get(id),
+                          },
+                        ]
                       : [],
                   ),
                   messages:
@@ -668,8 +716,9 @@ const withHarness = <E>(
   program: (h: Harness) => Effect.Effect<void, E, HarnessServices>,
   store?: BotStore.BotStore["Service"],
   botsDir?: string,
+  withRenderer = false,
 ) =>
-  harness(store, botsDir).pipe(
+  harness(store, botsDir, withRenderer).pipe(
     Effect.flatMap((h) =>
       program(h).pipe(
         Effect.provide(h.layer),
@@ -2434,6 +2483,12 @@ describe("bot turns", () => {
           const heldRoutineId = (yield* store.chatPage(botId, 50)).chat.findLast(
             (line) => line.text === 'Routine "Routine A" run by hand',
           )!.id;
+          const heldPage = {
+            attachmentId: createAttachmentId(activeWorker.threadId, "html")!,
+            title: "Held page",
+            height: 420,
+          };
+          h.pages.set(heldWorkerRun.runId, [heldPage]);
           h.shells.set(activeWorker.threadId, {
             latestRunId: heldWorkerRun.runId,
             title: "Worker",
@@ -2461,6 +2516,9 @@ describe("bot turns", () => {
             "completed",
             "## Report\nNothing new.",
             heldWorkerRun.runId,
+          );
+          expect(h.packets.at(-1)).toContain(
+            `${Bots.toolCommand(h.runtime, botId)} render --from-thread ${activeWorker.threadId} --attachment ${heldPage.attachmentId}`,
           );
           const heldWakeRun = h.runs.at(-1)!.runId;
           h.replies.set(heldWakeRun, Bots.NO_REPLY);
@@ -2802,6 +2860,229 @@ describe("bot turns", () => {
           ["user", "Bye."],
           ["bot", "Bye."],
         ]);
+      }),
+    ),
+  );
+
+  it.effect(
+    "publishes without Chrome, consumes once, and cleans up unpublished or interrupted pages",
+    () =>
+      withHarness(
+        (h) =>
+          Effect.gen(function* () {
+            const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+            const store = h.runtime.existingStore()!;
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.makeDirectory(h.attachmentsDir, { recursive: true });
+            const source = "<p>你好</p>";
+            const argv = ["render", "--title", "Page", "-"];
+            const render = (stdin = source) => h.bot.runTool({ bot: botId, argv, stdin });
+            const files = fs.readDirectory(h.attachmentsDir);
+            const pending = (index: number) => store.pendingRenders(botId, h.runs[index]!.runId);
+            const chatPages = store
+              .recentChat(botId, 100)
+              .pipe(Effect.map((chat) => chat.flatMap((message) => message.renders ?? [])));
+
+            yield* h.sendAndDrain({ botId, text: "Show a chart." });
+            expect(yield* Effect.flip(render("你".repeat(170_667)))).toMatchObject({
+              message: expect.stringContaining("512,000 UTF-8 bytes"),
+            });
+            const token = yield* h.runtime.files.readToken(h.runtime.botsDir, botId);
+            const authenticate = (stdin: string) =>
+              h.bot.authenticateTool(`Bearer ${token}`, {
+                bot: botId,
+                argv,
+                stdin,
+                stdinEncoding: "base64",
+              });
+            expect(yield* Effect.flip(authenticate("%%%"))).toMatchObject({
+              message: expect.stringContaining("not valid Base64"),
+            });
+            yield* h.bot.runTool(yield* authenticate(Buffer.from(source).toString("base64")));
+            const [page] = yield* pending(0);
+            expect(page).toEqual({ attachmentId: expect.any(String), title: "Page", height: 480 });
+            expect(
+              yield* fs.readFileString(
+                resolveAttachmentPathById({
+                  attachmentsDir: h.attachmentsDir,
+                  attachmentId: page!.attachmentId,
+                })!,
+              ),
+            ).toContain(source);
+            yield* h.bot.runTool({ bot: botId, argv: ["say", "Ready."], stdin: "" });
+            expect(yield* pending(0)).toEqual([]);
+            yield* render();
+            yield* endRun(h, botId, 0, "NO_REPLY");
+            const displayed = yield* chatPages;
+            expect(displayed).toHaveLength(2);
+            expect(displayed[0]).toEqual(page);
+            const publishedFiles = (yield* files).toSorted();
+
+            for (const [index, status] of [
+              [1, "failed"],
+              [2, "interrupted"],
+            ] as const) {
+              yield* h.sendAndDrain({ botId, text: "Another chart." });
+              yield* render();
+              yield* h.bot.finishRun(botId, h.runs[index]!.runId, status);
+              expect(yield* pending(index)).toEqual([]);
+              expect((yield* files).toSorted()).toEqual(publishedFiles);
+              expect(yield* chatPages).toEqual(displayed);
+            }
+
+            yield* h.sendAndDrain({ botId, text: "Race another chart." });
+            const measuring = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            h.beforeMeasure = Deferred.succeed(measuring, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+            );
+            const publishing = yield* render().pipe(Effect.forkScoped);
+            yield* Deferred.await(measuring);
+            yield* endRun(h, botId, 3, "NO_REPLY");
+            yield* h.sendAndDrain({ botId, text: "New turn." });
+            yield* Deferred.succeed(release, undefined);
+            expect(yield* Effect.flip(Fiber.join(publishing))).toMatchObject({
+              message: expect.stringContaining("active turn ended"),
+            });
+            expect((yield* files).toSorted()).toEqual(publishedFiles);
+
+            const interrupted = yield* Deferred.make<void>();
+            h.beforeMeasure = Deferred.succeed(interrupted, undefined).pipe(
+              Effect.andThen(Effect.never),
+            );
+            const inFlight = yield* render().pipe(Effect.forkScoped);
+            yield* Deferred.await(interrupted);
+            yield* Fiber.interrupt(inFlight);
+            expect((yield* files).toSorted()).toEqual(publishedFiles);
+
+            yield* h.bot.deleteBot({ botId });
+            expect(yield* files).toEqual([]);
+          }).pipe(Effect.scoped),
+        undefined,
+        undefined,
+        true,
+      ),
+  );
+
+  it.effect("forwards only owned Worker pages from completed runs and preserves their bytes", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const { botId: other } = yield* h.bot.createBot({ name: "Other", modelSelection: MODEL });
+        const fs = yield* FileSystem.FileSystem;
+        const store = h.runtime.existingStore()!;
+        const worker = "worker-html";
+        const projectId = ProjectId.make("project-html");
+        const oldPage = {
+          attachmentId: createAttachmentId(worker, "html")!,
+          title: "Old",
+          height: 450,
+          heights: [
+            [360, 460],
+            [720, 440],
+          ] as const,
+        };
+        const newPage = {
+          attachmentId: createAttachmentId(worker, "html")!,
+          title: "New",
+          height: 480,
+        };
+        const missing = { ...newPage, attachmentId: createAttachmentId(worker, "html")! };
+        const inherited = { ...oldPage, attachmentId: createAttachmentId("parent", "html")! };
+        yield* fs.makeDirectory(h.attachmentsDir, { recursive: true });
+        for (const page of [oldPage, newPage, inherited]) {
+          yield* fs.writeFileString(
+            NodePath.join(h.attachmentsDir, page.attachmentId + ".html"),
+            page.title,
+          );
+        }
+        yield* store.addThread({
+          botId,
+          threadId: worker,
+          projectId,
+          itemId: null,
+          follow: "now",
+          createdAt: "t0",
+        });
+        h.shells.set(worker, { projectId, status: "completed", latestRunId: "new" });
+        h.runs.push({ threadId: worker, runId: "old" }, { threadId: worker, runId: "new" });
+        h.runStatus.set("old", "completed");
+        h.runStatus.set("new", "completed");
+        h.pages.set("old", [oldPage, inherited]);
+        h.pages.set("new", [newPage, missing]);
+        yield* h.sendAndDrain({ botId, text: "Forward the page." });
+        yield* h.sendAndDrain({ botId: other, text: "Forward the same page." });
+        const forward = (bot: string, ...flags: string[]) =>
+          h.bot.runTool({ bot, argv: ["render", "--from-thread", worker, ...flags], stdin: "" });
+        const before = (yield* fs.readDirectory(h.attachmentsDir)).toSorted();
+        yield* Effect.flip(forward(botId));
+        yield* Effect.flip(forward(other, "--attachment", oldPage.attachmentId));
+        yield* Effect.flip(forward(botId, "--attachment", inherited.attachmentId));
+        expect((yield* fs.readDirectory(h.attachmentsDir)).toSorted()).toEqual(before);
+        yield* fs.writeFileString(
+          NodePath.join(h.attachmentsDir, missing.attachmentId + ".html"),
+          "Another",
+        );
+        const beforeCopy = (yield* fs.readDirectory(h.attachmentsDir)).toSorted();
+        const copyFailure = systemError({
+          _tag: "PermissionDenied",
+          module: "FileSystem",
+          method: "copyFile",
+        });
+        yield* Effect.flip(
+          forward(botId).pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              copyFile: (source, destination) =>
+                source.endsWith(missing.attachmentId + ".html")
+                  ? fs.copyFile(source, destination).pipe(Effect.andThen(Effect.fail(copyFailure)))
+                  : fs.copyFile(source, destination),
+            }),
+          ),
+        );
+        expect((yield* fs.readDirectory(h.attachmentsDir)).toSorted()).toEqual(beforeCopy);
+        const read = yield* h.bot.runTool({
+          bot: botId,
+          argv: ["thread", "read", worker],
+          stdin: "",
+        });
+        expect(read).toContain(
+          `${Bots.toolCommand(h.runtime, botId)} render --from-thread ${worker} --attachment ${newPage.attachmentId}`,
+        );
+        expect(read).not.toContain(oldPage.attachmentId);
+        h.runs.push({ threadId: worker, runId: "latest" });
+        for (const status of ["running", "failed"] as const) {
+          h.runStatus.set("latest", status);
+          const latestRead = yield* h.bot.runTool({
+            bot: botId,
+            argv: ["thread", "read", worker],
+            stdin: "",
+          });
+          expect(latestRead).toContain(`latest run ${status}`);
+          expect(latestRead).not.toContain("--attachment");
+        }
+        const readByOther = yield* h.bot.runTool({
+          bot: other,
+          argv: ["thread", "read", worker],
+          stdin: "",
+        });
+        expect(readByOther).not.toContain("--attachment");
+        yield* forward(botId, "--attachment", oldPage.attachmentId, "--title", "Forwarded");
+        yield* fs.remove(NodePath.join(h.attachmentsDir, oldPage.attachmentId + ".html"));
+        yield* store.removeThread(worker, "t1", false);
+        const turn = (yield* store.getTurn(botId))!;
+        const [page] = yield* store.pendingRenders(botId, turn.runId);
+        expect(page).toMatchObject({
+          title: "Forwarded",
+          height: oldPage.height,
+          heights: oldPage.heights,
+        });
+        expect(page?.attachmentId).not.toBe(oldPage.attachmentId);
+        const pageFile = resolveAttachmentPathById({
+          attachmentsDir: h.attachmentsDir,
+          attachmentId: page!.attachmentId,
+        });
+        expect(yield* fs.readFileString(pageFile!)).toBe("Old");
       }),
     ),
   );

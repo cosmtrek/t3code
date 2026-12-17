@@ -90,6 +90,7 @@ import { failPendingBotSend, sendPendingBotMessage } from "./botComposerSend";
 import { BotComposer } from "./BotComposer";
 import { botFileLink } from "./botFileLink";
 import { BotMessageAttachments } from "./BotMessageAttachments";
+import { activateBotRender, emptyBotRenderPool, updateBotRenderPool } from "./botRenderPool";
 import { BotMessageRenders } from "./BotMessageRenders";
 import { useBotThreadLinkStatus } from "./useBotThreadLinkStatus";
 import { botStepLabel } from "./botStep";
@@ -169,6 +170,19 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const data = detail.data;
   const paging = useBotChatPaging(environmentId, botId, data, forkRequest);
   const persistedChat = paging.chat;
+  const [renderPool, setRenderPool] = useState(() =>
+    updateBotRenderPool(emptyBotRenderPool, data?.chat ?? []),
+  );
+  const [renderChat, setRenderChat] = useState(data?.chat);
+  const activeRenderPool =
+    renderChat === data?.chat ? renderPool : updateBotRenderPool(renderPool, data?.chat ?? []);
+  if (renderChat !== data?.chat) {
+    setRenderChat(data?.chat);
+    setRenderPool(activeRenderPool);
+  }
+  const activateRender = useStableCallback((key: string) =>
+    setRenderPool((pool) => activateBotRender(pool, key)),
+  );
   useMarkSeen(environmentId, botId, persistedChat);
 
   const openThread = useStableCallback((threadId: string) =>
@@ -281,7 +295,12 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
         : undefined;
   // LegendList does not invalidate visible rows when only the renderItem closure changes.
   const workspacePath = data?.workspacePath ?? "";
-  const listAppearance = { workThreadId, workspacePath, contentMaxWidth };
+  const listAppearance = {
+    workThreadId,
+    workspacePath,
+    contentMaxWidth,
+    activeRenders: activeRenderPool.active,
+  };
   const questions = data?.questions ?? [];
   const { height: windowHeight } = useWindowDimensions();
 
@@ -383,6 +402,8 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
               <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
                 <ChatRow
                   row={item}
+                  activeRenders={activeRenderPool.active}
+                  onActivateRender={activateRender}
                   environmentId={environmentId}
                   botId={botId}
                   workThreadId={workThreadId}
@@ -546,6 +567,8 @@ function useMarkSeen(
 
 type BotReplyProps = {
   readonly message: ShownBotMessage;
+  readonly activeRenders: ReadonlySet<string>;
+  readonly onActivateRender: (key: string) => void;
   readonly environmentId: EnvironmentId;
   readonly botId: string;
   readonly workThreadId: string | null;
@@ -744,6 +767,9 @@ function BotReply(props: BotReplyProps) {
           environmentId={props.environmentId}
           workThreadId={props.workThreadId === null ? undefined : ThreadId.make(props.workThreadId)}
           renders={renders}
+          messageId={message.id}
+          activeRenders={props.activeRenders}
+          onActivate={props.onActivateRender}
         />
       ) : null}
       {message.text !== "" ? (
