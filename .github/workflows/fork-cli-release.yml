@@ -1,9 +1,9 @@
 name: Fork release
 
 # Fork-only: builds the Linux x64 `t3` CLI archive on the fork's self-hosted runner and the
-# macOS arm64 desktop app on Namespace, and publishes both as one GitHub release that
-# `t3 update <version>` can install. Upstream's release workflows run on
-# Blacksmith runners the fork cannot use. The desktop identity comes from
+# macOS arm64 desktop app on Blacksmith, and publishes both as one GitHub release that
+# `t3 update <version>` can install. Upstream's release workflows require upstream's Apple
+# signing and deploy secrets. The desktop identity comes from
 # repository variables; see FORK.md for those and the version rules.
 on:
   workflow_dispatch:
@@ -125,8 +125,8 @@ jobs:
     name: Build desktop ${{ inputs.version }} (macos-arm64)
     needs: cli
     if: inputs.desktop
-    # A Namespace profile, which must be a macOS arm64 one: GitHub's own macOS runners queue long.
-    runs-on: namespace-profile-macos
+    # Blacksmith macOS arm64 runner: GitHub's own macOS runners queue long.
+    runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 60
     env:
       VERSION: ${{ inputs.version }}
