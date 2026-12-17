@@ -261,10 +261,12 @@ The Linux jobs of the fork's release workflows (`cli` and `publish` in `fork-cli
 VM. The VM keeps Gradle, Cargo and pnpm caches between runs, so a warm Android build takes about 7
 minutes instead of 18; the first build after its Gradle cache is lost is as slow as a hosted one.
 The VM powers off when idle, so `t3fork release` starts it before dispatching; a job dispatched by
-hand while it is off waits in the queue until it is up. The macOS desktop job runs on Blacksmith.
+hand while it is off waits in the queue until it is up. The macOS desktop job runs on GitHub's
+hosted `macos-15` runner.
 
 The repository is public and the VM is persistent, so the runner must only run the owner's jobs.
-Hosted runners (Blacksmith) can run anyone's pull request because each job gets
+Hosted runners (GitHub-hosted, upstream's Blacksmith) can run anyone's pull request because each job
+gets
 a throwaway VM; this one cannot. Two gates, either of which is enough on its own:
 
 - Only collaborators can open pull requests (`pull_request_creation_policy: collaborators_only`), and
@@ -278,8 +280,8 @@ a throwaway VM; this one cannot. Two gates, either of which is enough on its own
 The runners run as an unprivileged user with no sudo and no access to the VM's other users. An `if:`
 on a job is not a gate: a pull request can edit it.
 
-Most upstream workflows run on Blacksmith runners, so leaving unused ones enabled will burn
-Blacksmith minutes (for example `CI` on a push to `main`). Disable the ones you do not need and
+Most upstream workflows run on Blacksmith runners, which a personal-account fork does not have, so
+their jobs stay queued (for example `CI` on a push to `main`). Disable the ones you do not need and
 re-enable them when you do:
 
 ```bash
@@ -287,9 +289,10 @@ gh workflow list -R cosmtrek/t3code
 gh workflow disable CI -R cosmtrek/t3code
 ```
 
-The desktop release workflow (`release.yml`) depends on Apple signing, npm, Vercel, and more, so it
-**does not run as-is** in the fork. The fork release workflow builds the Mac app instead, on
-Blacksmith (`blacksmith-6vcpu-macos-26`), and publishes `-r.N` versions as full releases: upstream
+The desktop release workflow (`release.yml`) depends on Blacksmith runners, Apple signing, npm,
+Vercel, and more, so it **does not run as-is** in the fork. The fork release workflow builds the Mac
+app instead, on GitHub's hosted `macos-15` runner, and publishes `-r.N` versions as full releases:
+upstream
 publishes suffixed versions as prereleases, which the desktop stable channel ignores.
 
 ## Patches on `r/main`
