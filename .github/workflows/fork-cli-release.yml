@@ -1,7 +1,7 @@
 name: Fork release
 
 # Fork-only: builds the Linux x64 `t3` CLI archive on the fork's self-hosted runner and the
-# macOS arm64 desktop app on GitHub's hosted `macos-15` runner, and publishes both as one GitHub
+# macOS arm64 desktop app on GitHub's hosted `macos-26` runner, and publishes both as one GitHub
 # release that `t3 update <version>` can install. Upstream's release workflows run on Blacksmith
 # runners the fork cannot use. The desktop identity comes from
 # repository variables; see FORK.md for those and the version rules.
@@ -125,8 +125,8 @@ jobs:
     name: Build desktop ${{ inputs.version }} (macos-arm64)
     needs: cli
     if: inputs.desktop
-    # GitHub-hosted Apple Silicon macOS runner (free on public repositories).
-    runs-on: macos-15
+    # GitHub-hosted Apple Silicon macOS 26 runner (Xcode 26+ required for Apple Speech helper; free on public repos).
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       VERSION: ${{ inputs.version }}

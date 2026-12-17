@@ -262,7 +262,7 @@ VM. The VM keeps Gradle, Cargo and pnpm caches between runs, so a warm Android b
 minutes instead of 18; the first build after its Gradle cache is lost is as slow as a hosted one.
 The VM powers off when idle, so `t3fork release` starts it before dispatching; a job dispatched by
 hand while it is off waits in the queue until it is up. The macOS desktop job runs on GitHub's
-hosted `macos-15` runner.
+hosted `macos-26` runner.
 
 The repository is public and the VM is persistent, so the runner must only run the owner's jobs.
 Hosted runners (GitHub-hosted, upstream's Blacksmith) can run anyone's pull request because each job
@@ -291,7 +291,7 @@ gh workflow disable CI -R cosmtrek/t3code
 
 The desktop release workflow (`release.yml`) depends on Blacksmith runners, Apple signing, npm,
 Vercel, and more, so it **does not run as-is** in the fork. The fork release workflow builds the Mac
-app instead, on GitHub's hosted `macos-15` runner, and publishes `-r.N` versions as full releases:
+app instead, on GitHub's hosted `macos-26` runner, and publishes `-r.N` versions as full releases:
 upstream
 publishes suffixed versions as prereleases, which the desktop stable channel ignores.
 
