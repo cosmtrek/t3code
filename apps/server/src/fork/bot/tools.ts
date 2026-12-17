@@ -35,6 +35,8 @@ import {
   createPendingAttachmentId,
   resolveAttachmentPath,
 } from "../../attachmentStore.ts";
+import type * as HtmlRender from "../../htmlRender/HtmlRender.ts";
+import { publishBotRender, workerRenderHints } from "./render.ts";
 import * as ServerConfig from "../../config.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 
@@ -58,6 +60,7 @@ import {
   modelFlags,
   INSTRUCTIONS_CHARS,
   appendRule,
+  toolCommand,
   type BotCore,
 } from "./operations.ts";
 import { buildWorkerMessage, contextFill, FRESH_AT, renderWorkspace } from "./packet.ts";
@@ -123,6 +126,9 @@ const FLAGS: Readonly<Record<string, FlagSpec>> = {
 
 export const HELP = `t3bot <command> - everything you do goes through these.
 
+  render --title <title> [--height <px>] [- | --file <path>]
+  render --from-thread <workerThreadId> [--attachment <attachmentId>] [--title <title>]
+                                 prepare HTML pages for the next chat post (512,000 UTF-8 bytes)
   say <text> | say -             post to your chat with the user (- reads stdin)
   workspace                      print your items, threads, routines, and the memory index
   instructions                   print your instructions
@@ -167,6 +173,10 @@ Flags take --name value or --name=value. Text that itself starts with -- goes af
 thread start and thread send refuse flags they do not take; their text may also be given as
 --prompt <text> or --message <text>.
 
+For interactive pages, use T3 theme CSS variables and borderless soft cards with
+color-mix(in srgb, var(--foreground) 5%, transparent). Collapse columns at 540px,
+use inline SVG icons, overflow-x: auto for wide tables, and tabular-nums for numbers.
+
 Put a prompt with code, backticks, $ or quotes on stdin, not in arguments: in bare or double-
 quoted words the shell runs \`name\` and $(...), and those words vanish. Pass - and a heredoc:
   t3bot thread send <thread> - <<'EOF'
@@ -188,9 +198,14 @@ interface Parsed {
 }
 
 /** `spec` defaults to the core command's; a connector passes its operation's. */
+const RENDER_FLAGS: FlagSpec = {
+  strict: true,
+  values: ["title", "height", "from-thread", "attachment"],
+};
+
 export function parseArgs(
   argv: ReadonlyArray<string>,
-  spec: FlagSpec = FLAGS[`${argv[0]} ${argv[1]}`] ?? {},
+  spec: FlagSpec = argv[0] === "render" ? RENDER_FLAGS : (FLAGS[`${argv[0]} ${argv[1]}`] ?? {}),
 ): Parsed {
   const positional: string[] = [];
   const flags = new Map<string, string>();
@@ -209,10 +224,12 @@ export function parseArgs(
       flags.set(name, "true");
     } else if (name !== undefined && spec.values?.includes(name)) {
       const next = argv[index + 1];
-      const missingContainerValue =
-        spec.strict && THREAD_CONTAINER_FLAGS.includes(name) && next?.startsWith("--");
-      const value = inline ?? (missingContainerValue ? "" : (next ?? ""));
-      if (inline === undefined && !missingContainerValue) index += 1;
+      const missingValue =
+        spec.strict &&
+        (argv[0] === "render" || THREAD_CONTAINER_FLAGS.includes(name)) &&
+        next?.startsWith("--");
+      const value = inline ?? (missingValue ? "" : (next ?? ""));
+      if (inline === undefined && !missingValue) index += 1;
       const earlier = spec.lists?.includes(name) ? flags.get(name) : undefined;
       flags.set(name, earlier === undefined ? value : `${earlier},${value}`);
       all.set(name, [...(all.get(name) ?? []), value]);
@@ -388,6 +405,7 @@ const ToolRequest = Schema.Struct({
   bot: Schema.String,
   argv: Schema.Array(Schema.String),
   stdin: Schema.String,
+  stdinEncoding: Schema.optional(Schema.Literals(["utf8", "base64"])),
 });
 
 /** Checks the caller's token against the bot it names. */
@@ -411,7 +429,12 @@ const authenticateTool = Effect.fn("ForkBot.authenticateTool")(function* (
       message: "This bot's token was not accepted.",
     });
   }
-  return request;
+  if (request.stdinEncoding !== "base64") return request;
+  const bytes = Buffer.from(request.stdin, "base64");
+  if (bytes.toString("base64") !== request.stdin) {
+    return yield* fail("stdin is not valid Base64.");
+  }
+  return { ...request, stdin: bytes.toString("utf8") };
 });
 
 export interface ToolCall {
@@ -654,17 +677,20 @@ const AnswerInput = Schema.Struct({
   settle: Schema.optional(Schema.Boolean),
 });
 
-export const makeToolOperations = ({
-  notify,
-  readWorkspace,
-  replyOf,
-  runtimeModeFor,
-  threadModelFor,
-  withShown,
-}: Pick<
-  BotCore,
-  "notify" | "readWorkspace" | "replyOf" | "runtimeModeFor" | "threadModelFor" | "withShown"
->) => {
+export const makeToolOperations = (
+  {
+    notify,
+    readWorkspace,
+    replyOf,
+    runtimeModeFor,
+    threadModelFor,
+    withShown,
+  }: Pick<
+    BotCore,
+    "notify" | "readWorkspace" | "replyOf" | "runtimeModeFor" | "threadModelFor" | "withShown"
+  >,
+  renderer: HtmlRender.HtmlRender["Service"],
+) => {
   const runTool = Effect.fn("ForkBot.runTool")(function* (input: ToolCall) {
     if (input.argv[0] !== undefined && !RESERVED_COMMANDS.has(input.argv[0])) {
       return yield* connectorCommand(input);
@@ -678,7 +704,7 @@ export const makeToolOperations = ({
       );
     }
     if (parsed.unknown.length > 0) {
-      const spec = FLAGS[`${command} ${sub}`] ?? {};
+      const spec = command === "render" ? RENDER_FLAGS : (FLAGS[`${command} ${sub}`] ?? {});
       const flag = parsed.unknown[0]!;
       return yield* fail(
         spec.booleans?.includes(flag.slice(2))
@@ -704,6 +730,53 @@ export const makeToolOperations = ({
           modelFlags(yield* threadModelFor(bot)),
         );
       }
+      case "render": {
+        const title = flags.get("title")?.trim();
+        const fromThread = flags.get("from-thread");
+        const attachment = flags.get("attachment");
+        const heightFlag = flags.get("height");
+        if ([...parsed.all.values()].some((values) => values.length !== 1) || title === "") {
+          return yield* fail("Give each render flag once, with a value.");
+        }
+        if (fromThread !== undefined) {
+          if (
+            !fromThread ||
+            sub !== undefined ||
+            heightFlag !== undefined ||
+            input.stdin !== "" ||
+            attachment === ""
+          ) {
+            return yield* fail(
+              "Use render --from-thread <workerThreadId> [--attachment <attachmentId>] [--title <title>].",
+            );
+          }
+          return yield* publishBotRender(
+            botId,
+            {
+              fromThread,
+              ...(attachment === undefined ? {} : { attachment }),
+              ...(title === undefined ? {} : { title }),
+            },
+            renderer,
+          );
+        }
+        if (
+          attachment !== undefined ||
+          (sub !== undefined && sub !== "-") ||
+          rest.length > 0 ||
+          !title
+        ) {
+          return yield* fail("Use render --title <title> [--height <px>] [- | --file <path>].");
+        }
+        const height = heightFlag === undefined ? 480 : Number(heightFlag);
+        if (!Number.isSafeInteger(height) || height <= 0)
+          return yield* fail("--height must be a positive integer.");
+        const html = input.stdin;
+        if (Buffer.byteLength(html, "utf8") > 512_000)
+          return yield* fail("HTML must be at most 512,000 UTF-8 bytes.");
+        if (html.trim() === "") return yield* fail("Give HTML through stdin or --file.");
+        return yield* publishBotRender(botId, { html, title, height }, renderer);
+      }
       case "say": {
         const text = textOf([sub ?? "", ...rest].filter(Boolean), input.stdin);
         if (text === "" || text.length > SAY_CHARS)
@@ -719,18 +792,14 @@ export const makeToolOperations = ({
                 : yield* store.turnReplyRoutineMessageId(botId, turn.runId);
             const posts =
               bot === null || turn === null ? [said] : yield* withShown(bot, turn, said);
-            for (const post of posts) {
-              yield* store.addChat(
-                turn === null
-                  ? post
-                  : {
-                      ...post,
-                      turnRunId: turn.runId,
-                      ...(routineMessageId === undefined ? {} : { routineMessageId }),
-                    },
-              );
-            }
-            yield* store.markSaid(botId);
+            yield* store.say(
+              botId,
+              turn?.runId,
+              posts.map((post) =>
+                routineMessageId === undefined ? post : { ...post, routineMessageId },
+              ),
+              at,
+            );
           }),
         );
         runtime.publish(botId, "chat");
@@ -1306,6 +1375,13 @@ export const makeToolOperations = ({
           Effect.mapError((cause) => new BotOperationError({ stage: "read-owned-thread", cause })),
         );
       const latestRun = records.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
+      const owned = yield* store.getThread(threadId);
+      const hints =
+        owned?.botId === botId && latestRun?.status === "completed"
+          ? yield* workerRenderHints(toolCommand(runtime, botId), shell.projectId, threadId, [
+              latestRun.id,
+            ])
+          : [];
       const messages = records.messages
         .filter((message) => message.text.trim() !== "")
         .toSorted(
@@ -1323,6 +1399,7 @@ export const makeToolOperations = ({
                 : message.text
             }`,
         ),
+        ...hints,
       ].join("\n\n");
     }
 

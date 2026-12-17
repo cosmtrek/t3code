@@ -555,6 +555,17 @@ const MIGRATIONS: ReadonlyArray<string> = [
      firing INTEGER NOT NULL,
      PRIMARY KEY (thread_id, message_id)
    );`,
+  `CREATE TABLE bot_renders (
+    attachment_id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    render_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    consumed_at TEXT
+  );
+  CREATE INDEX bot_renders_run ON bot_renders (bot_id, run_id, consumed_at, seq);
+  CREATE INDEX bot_renders_bot ON bot_renders (bot_id);`,
 ];
 
 /** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
@@ -848,6 +859,15 @@ export class BotStore extends Context.Service<
     readonly turnPosted: (
       ...args: Parameters<BotDatabase["turnPosted"]>
     ) => Effect.Effect<ReturnType<BotDatabase["turnPosted"]>, BotStoreError>;
+    readonly registerRenders: (
+      ...args: Parameters<BotDatabase["registerRenders"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["registerRenders"]>, BotStoreError>;
+    readonly pendingRenders: (
+      ...args: Parameters<BotDatabase["pendingRenders"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["pendingRenders"]>, BotStoreError>;
+    readonly say: (
+      ...args: Parameters<BotDatabase["say"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["say"]>, BotStoreError>;
     readonly postedRenderIds: (
       ...args: Parameters<BotDatabase["postedRenderIds"]>
     ) => Effect.Effect<ReturnType<BotDatabase["postedRenderIds"]>, BotStoreError>;
@@ -1341,7 +1361,8 @@ class BotDatabase {
   }
 
   deleteBot(id: string) {
-    this.transaction(() => {
+    return this.transaction(() => {
+      const renders = this.deleteRenders(id);
       this.db
         .prepare(
           "DELETE FROM thread_routine_runs WHERE thread_id IN (SELECT thread_id FROM threads WHERE bot_id = ?)",
@@ -1362,6 +1383,7 @@ class BotDatabase {
         this.db.prepare(`DELETE FROM ${table} WHERE bot_id = ?`).run(id);
       }
       this.db.prepare("DELETE FROM bots WHERE id = ?").run(id);
+      return renders;
     });
   }
 
@@ -1467,6 +1489,72 @@ class BotDatabase {
         message.event === undefined ? null : JSON.stringify(message.event),
       );
     return Number(result.changes) > 0;
+  }
+
+  registerRenders(
+    botId: string,
+    runId: string,
+    renders: ReadonlyArray<HtmlRenderReference>,
+    at: string,
+  ) {
+    this.transaction(() => {
+      const insert = this.db.prepare(
+        `INSERT INTO bot_renders (attachment_id, bot_id, run_id, seq, render_json, created_at)
+         VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM bot_renders WHERE bot_id = ? AND run_id = ?), ?, ?)`,
+      );
+      for (const render of renders)
+        insert.run(render.attachmentId, botId, runId, botId, runId, JSON.stringify(render), at);
+    });
+  }
+
+  pendingRenders(botId: string, runId: string): ReadonlyArray<HtmlRenderReference> {
+    const rows = this.db
+      .prepare(
+        "SELECT render_json FROM bot_renders WHERE bot_id = ? AND run_id = ? AND consumed_at IS NULL ORDER BY seq",
+      )
+      .all(botId, runId) as Row[];
+    return rows.map((row) => JSON.parse(text(row, "render_json")) as HtmlRenderReference);
+  }
+
+  private deleteRenders(botId: string, runId?: string) {
+    const rows = (
+      runId === undefined
+        ? this.db
+            .prepare("DELETE FROM bot_renders WHERE bot_id = ? RETURNING attachment_id")
+            .all(botId)
+        : this.db
+            .prepare(
+              "DELETE FROM bot_renders WHERE bot_id = ? AND run_id = ? AND consumed_at IS NULL RETURNING attachment_id",
+            )
+            .all(botId, runId)
+    ) as Row[];
+    return rows.map((row) => text(row, "attachment_id"));
+  }
+
+  private postTurnMessages(
+    botId: string,
+    runId: string,
+    posts: ReadonlyArray<NewChatMessage>,
+    at: string,
+  ) {
+    const consume = this.db.prepare(
+      "UPDATE bot_renders SET consumed_at = ? WHERE bot_id = ? AND run_id = ? AND attachment_id = ? AND consumed_at IS NULL",
+    );
+    for (const post of posts) {
+      this.addChat({ ...post, turnRunId: runId });
+      for (const page of post.renders ?? []) consume.run(at, botId, runId, page.attachmentId);
+    }
+  }
+
+  say(botId: string, runId: string | undefined, posts: ReadonlyArray<NewChatMessage>, at: string) {
+    this.transaction(() => {
+      if (runId === undefined) {
+        for (const post of posts) this.addChat(post);
+      } else {
+        this.postTurnMessages(botId, runId, posts, at);
+      }
+      this.markSaid(botId);
+    });
   }
 
   hasChat(id: string): boolean {
@@ -1796,14 +1884,16 @@ class BotDatabase {
     replies: ReadonlyArray<NewChatMessage>,
     at: string,
     failed = false,
-  ): ReadonlyArray<string> {
+  ) {
     return this.transaction(() => {
       const ended = this.db
         .prepare("DELETE FROM turns WHERE bot_id = ? AND run_id = ?")
         .run(botId, runId);
       let dropped: ReadonlyArray<string> = [];
+      let renders: ReadonlyArray<string> = [];
       if (Number(ended.changes) > 0) {
-        for (const reply of replies) this.addChat({ ...reply, turnRunId: runId });
+        this.postTurnMessages(botId, runId, replies, at);
+        renders = this.deleteRenders(botId, runId);
         if (failed) {
           this.db
             .prepare(
@@ -1829,7 +1919,7 @@ class BotDatabase {
         }
       }
       this.syncWorking(botId, at);
-      return dropped;
+      return { dropped, renders };
     });
   }
 
@@ -2841,6 +2931,28 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
       Effect.try({
         try: () => database.turnPosted(...args),
         catch: (cause) => new BotStoreError({ operation: "turnPosted", path: filePath, cause }),
+      }),
+    ),
+    registerRenders: Effect.fn("BotStore.registerRenders")(
+      (...args: Parameters<BotDatabase["registerRenders"]>) =>
+        Effect.try({
+          try: () => database.registerRenders(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "registerRenders", path: filePath, cause }),
+        }),
+    ),
+    pendingRenders: Effect.fn("BotStore.pendingRenders")(
+      (...args: Parameters<BotDatabase["pendingRenders"]>) =>
+        Effect.try({
+          try: () => database.pendingRenders(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "pendingRenders", path: filePath, cause }),
+        }),
+    ),
+    say: Effect.fn("BotStore.say")((...args: Parameters<BotDatabase["say"]>) =>
+      Effect.try({
+        try: () => database.say(...args),
+        catch: (cause) => new BotStoreError({ operation: "say", path: filePath, cause }),
       }),
     ),
     postedRenderIds: Effect.fn("BotStore.postedRenderIds")(

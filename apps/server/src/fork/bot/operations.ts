@@ -38,6 +38,8 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
+import * as HtmlRender from "../../htmlRender/HtmlRender.ts";
+import { removeBotRenders } from "./render.ts";
 import * as ServerConfig from "../../config.ts";
 import { resolveRuntimeMode } from "../../mcp/delegatedTaskModes.ts";
 import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
@@ -734,7 +736,9 @@ const deleteBot = Effect.fn("ForkBot.deleteBot")(function* (input: unknown) {
         const store = yield* runtime.store;
         const memoryThreadId =
           (yield* store.getMemoryState(botId))?.state.run?.threadId ?? bot.memoryThreadId;
-        yield* store.deleteBot(bot.id);
+        yield* Effect.uninterruptible(
+          store.deleteBot(bot.id).pipe(Effect.flatMap(removeBotRenders)),
+        );
         if (bot.workThreadId !== null) runtime.workThreads.delete(bot.workThreadId);
         for (const [threadId, owner] of runtime.ownedThreads) {
           if (owner === bot.id) runtime.ownedThreads.delete(threadId);
@@ -1082,7 +1086,7 @@ const workThreadTitle = (name: string) => `${name} (bot)`;
 const sameModel = (left: ModelSelection, right: ModelSelection) =>
   JSON.stringify(left) === JSON.stringify(right);
 
-const toolCommand = (runtime: BotRuntime["Service"], botId: string) =>
+export const toolCommand = (runtime: BotRuntime["Service"], botId: string) =>
   `${shellQuote(runtime.cliPath)} --bot ${shellQuote(botId)}`;
 
 /** Whether the work thread's provider session is full enough that it should start over. */
@@ -1254,6 +1258,7 @@ const withShown = Effect.fn("ForkBot.withShown")(function* (
   bot: Bot,
   turn: Turn,
   last: ChatPost | null,
+  options: { readonly includeCli?: boolean } = {},
 ) {
   const store = yield* (yield* BotRuntime).store;
   const items =
@@ -1273,7 +1278,7 @@ const withShown = Effect.fn("ForkBot.withShown")(function* (
             },
           )
           .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })))).turnItems;
-  const postedPages = yield* store.postedRenderIds(bot.id, turn.startedAt);
+  const postedPages = new Set(yield* store.postedRenderIds(bot.id, turn.startedAt));
   const posts: ChatPost[] = [];
   let pages: Array<HtmlRenderReference> = [];
   const post = (message: ChatPost) => {
@@ -1283,12 +1288,22 @@ const withShown = Effect.fn("ForkBot.withShown")(function* (
   for (const item of items.toSorted((left, right) => left.ordinal - right.ordinal)) {
     if (item.type !== "dynamic_tool") continue;
     const page = htmlRenderFromToolItem(item);
-    if (page !== undefined && !postedPages.has(page.attachmentId)) pages = [...pages, page];
+    if (page !== undefined && !postedPages.has(page.attachmentId)) {
+      postedPages.add(page.attachmentId);
+      pages.push(page);
+    }
     const sent = sentMessageFromToolItem(item)?.trim();
     // Its id comes from the tool call, so a later look at the same run finds it posted.
     const id = `msg_shown_${item.id}`;
     if (sent && !(yield* store.hasChat(id))) {
       post({ id, botId: bot.id, role: "bot", text: sent, createdAt: yield* nowIso });
+    }
+  }
+  if (options.includeCli !== false) {
+    for (const page of yield* store.pendingRenders(bot.id, turn.runId)) {
+      if (postedPages.has(page.attachmentId)) continue;
+      postedPages.add(page.attachmentId);
+      pages.push(page);
     }
   }
   if (pages.length > 0 && last?.role !== "bot") {
@@ -1358,6 +1373,7 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
         bot,
         turn,
         post === null ? null : { id: newId("msg"), botId, createdAt: yield* nowIso, ...post },
+        { includeCli: status === "completed" },
       )).map((message) =>
         routineMessageId !== undefined && message.role === "bot"
           ? { ...message, routineMessageId }
@@ -1384,16 +1400,23 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
                 routineMessageId: routineId,
               })),
             );
-      const dropped = yield* store.endTurn(
-        botId,
-        runId,
-        posts.length > 0
-          ? posts
-          : owed
-            ? yield* closing({ role: "error", text: "The turn ended without a reply." })
-            : quietPosts,
-        yield* nowIso,
-        status !== "completed",
+      const dropped = yield* Effect.uninterruptible(
+        store
+          .endTurn(
+            botId,
+            runId,
+            posts.length > 0
+              ? posts
+              : owed
+                ? yield* closing({ role: "error", text: "The turn ended without a reply." })
+                : quietPosts,
+            yield* nowIso,
+            status !== "completed",
+          )
+          .pipe(
+            Effect.tap(({ renders }) => removeBotRenders(renders)),
+            Effect.map(({ dropped }) => dropped),
+          ),
       );
       if (dropped.length > 0) {
         yield* store.addChat({
@@ -1835,7 +1858,7 @@ export type BotCore = Effect.Success<typeof makeCore>["core"];
 
 const make = Effect.gen(function* () {
   const { bind, core } = yield* makeCore;
-  const tools = makeToolOperations(core);
+  const tools = makeToolOperations(core, yield* HtmlRender.HtmlRender);
   return {
     ...core,
     authenticateTool: bind(tools.authenticateTool),

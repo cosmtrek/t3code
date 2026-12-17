@@ -145,7 +145,7 @@ describe("BotStore", () => {
           ALTER TABLE questions DROP COLUMN can_settle;
           ALTER TABLE questions ADD COLUMN follow_up_key TEXT;
           ALTER TABLE questions ADD COLUMN draft_version TEXT;
-          PRAGMA user_version = 21;`);
+          DROP TABLE bot_renders; PRAGMA user_version = 21;`);
       }
       const store = yield* BotStore.make(file);
       yield* addChat(store, "no-cursor", "After upgrade");
@@ -207,7 +207,7 @@ describe("BotStore", () => {
             held.map((event) => event.id),
           );
           expect(yield* store.queued("bot")).toEqual([]);
-          return yield* store.endTurn("bot", runId, [], AT, true);
+          return (yield* store.endTurn("bot", runId, [], AT, true)).dropped;
         });
       expect(yield* fail("run-1")).toEqual([]);
       // Back, but waiting for the next wake, so a failure does not start another turn by itself.
@@ -224,7 +224,7 @@ describe("BotStore", () => {
         held.map((event) => event.id),
       );
       yield* store.enqueue("bot", "arrived meanwhile", false, AT);
-      expect(yield* store.endTurn("bot", "run-4", [], AT)).toEqual([]);
+      expect(yield* store.endTurn("bot", "run-4", [], AT)).toEqual({ dropped: [], renders: [] });
       expect((yield* store.queued("bot")).map((event) => event.text)).toEqual([
         "arrived meanwhile",
       ]);
@@ -570,7 +570,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(25);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(26);
           expect(
             raw
               .prepare("SELECT attachments, routine_message_id FROM chat WHERE id = 'reply'")
@@ -624,7 +624,7 @@ describe("BotStore", () => {
             ALTER TABLE queue DROP COLUMN is_routine_trigger;
             ALTER TABLE queue DROP COLUMN originally_wakes;
             ALTER TABLE queue DROP COLUMN routine_id;
-            PRAGMA user_version = 23;`);
+            DROP TABLE bot_renders; PRAGMA user_version = 23;`);
         db.prepare(
           `INSERT INTO chat (id, bot_id, seq, role, text, created_at, event)
              VALUES ('msg_routine_legacy', 'bot', 1, 'event', 'Routine "Daily digest" triggered', ?, '{"kind":"routine"}')`,
@@ -709,7 +709,7 @@ describe("BotStore", () => {
         );
         {
           using db = new NodeSqlite.DatabaseSync(file);
-          db.exec(`${removeV25} PRAGMA user_version = 24;`);
+          db.exec(`${removeV25} DROP TABLE bot_renders; PRAGMA user_version = 24;`);
         }
         const store = yield* BotStore.make(file);
         const failed = (yield* store.getThread("known"))!;

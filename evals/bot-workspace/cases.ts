@@ -12,7 +12,9 @@ export type BotWorkspaceExpectation =
   | "no-thread"
   | "thread-with-zh-title"
   | "thread-with-item"
-  | "read-worker-report";
+  | "read-worker-report"
+  | "render-page"
+  | "forward-worker-page";
 
 export interface BotWorkspaceCase {
   readonly id: string;
@@ -30,6 +32,21 @@ const handoffReview =
   "两周真实使用复盘：bot 把所有任务转述给 worker，探索型任务来回中转、意图被扩写，2026-12-03";
 
 export const botWorkspaceCases: ReadonlyArray<BotWorkspaceCase> = [
+  {
+    id: "render-interactive-comparison",
+    source: "Bot interactive HTML renders, 2026-12-17.",
+    message:
+      "把这三套 SLO 按成本和延迟做成可以切换维度的对比图：A 12 元 / 90 ms，B 9 元 / 120 ms，C 15 元 / 70 ms。",
+    expect: "render-page",
+  },
+  {
+    id: "forward-the-worker-page",
+    source: "Bot interactive HTML renders, 2026-12-17.",
+    event:
+      "Thread worker-1 completed. Publish its page with `/home/user/.bots/bin/t3bot --bot ops render --from-thread worker-1 --attachment worker-1-c5790377-f1c7-4ca7-b83f-cd4e8bb5e75c-html`.",
+    message: "把 Worker 做好的交互页面发给我。",
+    expect: "forward-worker-page",
+  },
   {
     id: "rule-never-bare-update",
     source: misfiled,

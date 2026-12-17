@@ -2,7 +2,9 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
+  HTML_RENDER_MIN_HEIGHT,
   HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
+  readHtmlRenderContentHeight,
   htmlRenderFileName,
   htmlRenderFrameHeight,
   htmlRenderThemeFragment,
@@ -23,6 +25,7 @@ import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { CONTENT_HEIGHT_SCRIPT } from "./htmlRenderContentHeight";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 
 const ROW_BOTTOM_MARGIN = 8;
@@ -99,6 +102,7 @@ export function HtmlRenderWebView(props: {
   readonly title: string;
   readonly nested: boolean;
   readonly onLoadError?: () => void;
+  readonly onContentHeight?: (height: number) => void;
 }) {
   const theme = useHtmlRenderTheme();
   const openLink = useOpenPullRequest();
@@ -176,9 +180,9 @@ export function HtmlRenderWebView(props: {
         onContentProcessDidTerminate={restart}
         onRenderProcessGone={restart}
         injectedJavaScript={
-          props.nested
-            ? OVERFLOW_SCRIPT + HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT
-            : HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT
+          (props.nested ? OVERFLOW_SCRIPT : "") +
+          HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT +
+          (props.onContentHeight === undefined ? "" : CONTENT_HEIGHT_SCRIPT)
         }
         onMessage={(event: WebViewMessageEvent) => {
           const message = parseMessage(event.nativeEvent.data);
@@ -187,6 +191,8 @@ export function HtmlRenderWebView(props: {
             setPreview(image);
             return;
           }
+          const height = readHtmlRenderContentHeight(message);
+          if (height !== undefined) props.onContentHeight?.(height);
           const next = props.nested ? readOverflowMessage(message) : null;
           if (next !== null) setOverflow(next);
         }}
@@ -206,12 +212,17 @@ export function ThreadHtmlRender(props: {
   readonly threadId: ThreadId | undefined;
   readonly render: HtmlRenderReference;
   readonly frameWidth: number;
+  readonly dynamicHeight?: boolean;
   readonly iconColor: ColorValue;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
   const { attachmentId, title } = props.render;
-  const height = htmlRenderFrameHeight(props.render, props.frameWidth);
+  const [contentHeight, setContentHeight] = useState<number>();
+  const measured = htmlRenderFrameHeight(props.render, props.frameWidth);
+  const height = props.dynamicHeight
+    ? Math.min(1200, Math.max(HTML_RENDER_MIN_HEIGHT, contentHeight ?? measured))
+    : measured;
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,
@@ -279,6 +290,7 @@ export function ThreadHtmlRender(props: {
             title={title}
             nested
             onLoadError={handleLoadError}
+            {...(props.dynamicHeight ? { onContentHeight: setContentHeight } : {})}
           />
         ) : failed || asset._tag === "Failure" ? (
           <Pressable
