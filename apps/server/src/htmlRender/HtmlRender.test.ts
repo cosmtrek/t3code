@@ -322,6 +322,18 @@ describe("HtmlRender", () => {
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(reused);
       const first = yield* htmlRender.publish({ localImages: true, threadId, ...page });
       const second = yield* htmlRender.publish({ localImages: true, threadId, ...page });
+      const cliReference = yield* htmlRender.publish({
+        ...page,
+        localImages: false,
+        threadId,
+        recordForMcp: false,
+      });
+      expect(
+        resolveAttachmentPathById({
+          attachmentsDir: config.attachmentsDir,
+          attachmentId: cliReference.attachmentId,
+        }),
+      ).not.toBeNull();
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(first);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(second);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toBe(undefined);

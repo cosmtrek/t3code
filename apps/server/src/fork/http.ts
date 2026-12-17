@@ -214,16 +214,18 @@ const query = Effect.map(HttpServerRequest.HttpServerRequest, (request) =>
   }),
 );
 
-const body = Effect.gen(function* () {
+const jsonBody = Effect.fn("Fork.jsonBody")(function* (maxBytes: number) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   return yield* request.json.pipe(
-    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(JSON_MAX_BODY_BYTES)),
+    Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBytes)),
     Effect.mapError(
       (cause) =>
         new ForkRequestError({ status: 400, code: "bad_request", detail: "Send JSON.", cause }),
     ),
   );
 });
+
+const body = jsonBody(JSON_MAX_BODY_BYTES);
 
 const fileBody = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
@@ -352,7 +354,7 @@ const eventsRoute = (
   );
 
 /** The `t3bot` CLI in a bot's work thread: no session, the bot's own token instead. */
-const toolRoute = (
+export const toolRoute = (
   bot: Bots.BotOperations["Service"],
   inbox: Inbox.InboxOperations["Service"],
   runtime: InboxRuntimeShape,
@@ -364,7 +366,7 @@ const toolRoute = (
     `${BOTS}/tool`,
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const input = yield* body;
+      const input = yield* jsonBody(768 * 1024);
       const tool = yield* bot.authenticateTool(request.headers["authorization"], input);
       return ok({ output: yield* bot.runTool(tool) });
     }).pipe(

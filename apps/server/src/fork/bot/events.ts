@@ -1,3 +1,4 @@
+import { workerRenderHints } from "./render.ts";
 /**
  * Turns domain events into bot events: the end of a run in a work thread ends that bot's turn,
  * its items and those of threads it follows `now` give the chat a live status line, and what happens in a thread a bot started is
@@ -326,24 +327,30 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
     routineMessageId !== null
       ? { messageId: routineMessageId, routineId: owned.routineId }
       : undefined;
+  const text = stoppedEvent(owned, shell?.title, change.status, reply?.trim() ?? null, userInput);
+  const renderRuns = [
+    ...(releasedHeldRunId === null ? [] : [releasedHeldRunId]),
+    ...(failed ? [] : [change.runId]),
+  ];
+  const hints =
+    renderRuns.length === 0
+      ? []
+      : yield* workerRenderHints(
+          Bots.toolCommand(runtime, botId),
+          owned.projectId,
+          owned.threadId,
+          renderRuns,
+        );
   // The status is recorded once the bot woke, so a bot taking up the answer stays working.
-  yield* bots
-    .notify(
-      botId,
-      stoppedEvent(owned, shell?.title, change.status, reply?.trim() ?? null, userInput),
-      wakes,
-      "profile",
-      routine,
-    )
-    .pipe(
-      Effect.ensuring(
-        Effect.gen(function* () {
-          if (!preservesHeld)
-            yield* store.updateThread(owned.threadId, { status: change.status }, yield* nowIso);
-          runtime.publish(botId, owned.follow === "now" ? undefined : "profile");
-        }).pipe(Effect.orDie),
-      ),
-    );
+  yield* bots.notify(botId, [text, ...hints].join("\n"), wakes, "profile", routine).pipe(
+    Effect.ensuring(
+      Effect.gen(function* () {
+        if (!preservesHeld)
+          yield* store.updateThread(owned.threadId, { status: change.status }, yield* nowIso);
+        runtime.publish(botId, owned.follow === "now" ? undefined : "profile");
+      }).pipe(Effect.orDie),
+    ),
+  );
 });
 
 /** Background work holding a finished turn ended without a new run, as when the user stops it. */

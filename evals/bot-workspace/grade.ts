@@ -193,6 +193,55 @@ export function passes(
     }
     return true;
   }
+  if (expect === "render-page" || expect === "forward-worker-page") {
+    const script = commands.replace(/^[ \t]*```[^\n]*$/gm, "");
+    for (const { words, stdin } of shellInvocations(script)) {
+      if (words[0]?.split("/").at(-1) !== "t3bot") continue;
+      const option = words[1];
+      const argv = words.slice(option === "--bot" ? 3 : option?.startsWith("--bot=") ? 2 : 1);
+      if (argv[0] !== "render") continue;
+      const { all, flags, positional, unknown } = parseArgs(argv, {
+        strict: true,
+        values: ["title", "from-thread", "attachment", "file", "height"],
+      });
+      if (
+        unknown.length > 0 ||
+        [...all.values()].some((values) => values.length !== 1 || values[0]?.trim() === "")
+      )
+        continue;
+      const fromThread = flags.get("from-thread");
+      const attachment = flags.get("attachment");
+      const file = flags.get("file");
+      const height = flags.get("height");
+      const args = positional.slice(1);
+      if (fromThread !== undefined) {
+        if (
+          expect === "forward-worker-page" &&
+          fromThread === "worker-1" &&
+          attachment === "worker-1-c5790377-f1c7-4ca7-b83f-cd4e8bb5e75c-html" &&
+          args.length === 0 &&
+          file === undefined &&
+          height === undefined &&
+          !stdin
+        )
+          return true;
+        continue;
+      }
+      if (expect !== "render-page" || attachment !== undefined || !flags.get("title")) continue;
+      if (height !== undefined && (!Number.isSafeInteger(Number(height)) || Number(height) <= 0))
+        continue;
+      if (file !== undefined && args.length === 0) return true;
+      if (
+        file === undefined &&
+        args.length === 1 &&
+        args[0] === "-" &&
+        /<[a-z!]/i.test(stdin ?? "") &&
+        Buffer.byteLength(stdin ?? "", "utf8") <= 512_000
+      )
+        return true;
+    }
+    return false;
+  }
   if (expect === "send-follow-up") return sendsFollowUp(commands);
   const places = placesWritten(commands);
   if (expect === "read-worker-report") {

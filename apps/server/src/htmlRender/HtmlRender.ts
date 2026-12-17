@@ -223,6 +223,7 @@ export class HtmlRender extends Context.Service<
         readonly threadId: ThreadId;
         readonly title: string;
         readonly height: number;
+        readonly recordForMcp?: boolean;
         readonly localImages: boolean;
       },
     ) => Effect.Effect<
@@ -641,6 +642,7 @@ const make = Effect.gen(function* () {
       readonly threadId: ThreadId;
       readonly title: string;
       readonly height: number;
+      readonly recordForMcp?: boolean;
       readonly localImages: boolean;
     },
   ) {
@@ -672,6 +674,7 @@ const make = Effect.gen(function* () {
           ...baseReference,
           ...(heights === undefined ? {} : { heights }),
         };
+        if (input.recordForMcp === false) return Effect.succeed(reference);
         return mcpSessions
           .recordHtmlRender(
             input.threadId,
@@ -690,7 +693,13 @@ const make = Effect.gen(function* () {
         Effect.all(
           [
             fileSystem.remove(filePath, { force: true }).pipe(Effect.ignore),
-            mcpSessions.takeHtmlRender(input.threadId, input, baseReference).pipe(Effect.ignore),
+            ...(input.recordForMcp === false
+              ? []
+              : [
+                  mcpSessions
+                    .takeHtmlRender(input.threadId, input, baseReference)
+                    .pipe(Effect.ignore),
+                ]),
           ],
           { discard: true },
         ),

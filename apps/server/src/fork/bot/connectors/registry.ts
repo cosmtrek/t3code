@@ -13,6 +13,7 @@ const CONNECTORS: ReadonlyArray<Connector> = [chatConnector];
 
 /** Core commands, and `chat`, which named every channel before channels were connectors. */
 export const RESERVED_COMMANDS: ReadonlySet<string> = new Set([
+  "render",
   "help",
   "say",
   "workspace",

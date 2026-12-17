@@ -37,6 +37,8 @@ export async function runBotTool(
   }
   // Paths mean the shell's working directory, which only this side knows. A prompt file is read
   // here and sent as stdin, so a command that waits for approval keeps the text it was given.
+  const isRender = args[0] === "render";
+  const fileFlag = isRender ? "--file" : "--prompt-file";
   const bare = args.indexOf("--");
   const head = bare === -1 ? args : args.slice(0, bare);
   const words: string[] = [];
@@ -45,7 +47,7 @@ export async function runBotTool(
     const arg = head[index]!;
     const equals = arg.indexOf("=");
     const name = arg.startsWith("--") && equals > 0 ? arg.slice(0, equals) : arg;
-    if (name !== "--attach" && name !== "--prompt-file") {
+    if (name !== fileFlag && (isRender || name !== "--attach")) {
       words.push(arg);
       continue;
     }
@@ -58,7 +60,7 @@ export async function runBotTool(
         : `${process.cwd()}/${value}`;
     if (name === "--attach") words.push(`--attach=${path}`);
     else if (promptFile !== undefined || head.includes("-")) {
-      return fail("give the text once: - or --prompt-file.");
+      return fail(`give the text once: - or ${fileFlag}.`);
     } else {
       promptFile = path;
       words.push("-");
@@ -66,8 +68,28 @@ export async function runBotTool(
   }
   args = bare === -1 ? words : [...words, ...args.slice(bare)];
   let stdin = "";
+  let stdinEncoding: "base64" | undefined;
   try {
-    if (promptFile !== undefined) stdin = readFileSync(promptFile, "utf8");
+    if (isRender && (promptFile !== undefined || (args.includes("-") && !process.stdin.isTTY))) {
+      const maxBytes = 512_000;
+      const source =
+        promptFile === undefined
+          ? process.stdin
+          : process
+              .getBuiltinModule("node:fs")
+              .createReadStream(promptFile, { highWaterMark: 64 * 1024 });
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      for await (const chunk of source) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bytes += buffer.byteLength;
+        if (bytes > maxBytes) break;
+        chunks.push(buffer);
+      }
+      if (bytes > maxBytes) return fail("HTML must be at most 512,000 UTF-8 bytes.");
+      stdin = Buffer.concat(chunks, bytes).toString("base64");
+      stdinEncoding = "base64";
+    } else if (promptFile !== undefined) stdin = readFileSync(promptFile, "utf8");
     else if (args.includes("-") && !process.stdin.isTTY) stdin = readFileSync(0, "utf8");
   } catch (error) {
     return fail(`cannot read ${promptFile ?? "stdin"}: ${(error as Error).message}`);
@@ -77,7 +99,7 @@ export async function runBotTool(
     response = await fetch(new URL("/api/fork/bots/tool", origin), {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ bot, argv: args, stdin }),
+      body: JSON.stringify({ bot, argv: args, stdin, stdinEncoding }),
     });
   } catch (error) {
     return fail(`cannot reach the T3 server: ${(error as Error).message}`);
