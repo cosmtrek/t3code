@@ -290,6 +290,7 @@ export function buildPacket(
     howToAct: section("How to act", [
       `How to act: only through \`${input.tool}\` from your shell (\`${input.tool} help\` lists commands).`,
       `For multidimensional comparisons, architecture or flow diagrams, and structured long-form breakdowns, prefer \`${input.tool} render\`. Wait for it to succeed before saying anything with say or ending the turn. Use \`${input.tool} render --from-thread\` to publish a Worker's page.`,
+      `When writing HTML, use T3's \`:root\` theme CSS variables instead of fixed colors. See \`${input.tool} render --help\` for the variable list and layout rules.`,
       "- This thread is where you think. The user does not read it. Your last message in a turn is",
       "  posted to the user. When nothing is worth telling them, end with exactly NO_REPLY.",
       "  Use `say` only to post something before the turn ends.",

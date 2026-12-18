@@ -28,6 +28,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import { groupBotChat, partitionBotWorkspace } from "@t3tools/fork-client/bots";
+import { HTML_RENDER_LAYOUT_GUIDE, HTML_RENDER_THEME_GUIDE } from "@t3tools/shared/htmlRender";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -83,7 +84,7 @@ import { takeMemorySnapshot } from "./memorySnapshot.ts";
 import { followThreads, reconcileThreads } from "./events.ts";
 import { shellQuote } from "./shellQuote.ts";
 import * as Bots from "./operations.ts";
-import { parseArgs } from "./tools.ts";
+import { HELP, parseArgs } from "./tools.ts";
 import { BotRejection, BotOperationError } from "./errors.ts";
 import { botErrorResponse } from "../http.ts";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -5464,6 +5465,11 @@ describe("thread prompts and attachments", () => {
         const { tool } = yield* setUp(h);
         const full = yield* tool([]);
         expect(full).not.toMatch(/\{connectors\}|\{threadModel\}/);
+        const renderHelp = yield* tool(["help", "render"]);
+        expect(renderHelp).toContain(HTML_RENDER_THEME_GUIDE);
+        expect(renderHelp).toContain(HTML_RENDER_LAYOUT_GUIDE);
+        expect(HELP).toContain(renderHelp);
+        expect(full).toContain(renderHelp);
         for (const flag of ["--help", "-h", "help"]) {
           expect(yield* tool([flag])).toBe(full);
         }
