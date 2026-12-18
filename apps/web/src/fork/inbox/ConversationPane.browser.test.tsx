@@ -1,7 +1,9 @@
 import { EnvironmentId } from "@t3tools/contracts";
+import { ForkApiError } from "@t3tools/fork-client/http";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page as browserPage, userEvent } from "vite-plus/test/browser";
 
+import "~/index.css";
 import { render } from "../../../test/render";
 import type {
   ConversationResponse,
@@ -36,6 +38,11 @@ const page: ConversationResponse = {
 const pages = { current: page };
 /** What a request for an earlier page answers. */
 const earlierPage = { current: page };
+/** Optional override for `/inbox/send` failure testing. */
+const sendFailure = { current: null as Error | null };
+/** Optional override for `?root=` thread reply loading. */
+const threadPages = new Map<string, ConversationResponse>();
+const requestedPaths: string[] = [];
 
 vi.mock(import("../useForkResource"), async (original) => ({
   ...(await original()),
@@ -52,10 +59,14 @@ vi.mock(import("../forkApiAccess"), async (original) => ({
   // Any media path loads as a tiny image, so thumbnails render without a server.
   forkUrl: () => PIXEL,
   forkRequest: (async (_environmentId: unknown, path: string, init?: { body?: unknown }) => {
+    requestedPaths.push(path);
     if (path === "/inbox/send") {
+      if (sendFailure.current) throw sendFailure.current;
       sent.push(init?.body);
       return { failedAttachments: [], unresolvedMentions: [] };
     }
+    const root = new URL(path, "http://example.invalid").searchParams.get("root");
+    if (root && threadPages.has(root)) return threadPages.get(root)!;
     return earlierPage.current;
   }) as never,
 }));
@@ -82,10 +93,12 @@ const pane = (
   onDelegate: ConversationPaneHandlers["onDelegate"] = () => {},
   onOpenDelegation: ConversationPaneHandlers["onOpenDelegation"] = () => {},
   onSettleDelegation: ConversationPaneHandlers["onSettleDelegation"] = async () => {},
+  contextLabel?: string,
 ) => (
   <ConversationPane
     environmentId={EnvironmentId.make("env")}
     conversation={shown}
+    contextLabel={contextLabel}
     delegations={delegations}
     focus={null}
     newSince={null}
@@ -106,6 +119,7 @@ describe("ConversationPane reply box", () => {
   it("stays empty after a sent quote reply when the user comes back to the conversation", async () => {
     localStorage.clear();
     await using screen = await render(pane(conversation));
+    await screen.getByText(message.text).hover();
     await screen.getByRole("button", { name: "Reply", exact: true }).click();
     const box = screen.getByRole("textbox", { name: "Reply" });
     await expect.element(box).toHaveFocus();
@@ -418,4 +432,142 @@ it("lists a forward by speaker and shows a forwarded card without the upgrade no
     .toBeInTheDocument();
   await expect.element(screen.getByText(/请升级至最新版本客户端/)).not.toBeInTheDocument();
   pages.current = page;
+});
+
+describe("ConversationPane ergonomics, errors, touch actions, and on-demand replies", () => {
+  it("shows header context subtitle and renders non-truncating Delivery unknown alert with Retry and Dismiss", async () => {
+    localStorage.clear();
+    sent.length = 0;
+    sendFailure.current = new ForkApiError(504, "delivery_unknown", "Timed out");
+    try {
+      await using screen = await render(
+        pane(conversation, [], undefined, undefined, undefined, "Feishu · Group · Work Mac"),
+      );
+      await expect.element(screen.getByText("Feishu · Group · Work Mac")).toBeVisible();
+
+      const box = screen.getByRole("textbox", { name: "Reply" });
+      await userEvent.fill(box, "Checking deployment now");
+      await userEvent.keyboard("{Enter}");
+
+      const alert = screen.getByRole("alert");
+      await expect.element(alert).toBeVisible();
+      await expect
+        .element(
+          alert.getByText(
+            "Delivery unknown: the adapter did not confirm the message. Check the chat before sending again.",
+          ),
+        )
+        .toBeVisible();
+      await expect.element(alert.getByRole("button", { name: "Retry" })).toBeVisible();
+      await expect.element(alert.getByRole("button", { name: "Dismiss error" })).toBeVisible();
+
+      // Retry succeeds once the failure clears.
+      sendFailure.current = null;
+      await alert.getByRole("button", { name: "Retry" }).click();
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+      await expect.element(box).toHaveValue("");
+    } finally {
+      sendFailure.current = null;
+    }
+  });
+
+  it("shows the normal-group reply toggle for replyCount > 0 and loads replies on demand", async () => {
+    requestedPaths.length = 0;
+    threadPages.clear();
+    const rootMessage: InboxMessage = {
+      ...message,
+      id: "root-1",
+      text: "Who owns the retry budget?",
+      replyCount: 2,
+    };
+    const reply1: InboxMessage = {
+      ...message,
+      id: "rep-1",
+      rootId: "root-1",
+      inThread: true,
+      createdAt: "2026-11-30T10:05:00.000Z",
+      author: { id: "u2", name: "Sam", isSelf: false },
+      text: "I own it this quarter.",
+    };
+    const reply2: InboxMessage = {
+      ...message,
+      id: "rep-2",
+      rootId: "root-1",
+      inThread: true,
+      createdAt: "2026-11-30T10:06:00.000Z",
+      author: { id: "u3", name: "Priya", isSelf: false },
+      text: "Let's raise the cap to 5.",
+    };
+    pages.current = { ...page, messages: [rootMessage] };
+    threadPages.set("root-1", {
+      messages: [rootMessage, reply1, reply2],
+      nextCursor: null,
+      stale: false,
+      skipped: 0,
+    });
+    try {
+      await using screen = await render(pane(conversation));
+      const toggle = screen.getByRole("button", { name: /2 replies/ });
+      await expect.element(toggle).toBeVisible();
+      await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+
+      await toggle.click();
+      await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect.element(screen.getByText("I own it this quarter.")).toBeVisible();
+      await expect.element(screen.getByText("Let's raise the cap to 5.")).toBeVisible();
+      expect(requestedPaths.some((path) => path.includes("root=root-1"))).toBe(true);
+    } finally {
+      pages.current = page;
+      threadPages.clear();
+    }
+  });
+
+  it("toggles inline touch actions on tap when pointer is coarse", async () => {
+    const originalMatchMedia = window.matchMedia.bind(window);
+    const matchMediaSpy = vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+      if (query === "(pointer: coarse)") {
+        return {
+          ...originalMatchMedia(query),
+          matches: true,
+          media: query,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        } as MediaQueryList;
+      }
+      return originalMatchMedia(query);
+    });
+    const messageWithLink: InboxMessage = {
+      ...message,
+      openUrl: "https://chat.example.com/c1/m1",
+    };
+    pages.current = { ...page, messages: [messageWithLink] };
+    const onDelegate = vi.fn();
+    try {
+      await using screen = await render(pane(conversation, [], onDelegate));
+      await expect
+        .element(screen.getByRole("toolbar", { name: "Message actions" }))
+        .not.toBeInTheDocument();
+
+      await screen.getByText(messageWithLink.text).click();
+      const toolbar = screen.getByRole("toolbar", { name: "Message actions" });
+      await expect.element(toolbar).toBeInTheDocument();
+      await expect
+        .element(toolbar.getByRole("button", { name: "Reply", exact: true }))
+        .toBeInTheDocument();
+      await expect
+        .element(toolbar.getByRole("button", { name: "Delegate", exact: true }))
+        .toBeInTheDocument();
+      await expect.element(toolbar.getByRole("link", { name: "Open in app" })).toBeInTheDocument();
+
+      // Clicking again collapses the strip.
+      await screen.getByText(messageWithLink.text).click();
+      await expect
+        .element(screen.getByRole("toolbar", { name: "Message actions" }))
+        .not.toBeInTheDocument();
+    } finally {
+      matchMediaSpy.mockRestore();
+      pages.current = page;
+    }
+  });
 });

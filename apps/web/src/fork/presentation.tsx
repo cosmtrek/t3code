@@ -87,9 +87,7 @@ export function UnreadCount({
       {...props}
       className={cn(
         "min-w-4 shrink-0 rounded-full px-1 text-center text-3xs leading-4 font-medium tabular-nums",
-        muted
-          ? "bg-muted-foreground/20 text-muted-foreground"
-          : "bg-primary text-primary-foreground",
+        muted ? "bg-foreground/10 text-muted-foreground" : "bg-primary text-primary-foreground",
         className,
       )}
     >
