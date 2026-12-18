@@ -155,6 +155,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const [composerFocused, setComposerFocused] = useState(false);
   const [dockHeight, setDockHeight] = useState(0);
   const [pending, setPending] = useState<ReadonlyArray<PendingBotMessage>>([]);
+  const [stopping, setStopping] = useState(false);
   const retries = useRef(new Set<string>());
   const connected = useRemoteEnvironmentRuntime(environmentId)?.connectionState === "connected";
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -264,6 +265,45 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
       reportSendError(asForkError(cause).message, entry.key);
     }
     retries.current.delete(entry.key);
+  });
+  const cancelWaiting = useStableCallback(async (message: ShownBotMessage) => {
+    const pendingEntry = message.pending;
+    if (pendingEntry) {
+      setPending((current) => current.filter((other) => other.key !== pendingEntry.key));
+    }
+    const serverMessageId = pendingEntry ? pendingEntry.messageId : message.id;
+    if (
+      !serverMessageId ||
+      !connected ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    ) {
+      return;
+    }
+    setError(null);
+    await forkRequest(environmentId, "/bots/chat/cancel", {
+      method: "POST",
+      body: { botId, messageId: serverMessageId },
+    })
+      .then(() => detail.refresh())
+      .catch((cause: unknown) => setError(asForkError(cause).message));
+  });
+  const stopTurn = useStableCallback(async () => {
+    if (
+      stopping ||
+      !connected ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    ) {
+      return;
+    }
+    setStopping(true);
+    setError(null);
+    await forkRequest(environmentId, "/bots/stop", {
+      method: "POST",
+      body: { botId },
+    })
+      .then(() => detail.refresh())
+      .catch((cause: unknown) => setError(asForkError(cause).message))
+      .finally(() => setStopping(false));
   });
   const setPaused = (paused: boolean) => {
     setError(null);
@@ -394,6 +434,8 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                     botId={botId}
                     data={data}
                     onOpen={openThread}
+                    onStop={connected && canOperate ? stopTurn : undefined}
+                    stopping={stopping}
                   />
                 </View>
               ) : null
@@ -410,6 +452,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                   workspacePath={workspacePath}
                   openThread={openThread}
                   onRetry={connected && canOperate ? retry : undefined}
+                  onCancel={connected && canOperate ? cancelWaiting : undefined}
                   onCite={cite}
                   onLinkPress={onLinkPress}
                   onPressPreview={setPreview}
@@ -418,13 +461,16 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
             )}
           />
         ) : (
-          <View className="flex-1 px-4 pt-2">
+          <View className="flex-1 items-center px-4 pt-2">
             {detail.error ? (
-              <EmptyState
-                title="Couldn't load this bot"
-                detail={detail.error.message}
-                variant="plain"
-              />
+              <View className="w-full items-center gap-3">
+                <EmptyState
+                  title="Couldn't load this bot"
+                  detail={detail.error.message}
+                  variant="plain"
+                />
+                <Button label="Retry" tone="text" size="compact" onPress={detail.refresh} />
+              </View>
             ) : (
               <AppActivityIndicator className="my-12" colorClassName="accent-icon" />
             )}
@@ -453,22 +499,12 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                 </Text>
               ) : null}
               {questions.length > 0 ? (
-                // Every pending ask stays reachable; the stack scrolls instead of covering the chat.
-                <ScrollView
-                  style={{ maxHeight: windowHeight * 0.45, flexGrow: 0 }}
-                  contentContainerStyle={{ gap: 8 }}
-                  keyboardShouldPersistTaps="handled"
-                >
-                  {questions.map((question, index) => (
-                    <QuestionCard
-                      key={question.id}
-                      environmentId={environmentId}
-                      botId={botId}
-                      question={question}
-                      initiallyOpen={index === 0}
-                    />
-                  ))}
-                </ScrollView>
+                <ApprovalDock
+                  environmentId={environmentId}
+                  botId={botId}
+                  questions={questions}
+                  maxHeight={Math.round(windowHeight * 0.32)}
+                />
               ) : null}
               {data?.bot.paused ? (
                 <View
@@ -507,18 +543,37 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   );
 }
 
-/** The live step line the server pushes between reads; a newer read carries it too, and wins. */
-function usePushedActivity(
+function mergeRecentActivities(
+  base: ReadonlyArray<BotActivity>,
+  pushed: ReadonlyArray<BotActivity>,
+): ReadonlyArray<BotActivity> {
+  const result: BotActivity[] = [];
+  for (const entry of [...base, ...pushed]) {
+    const key = `${entry.threadId}:${entry.text}`;
+    const existing = result.findIndex((item) => `${item.threadId}:${item.text}` === key);
+    if (existing !== -1) result.splice(existing, 1);
+    result.push(entry);
+  }
+  return result.slice(-5);
+}
+
+/** Recent step lines for the current working span, combining read data with live SSE pushes. */
+function useRecentActivities(
   environmentId: EnvironmentId,
   botId: string,
   data: BotChatView | null,
-): BotActivity | null {
+): ReadonlyArray<BotActivity> {
   const [pushed, setPushed] = useState<{
     readonly read: BotChatView | null;
-    readonly activity: BotActivity;
-  } | null>(null);
-  const onActivity = useEffectEvent((activity: BotActivity) => setPushed({ read: data, activity }));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the server's live status line for this bot's turn
+    readonly items: ReadonlyArray<BotActivity>;
+  }>({ read: data, items: [] });
+  const onActivity = useEffectEvent((activity: BotActivity) =>
+    setPushed((previous) => {
+      const prior = previous.read === data ? previous.items : [];
+      return { read: data, items: mergeRecentActivities(prior, [activity]) };
+    }),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the server's live status lines for this bot's turn
   useEffect(
     () =>
       subscribeToForkEvents(environmentId, (event) => {
@@ -537,7 +592,13 @@ function usePushedActivity(
       }),
     [environmentId, botId],
   );
-  return pushed !== null && pushed.read === data ? pushed.activity : (data?.activity ?? null);
+  const base =
+    data?.recentActivity && data.recentActivity.length > 0
+      ? data.recentActivity
+      : data?.activity
+        ? [data.activity]
+        : [];
+  return mergeRecentActivities(base, pushed.read === data ? pushed.items : []);
 }
 
 /** Tells the server the user has seen the bot's latest post, here or when the app comes back. */
@@ -580,7 +641,46 @@ type BotReplyProps = {
 
 type ChatLineProps = BotReplyProps & {
   readonly onRetry: ((entry: PendingBotMessage) => void) | undefined;
+  readonly onCancel: ((message: ShownBotMessage) => void) | undefined;
 };
+
+const ROUTINE_REPORT_CLAMP_HEIGHT = 176;
+
+function ClampedRoutineReports({ children }: { readonly children: React.ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const [height, setHeight] = useState(0);
+  const canCollapse = height > ROUTINE_REPORT_CLAMP_HEIGHT;
+  const collapsed = canCollapse && !expanded;
+  return (
+    <View className="gap-1.5">
+      <View
+        style={
+          collapsed ? { maxHeight: ROUTINE_REPORT_CLAMP_HEIGHT, overflow: "hidden" } : undefined
+        }
+      >
+        <View
+          onLayout={(event) => {
+            if (!collapsed) setHeight(event.nativeEvent.layout.height);
+          }}
+        >
+          {children}
+        </View>
+      </View>
+      {canCollapse ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          onPress={() => setExpanded(!expanded)}
+          className="min-h-8 items-center justify-center self-center active:opacity-70"
+        >
+          <Text className="text-xs text-foreground-muted">
+            {expanded ? "Show less" : "Show more"}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
 
 function ChatRow({
   row,
@@ -643,11 +743,13 @@ function ChatRow({
         }
       >
         {hasReports ? (
-          <View className="gap-3">
-            {row.reports.map((report) => (
-              <BotReply key={report.id} {...lineProps} message={report} />
-            ))}
-          </View>
+          <ClampedRoutineReports>
+            <View className="gap-3">
+              {row.reports.map((report) => (
+                <BotReply key={report.id} {...lineProps} message={report} />
+              ))}
+            </View>
+          </ClampedRoutineReports>
         ) : null}
       </BotCard>
     );
@@ -687,7 +789,7 @@ function ChatLine(props: ChatLineProps) {
 }
 
 function UserChatLine(props: ChatLineProps) {
-  const { message, onRetry } = props;
+  const { message, onRetry, onCancel } = props;
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   const linkCustomization = useBotThreadLinkStatus(message.text, props.environmentId);
   const userStyle = useResolveClassNames("text-user-bubble-foreground bg-user-bubble");
@@ -735,7 +837,7 @@ function UserChatLine(props: ChatLineProps) {
         </View>
       ) : null}
       {message.pending?.failed ? (
-        <View className="flex-row items-center gap-1 self-end pe-1">
+        <View className="flex-row items-center gap-1.5 self-end pe-1">
           <Text className="text-xs text-danger-foreground">Not sent ·</Text>
           <Pressable
             accessibilityRole="button"
@@ -746,11 +848,37 @@ function UserChatLine(props: ChatLineProps) {
             }}
             className="active:opacity-70 disabled:opacity-50"
           >
-            <Text className="text-xs text-foreground">Retry</Text>
+            <Text className="font-t3-medium text-xs text-foreground">Retry</Text>
           </Pressable>
+          {onCancel ? (
+            <>
+              <Text className="text-xs text-foreground-muted">·</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => onCancel(message)}
+                className="active:opacity-70"
+              >
+                <Text className="text-xs text-foreground-muted">Cancel</Text>
+              </Pressable>
+            </>
+          ) : null}
         </View>
       ) : message.turnRunId === null ? (
-        <Text className="self-end pe-1 text-xs text-foreground-muted">Waiting for the bot</Text>
+        <View className="flex-row items-center gap-1.5 self-end pe-1">
+          <Text className="text-xs text-foreground-muted">Waiting for the bot</Text>
+          {onCancel ? (
+            <>
+              <Text className="text-xs text-foreground-muted">·</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => onCancel(message)}
+                className="active:opacity-70"
+              >
+                <Text className="text-xs text-foreground">Cancel</Text>
+              </Pressable>
+            </>
+          ) : null}
+        </View>
       ) : null}
     </View>
   );
@@ -825,68 +953,139 @@ function WorkingRow(props: {
   readonly botId: string;
   readonly data: BotChatView;
   readonly onOpen: (threadId: string) => void;
+  readonly onStop?: (() => void) | undefined;
+  readonly stopping?: boolean;
 }) {
-  const activity = usePushedActivity(props.environmentId, props.botId, props.data);
+  const [expanded, setExpanded] = useState(false);
+  const steps = useRecentActivities(props.environmentId, props.botId, props.data);
+  const latest = steps.at(-1) ?? null;
   const messages = useMessages();
-  const text = activity === null ? null : (botStepLabel(activity.step, messages) ?? activity.text);
+  const latestLabel = latest === null ? null : (botStepLabel(latest.step, messages) ?? latest.text);
   const nowMs = toServerClock(props.environmentId, useVisibleSecondClock(true));
   const elapsed =
     props.data.workingSince === null
       ? null
       : formatWorkingDurationLabel(nowMs - Date.parse(props.data.workingSince), messages);
-  const line = (
-    <View className="flex-row items-center gap-2 px-1">
-      <SymbolView
-        name="circle.dashed"
-        size={13}
-        tintColorClassName="accent-adaptive-sky-600-400"
-        type="monochrome"
-        weight="semibold"
-      />
-      <Text className="flex-1 text-sm text-foreground-muted" numberOfLines={1}>
-        {text ?? "Working"}
-      </Text>
-      {elapsed !== null ? (
-        <Text className="text-xs text-foreground-muted tabular-nums opacity-70">{elapsed}</Text>
-      ) : null}
-      {activity ? (
-        <SymbolView name="chevron.right" size={11} tintColorClassName="accent-icon-muted" />
+  const targetThreadId = latest?.threadId ?? props.data.bot.workThreadId;
+  const canExpand = steps.length > 0 || targetThreadId !== null;
+
+  return (
+    <View className="gap-2">
+      <View className="flex-row items-center gap-2 px-1">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          disabled={!canExpand}
+          onPress={() => setExpanded((open) => !open)}
+          className="min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
+        >
+          <SymbolView
+            name="circle.dashed"
+            size={13}
+            tintColorClassName="accent-adaptive-sky-600-400"
+            type="monochrome"
+            weight="semibold"
+          />
+          <Text className="flex-1 text-sm text-foreground-muted" numberOfLines={1}>
+            {latestLabel ? `Working · ${latestLabel}` : "Working"}
+          </Text>
+          {elapsed !== null ? (
+            <Text className="text-xs text-foreground-muted tabular-nums opacity-70">{elapsed}</Text>
+          ) : null}
+          {canExpand ? (
+            <SymbolView
+              name="chevron.down"
+              size={11}
+              tintColorClassName="accent-icon-muted"
+              style={{ transform: [{ rotate: expanded ? "180deg" : "0deg" }] }}
+            />
+          ) : null}
+        </Pressable>
+        {props.onStop ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Stop bot"
+            disabled={props.stopping}
+            onPress={props.onStop}
+            className="flex-row items-center gap-1 rounded-full bg-foreground/8 px-2.5 py-1 active:bg-foreground/12 disabled:opacity-50"
+          >
+            <SymbolView name="stop.fill" size={10} tintColorClassName="accent-icon" />
+            <Text className="font-t3-medium text-xs text-foreground">Stop</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {expanded && canExpand ? (
+        <View
+          className="gap-2 border-continuous bg-grouped-card px-3.5 py-2.5"
+          style={{ borderRadius: GROUP_RADIUS }}
+        >
+          {steps.map((entry, index) => {
+            const label = botStepLabel(entry.step, messages) ?? entry.text;
+            const isLatest = index === steps.length - 1;
+            return (
+              <Text
+                key={`${entry.threadId}:${entry.text}`}
+                numberOfLines={2}
+                className={isLatest ? "text-xs text-foreground" : "text-xs text-foreground-muted"}
+              >
+                {label}
+              </Text>
+            );
+          })}
+          {targetThreadId ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => props.onOpen(targetThreadId)}
+              className="flex-row items-center gap-1.5 self-start pt-0.5 active:opacity-70"
+            >
+              <SymbolView
+                name="arrow.up.right.square"
+                size={12}
+                tintColorClassName="accent-icon-muted"
+              />
+              <Text className="font-t3-medium text-xs text-foreground-muted">Open thread</Text>
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
     </View>
   );
-  if (!activity) return line;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${text}, open thread`}
-      onPress={() => props.onOpen(activity.threadId)}
-      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-    >
-      {line}
-    </Pressable>
-  );
 }
 
-/** What the bot asked to do; approving runs exactly that. The details fold away. */
-function QuestionCard(props: {
+/** Sticky single-card stepper for pending approvals, capped at 32vh. */
+function ApprovalDock(props: {
   readonly environmentId: EnvironmentId;
   readonly botId: string;
-  readonly question: BotQuestion;
-  readonly initiallyOpen: boolean;
+  readonly questions: ReadonlyArray<BotQuestion>;
+  readonly maxHeight: number;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState(props.initiallyOpen);
-  const [what, ...rest] = props.question.text.split("\n\n");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [error, setError] = useState<{ readonly questionId: number; readonly text: string } | null>(
+    null,
+  );
+  const total = props.questions.length;
+  const index = Math.max(
+    0,
+    selectedId === null ? 0 : props.questions.findIndex((candidate) => candidate.id === selectedId),
+  );
+  const question = props.questions[index] ?? props.questions[0];
+  if (!question) return null;
+  const busy = busyId === question.id;
+  const [what, ...rest] = question.text.split("\n\n");
   const details = rest.join("\n\n");
+  const stepTo = (nextIndex: number) => {
+    const next = props.questions[(nextIndex + total) % total];
+    if (next) setSelectedId(next.id);
+  };
   const answer = async (approve: boolean, settle = false) => {
-    setBusy(true);
+    setBusyId(question.id);
     setError(null);
     await forkRequest<BotQuestionAnswer>(props.environmentId, "/bots/question/answer", {
       method: "POST",
       body: {
         botId: props.botId,
-        questionId: props.question.id,
+        questionId: question.id,
         approve,
         ...(settle ? { settle } : {}),
       },
@@ -895,79 +1094,107 @@ function QuestionCard(props: {
         if (outcome?.ok === false) Alert.alert("Approval could not run", outcome.output);
       })
       .catch((cause: unknown) => {
-        setError(asForkError(cause).message);
-        setBusy(false);
+        setError({ questionId: question.id, text: asForkError(cause).message });
+        setBusyId(null);
       });
   };
   return (
-    <BotCard
-      icon={
-        <SymbolView
-          name="questionmark.bubble"
-          size={15}
-          tintColorClassName="accent-adaptive-indigo-600-300"
-          type="monochrome"
-          weight="semibold"
-        />
-      }
-      title="Needs you"
-      meta={`Lapses ${new Date(props.question.expiresAt).toLocaleString()}`}
-      footerActions={
-        <>
-          <Button
-            size="compact"
-            tone="text"
-            label="Decline"
-            disabled={busy}
-            onPress={() => void answer(false)}
+    <View style={{ maxHeight: props.maxHeight }}>
+      <BotCard
+        icon={
+          <SymbolView
+            name="exclamationmark.shield"
+            size={14}
+            tintColorClassName="accent-warning-foreground"
+            type="monochrome"
+            weight="semibold"
           />
-          <Button
-            size="compact"
-            tone="primary"
-            label="Approve"
-            disabled={busy}
-            onPress={() => void answer(true)}
-          />
-          {props.question.canSettle ? (
+        }
+        title="Needs you"
+        headerActions={
+          total > 1 ? (
+            <View className="flex-row items-center gap-1.5">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Previous approval"
+                hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                onPress={() => stepTo(index - 1)}
+                className="active:opacity-60"
+              >
+                <SymbolView name="chevron.left" size={12} tintColorClassName="accent-icon-muted" />
+              </Pressable>
+              <Text className="text-xs text-foreground-muted tabular-nums">
+                {index + 1} / {total}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Next approval"
+                hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                onPress={() => stepTo(index + 1)}
+                className="active:opacity-60"
+              >
+                <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
+              </Pressable>
+            </View>
+          ) : undefined
+        }
+        meta={`Lapses ${new Date(question.expiresAt).toLocaleString()}`}
+        footerActions={
+          <>
             <Button
               size="compact"
-              tone="primary"
-              label="Approve and settle"
+              tone="text"
+              label="Decline"
               disabled={busy}
-              onPress={() => void answer(true, true)}
+              onPress={() => void answer(false)}
             />
-          ) : null}
-        </>
-      }
-    >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        className="flex-row items-start gap-2"
-        disabled={details === ""}
-        onPress={() => setOpen(!open)}
+            {question.canSettle ? (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={() => void answer(true)}
+                  className="rounded-full bg-foreground/8 px-2.5 py-1 active:bg-foreground/12 disabled:opacity-50"
+                >
+                  <Text className="font-t3-medium text-xs text-foreground">Approve</Text>
+                </Pressable>
+                <Button
+                  size="compact"
+                  tone="primary"
+                  label="Approve and settle"
+                  disabled={busy}
+                  onPress={() => void answer(true, true)}
+                />
+              </>
+            ) : (
+              <Button
+                size="compact"
+                tone="primary"
+                label="Approve"
+                disabled={busy}
+                onPress={() => void answer(true)}
+              />
+            )}
+          </>
+        }
       >
-        <Text className="flex-1 text-sm text-foreground">
+        <Text className="text-sm text-foreground">
           Wants to <Text className="font-t3-medium">{what}</Text>
         </Text>
         {details !== "" ? (
-          <SymbolView
-            name="chevron.down"
-            size={10}
-            tintColorClassName="accent-icon-muted"
-            style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }}
-          />
+          <ScrollView
+            nestedScrollEnabled
+            style={{ maxHeight: Math.max(72, props.maxHeight - 130), flexGrow: 0 }}
+          >
+            <Text selectable className="text-xs text-foreground-muted">
+              {details}
+            </Text>
+          </ScrollView>
         ) : null}
-      </Pressable>
-      {open && details !== "" ? (
-        // A reply is approved as written, so all of it stays readable.
-        <ScrollView nestedScrollEnabled style={{ maxHeight: 240, flexGrow: 0 }}>
-          <Text selectable className="text-xs text-foreground-muted">
-            {details}
-          </Text>
-        </ScrollView>
-      ) : null}
-      {error ? <Text className="text-xs text-danger-foreground">{error}</Text> : null}
-    </BotCard>
+        {error?.questionId === question.id ? (
+          <Text className="text-xs text-danger-foreground">{error.text}</Text>
+        ) : null}
+      </BotCard>
+    </View>
   );
 }

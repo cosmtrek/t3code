@@ -1,5 +1,11 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { mergeBotChat, type BotChatPage, type BotChatView, type LoadedBotChat } from "./bots.ts";
+import {
+  mergeBotChat,
+  type BotChatMessage,
+  type BotChatPage,
+  type BotChatView,
+  type LoadedBotChat,
+} from "./bots.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const EMPTY_CHAT: LoadedBotChat["chat"] = [];
@@ -82,10 +88,38 @@ export function useBotChatPaging(
     );
   }, [botId, cursor, environmentId, forkRequest, generation, key, setSnapshot]);
 
+  const loadAroundMessage = useCallback(
+    async (
+      messageId: string,
+    ): Promise<{ readonly found: boolean; readonly message: BotChatMessage | null }> => {
+      const controller = new AbortController();
+      const params = new URLSearchParams({ botId, aroundMessageId: messageId });
+      if (cursor !== null) params.set("beforeSeq", String(cursor));
+      try {
+        const page = await forkRequest(environmentId, `/bots/chat?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (page.chat.length > 0) {
+          setSnapshot((state) => {
+            if (state.loaded?.key !== key) return state;
+            return { ...state, loaded: mergeBotChat(state.loaded, key, page, true) };
+          });
+        }
+        const target =
+          page.targetMessage ?? page.chat.find((message) => message.id === messageId) ?? null;
+        return { found: target !== null, message: target };
+      } catch {
+        return { found: false, message: null };
+      }
+    },
+    [botId, cursor, environmentId, forkRequest, key],
+  );
+
   return {
     chat: loaded?.chat ?? EMPTY_CHAT,
     beforeSeq: cursor,
     loadOlder,
+    loadAroundMessage,
     loadingOlder:
       loading !== null &&
       loading.generation === loaded?.generation &&

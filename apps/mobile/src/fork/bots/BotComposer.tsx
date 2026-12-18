@@ -140,10 +140,10 @@ export function BotComposer(props: {
         (cause: unknown) => {
           if (
             pendingKey !== undefined &&
-            snapshot.attachments.length === 0 &&
-            getComposerDraftSnapshot(key).text === snapshot.text
+            getComposerDraftSnapshot(key).text === snapshot.text &&
+            getComposerDraftSnapshot(key).attachments.length === snapshot.attachments.length
           ) {
-            setComposerDraftText(key, "");
+            clearComposerDraftContent(key);
           }
           props.onError(asForkError(cause).message, pendingKey);
           return false;

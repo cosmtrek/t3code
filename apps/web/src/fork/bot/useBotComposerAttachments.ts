@@ -232,14 +232,17 @@ export function useBotComposerAttachments(
     setSubmission(target, { sending: true, error: null });
     await refreshExpiredAttachmentUploads({ environmentId, images, draftTarget: target });
     const uploaded = getUploadedAttachments({ environmentId, images });
-    const error = uploaded
-      ? await onSend(text, uploaded)
-      : "Retry or remove failed uploads before sending.";
-    if (error === null) {
-      useComposerDraftStore.getState().clearDraftThread(target);
-      releaseDraftAttachments(images);
+    if (!uploaded) {
+      setSubmission(target, {
+        sending: false,
+        error: "Retry or remove failed uploads before sending.",
+      });
+      return;
     }
-    setSubmission(target, error === null ? undefined : { sending: false, error });
+    useComposerDraftStore.getState().clearDraftThread(target);
+    releaseDraftAttachments(images);
+    setSubmission(target);
+    void onSend(text, uploaded);
   };
 
   const send = () => {

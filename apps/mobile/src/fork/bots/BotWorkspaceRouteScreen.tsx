@@ -477,31 +477,72 @@ function WorkTab({
   readonly onDoneExpandedChange: (expanded: boolean) => void;
 }) {
   const reopenError = sectionError("reopen");
+  const settleError = sectionError("settle-item") ?? sectionError("settle-thread");
   const cardProps = {
     environmentId,
     liveStates,
     disabled,
     onOpenThread,
     onReopen: (itemId: number) => onAction({ type: "reopen", itemId }),
+    onSettleItem: (itemId: number) => onAction({ type: "settle-item", itemId }),
+    onSettleThread: (threadId: string) => onAction({ type: "settle-thread", threadId }),
   };
+  const hasActive = view.needsYou.length > 0 || view.ready.length > 0 || view.working.length > 0;
   return (
     <>
-      <View className="gap-2">
-        <SectionTitle title="Active" />
-        {view.active.length > 0 ? (
-          <View className="gap-2.5">
-            {view.active.map((card) => (
-              <WorkCard key={cardKey(card)} card={card} {...cardProps} />
-            ))}
-          </View>
-        ) : (
+      {!hasActive ? (
+        <View className="gap-2">
+          <SectionTitle title="Active" />
           <SettingsSection>
             <WorkspaceRow>
               <Text className="text-sm text-foreground-muted">Nothing active.</Text>
             </WorkspaceRow>
           </SettingsSection>
-        )}
-      </View>
+        </View>
+      ) : (
+        <>
+          {view.needsYou.length > 0 ? (
+            <View className="gap-2">
+              <SectionTitle title="Needs you" />
+              <View className="gap-2.5">
+                {view.needsYou.map((card) => (
+                  <WorkCard
+                    key={cardKey(card)}
+                    card={card}
+                    sectionKind="needs-you"
+                    {...cardProps}
+                  />
+                ))}
+              </View>
+            </View>
+          ) : null}
+          {view.ready.length > 0 ? (
+            <View className="gap-2">
+              <SectionTitle title="Ready" />
+              {settleError ? (
+                <View className={SECTION_INSET}>
+                  <WorkspaceError message={settleError} />
+                </View>
+              ) : null}
+              <View className="gap-2.5">
+                {view.ready.map((card) => (
+                  <WorkCard key={cardKey(card)} card={card} sectionKind="ready" {...cardProps} />
+                ))}
+              </View>
+            </View>
+          ) : null}
+          {view.working.length > 0 ? (
+            <View className="gap-2">
+              <SectionTitle title="Working" />
+              <View className="gap-2.5">
+                {view.working.map((card) => (
+                  <WorkCard key={cardKey(card)} card={card} sectionKind="working" {...cardProps} />
+                ))}
+              </View>
+            </View>
+          ) : null}
+        </>
+      )}
       <RoutinesSection
         routines={view.routines}
         environmentId={environmentId}
@@ -665,7 +706,7 @@ function DoneGroup({
       <SectionTitle title={group.title} />
       <View className="gap-2.5">
         {shown.map((card) => (
-          <WorkCard key={cardKey(card)} card={card} {...actions} />
+          <WorkCard key={cardKey(card)} card={card} sectionKind="done" {...actions} />
         ))}
       </View>
       {canExpand ? <ShowMoreButton expanded={expanded} onPress={toggle} /> : null}
@@ -682,17 +723,27 @@ type WorkCardActions = {
   readonly disabled: boolean;
   readonly onOpenThread: (threadId: string) => void;
   readonly onReopen: (itemId: number) => void;
+  readonly onSettleItem: (itemId: number) => void;
+  readonly onSettleThread: (threadId: string) => void;
 };
+
+type WorkSectionKind = "needs-you" | "ready" | "working" | "done";
 
 /** As on desktop: an item with the threads it ran, or a thread of no item, on one card. */
 function WorkCard({
   card,
+  sectionKind,
   environmentId,
   liveStates,
   disabled,
   onOpenThread,
   onReopen,
-}: WorkCardActions & { readonly card: BotWorkspaceCard }) {
+  onSettleItem,
+  onSettleThread,
+}: WorkCardActions & {
+  readonly card: BotWorkspaceCard;
+  readonly sectionKind: WorkSectionKind;
+}) {
   const renderThread = (thread: WorkspaceThread) => (
     <ThreadRow
       key={thread.threadId}
@@ -703,6 +754,7 @@ function WorkCard({
     />
   );
   if (card.kind === "thread") {
+    const settleable = sectionKind === "ready" && card.thread.settled !== true;
     return (
       <SettingsSection>
         <View className="px-4 py-1.5">
@@ -711,13 +763,24 @@ function WorkCard({
               {card.routineTitle}
             </Text>
           )}
-          {renderThread(card.thread)}
+          <View className="flex-row items-center gap-2">
+            {renderThread(card.thread)}
+            {settleable ? (
+              <RowAction
+                label="Settle"
+                accessibilityLabel={`Settle ${card.thread.title ?? "thread"}`}
+                disabled={disabled}
+                onPress={() => onSettleThread(card.thread.threadId)}
+              />
+            ) : null}
+          </View>
         </View>
       </SettingsSection>
     );
   }
-  const { item, status, threads } = card;
+  const { item, status, attentionKind, threads } = card;
   const settled = item.status === "done" || item.setAside;
+  const settleable = sectionKind === "ready" && !settled;
   return (
     <SettingsSection>
       <View className="gap-1 px-4 py-2.5">
@@ -731,18 +794,24 @@ function WorkCard({
           >
             {item.title}
           </Text>
-          {status ? (
+          {status === "needs-you" ? (
             <Text
               className={cn(
-                "text-xs",
-                status === "needs-you"
-                  ? "rounded-md bg-warning px-1.5 py-0.5 font-t3-medium text-warning-foreground"
-                  : status === "in-progress"
-                    ? "text-adaptive-sky-600-400"
-                    : "text-foreground-muted",
+                "rounded-md px-1.5 py-0.5 font-t3-medium text-xs",
+                attentionKind === "input"
+                  ? "bg-indigo-500/12 text-adaptive-indigo-600-300"
+                  : "bg-warning text-warning-foreground",
               )}
             >
-              {BOT_WORKSPACE_ITEM_LABELS[status]}
+              {attentionKind === "input"
+                ? "Input"
+                : attentionKind === "approval"
+                  ? "Approval"
+                  : BOT_WORKSPACE_ITEM_LABELS[status]}
+            </Text>
+          ) : status === "waiting" ? (
+            <Text className="text-xs text-foreground-muted">
+              {BOT_WORKSPACE_ITEM_LABELS.waiting}
             </Text>
           ) : null}
           {item.setAside && item.status !== "done" ? (
@@ -756,6 +825,13 @@ function WorkCard({
               accessibilityLabel={`Reopen ${item.title}`}
               disabled={disabled}
               onPress={() => onReopen(item.id)}
+            />
+          ) : settleable ? (
+            <RowAction
+              label="Settle"
+              accessibilityLabel={`Settle ${item.title}`}
+              disabled={disabled}
+              onPress={() => onSettleItem(item.id)}
             />
           ) : null}
         </View>

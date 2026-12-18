@@ -116,6 +116,24 @@ it("shows an action's error in its section only while the open tab renders that 
     expect(botWorkspaceErrorInSection(settled, "profile", action)).toBe(false);
     expect(botWorkspaceErrorInSection(bare, "work", action)).toBe(false);
   }
+  const withReady = botWorkspaceView({
+    ...profile,
+    items: [
+      {
+        id: 3,
+        title: "Review PR",
+        status: "open",
+        note: "",
+        updatedAt: "2026-11-29T10:00:00Z",
+        setAside: false,
+      },
+    ],
+  });
+  for (const action of ["settle-item", "settle-thread"] as const) {
+    expect(botWorkspaceErrorInSection(withReady, "work", action)).toBe(true);
+    expect(botWorkspaceErrorInSection(withReady, "profile", action)).toBe(false);
+    expect(botWorkspaceErrorInSection(bare, "work", action)).toBe(false);
+  }
 });
 
 it("follows both chat and profile events for this bot on the shared stream", () => {
@@ -163,6 +181,16 @@ it("rechecks operation permission, serializes writes, and releases the lock on f
 
   await runBotWorkspaceAction({ ...input, action: { type: "reopen", itemId: 20 } });
   expect(post).toHaveBeenLastCalledWith("/bots/item/reopen", { botId: "our-bot", itemId: 20 });
+  await runBotWorkspaceAction({ ...input, action: { type: "settle-item", itemId: 21 } });
+  expect(post).toHaveBeenLastCalledWith("/bots/item/done", { botId: "our-bot", itemId: 21 });
+  await runBotWorkspaceAction({
+    ...input,
+    action: { type: "settle-thread", threadId: "t-ready" },
+  });
+  expect(post).toHaveBeenLastCalledWith("/bots/thread/settle", {
+    botId: "our-bot",
+    threadId: "t-ready",
+  });
   await runBotWorkspaceAction({ ...input, action: { type: "remove", routineId: 10 } });
   expect(post).toHaveBeenLastCalledWith("/bots/routine/remove", {
     botId: "our-bot",

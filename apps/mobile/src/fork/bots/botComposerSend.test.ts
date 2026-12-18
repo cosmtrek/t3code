@@ -89,7 +89,7 @@ it("sends the verified pending attachment ID with an empty text and returns the 
   expect(result).toBe("sent-id");
 });
 
-it("keeps a failed text send retryable with the same text and removes a failed attachment send", async () => {
+it("keeps both failed text and attachment sends retryable with the same payload", async () => {
   const withAttachment = pendingBotMessage("", [
     {
       type: "image",
@@ -117,7 +117,10 @@ it("keeps a failed text send retryable with the same text and removes a failed a
     failed,
     withAttachment,
   ]);
-  expect(failPendingBotSend([failed, withAttachment], withAttachment.key)).toEqual([failed]);
+  expect(failPendingBotSend([failed, withAttachment], withAttachment.key)).toEqual([
+    failed,
+    { ...withAttachment, failed: true },
+  ]);
 
   vi.mocked(forkRequest).mockResolvedValueOnce({ messageId: "retried-id" });
   await expect(sendPendingBotMessage(environmentId, "bot-id", failed)).resolves.toBe("retried-id");
