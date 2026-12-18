@@ -37,6 +37,7 @@ import {
   botAttention,
   botRowStatus,
   filterBotSidebarThreads,
+  isBotRowExpanded,
   mergeBotListings,
   resolveBotShortcuts,
   type BotRowStatus,
@@ -70,6 +71,7 @@ import {
   PreviewCardPopup,
   PreviewCardTrigger,
 } from "../../components/ui/preview-card";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import {
   brandProviderInstanceEntries,
   deriveProviderInstanceEntries,
@@ -85,22 +87,29 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { buildThreadRouteParams, isThreadRoutePathname } from "../../threadRoutes";
 import { resolveForkThreadStatus, type ForkThreadStatus } from "../threadStatus";
 import { cn } from "../../lib/utils";
-import { useQuietThreadShells } from "../../state/entities";
+import { useProjects, useQuietThreadShells } from "../../state/entities";
 import { environmentThreadShells } from "../../state/threads";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { CreateBotDialog, rememberBot } from "../bot/BotsPage";
 import { forkRequest } from "../forkApiAccess";
 import { SIDEBAR_STATUS, StatusLabel } from "../inbox/followUpStatus";
-import { NEEDS_YOU_STATUSES, agoLabel, lastMessageLine, minuteToMs } from "../inbox/inboxView";
-import { useInboxOverviews } from "../inbox/useInboxOverviews";
-import { CHANNEL_STATUS_LABELS, UnreadCount } from "../presentation";
+import {
+  NEEDS_YOU_STATUSES,
+  agoLabel,
+  lastMessageLine,
+  minuteToMs,
+  needsYou,
+} from "../inbox/inboxView";
+import { useInboxOverviews, type EnvironmentInbox } from "../inbox/useInboxOverviews";
+import { UnreadCount } from "../presentation";
 import { refreshBotListing, useBotListings } from "../bot/botListings";
 import {
-  attentionItems,
-  erroredInboxChannels,
   SIDEBAR_INBOX_ROWS,
+  attentionItems,
+  channelIssueReason,
+  channelIssues,
   type AttentionItem,
-  type ErroredInboxChannel,
+  type ChannelIssue,
 } from "./sidebarAttention";
 
 export interface EnvironmentBots {
@@ -150,15 +159,17 @@ const DOT_ORDER: ReadonlyArray<GroupDot> = ["attention", "failed", "unread", "wo
 
 const BOTS_COLLAPSED_KEY = "t3code:fork-sidebar-bots-collapsed";
 const BOT_SHORTCUTS_EXPANDED_PREFIX = "t3code:fork-sidebar-bot-shortcuts-expanded";
-const INBOX_COLLAPSED_KEY = "t3code:fork-sidebar-inbox-collapsed";
 const GROUP_PANEL_CLASS = "flex flex-col rounded-lg bg-sidebar-control-surface p-0.5";
 const BOT_DRAG_DISTANCE = 6;
 const BOT_AUTO_SCROLL: AutoScrollOptions = { threshold: { x: 0, y: 0.05 }, acceleration: 3 };
 const BOT_DRAG_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
 
+const FORK_INBOX_ROW_ID = "fork:inbox";
+const FORK_BOTS_HEADER_ROW_ID = "fork:bots";
+
 /**
- * Bots and the inbox's waiting conversations, pinned above the projects. Both belong to an
- * environment, so a project scope narrows them to its projects' environments.
+ * Inbox destination and Bots group, pinned above Projects / Threads with quiet vertical spacing.
+ * Both belong to an environment, so a project scope narrows them to its projects' environments.
  */
 export function ForkSidebarGroups({
   bots,
@@ -175,12 +186,18 @@ export function ForkSidebarGroups({
     projectScope.length === 0 || environments.has(environmentId);
   const allowedProjectKeys =
     projectScope.length === 0 ? undefined : new Set(refs.map(scopedProjectKey));
+  const inboxes = useInboxOverviews().filter((inbox) => inScope(inbox.environmentId));
   const shownBots = bots.filter((listing) => inScope(listing.environmentId));
+  const shells = useQuietThreadShells();
+  const shellsByKey = new Map(shells.map((shell) => [`${shell.environmentId}:${shell.id}`, shell]));
+  if (inboxes.length === 0 && shownBots.length === 0) return null;
   return (
     <ul role="presentation" className="mb-2 flex flex-col">
+      {inboxes.length > 0 ? <InboxDestination inboxes={inboxes} shells={shells} /> : null}
       {shownBots.length > 0 ? (
         <BotsGroup
           listings={shownBots}
+          shellsByKey={shellsByKey}
           allowedProjectKeys={allowedProjectKeys}
           // Positions are one order across every environment; reordering a subset would
           // renumber it over the hidden bots' slots.
@@ -189,19 +206,7 @@ export function ForkSidebarGroups({
           )}
         />
       ) : null}
-      <InboxGroup inScope={inScope} />
     </ul>
-  );
-}
-
-/** The group's rows on a raised panel, so the threads below do not read as part of it. */
-function GroupPanel({ children }: { readonly children: ReactNode }) {
-  return (
-    <li className="mt-0.5 list-none">
-      <ul role="presentation" className={GROUP_PANEL_CLASS}>
-        {children}
-      </ul>
-    </li>
   );
 }
 
@@ -213,6 +218,7 @@ function useCloseMobileSidebar() {
 }
 
 function GroupHeader({
+  rowId,
   icon,
   label,
   collapsed,
@@ -222,6 +228,7 @@ function GroupHeader({
   action,
   forceExpanded,
 }: {
+  readonly rowId: string;
   readonly icon: ReactNode;
   readonly label: string;
   readonly collapsed: boolean;
@@ -236,6 +243,7 @@ function GroupHeader({
     <li className="group/fork-group relative mt-2 flex list-none items-center first:mt-0">
       <button
         type="button"
+        data-sidebar-row={rowId}
         onClick={onToggle}
         aria-expanded={!collapsed}
         aria-disabled={forceExpanded || undefined}
@@ -278,86 +286,86 @@ function GroupHeader({
   );
 }
 
-/** A two-line row lined up with folder rows: name and one status, then a preview. */
-function GroupRow({
+/**
+ * Adaptive Bot row: compact single-line `h-8` for quiet/unread/paused bots, automatically
+ * expanding to two lines when working, failed, or waiting on the user.
+ */
+function AdaptiveBotRow({
+  rowId,
+  parentRowId,
   title,
   status,
-  preview,
+  twoLine,
+  detail,
+  detailClassName,
   active = false,
   onClick,
   botStatus,
-  empty = false,
-  error = false,
   provider,
   avatar,
   hoverCard,
   sortable,
-  secondaryAction,
+  inlineBadges,
+  hasInteractiveOverlay,
   shortcutActive,
   children,
 }: {
-  readonly botStatus?: BotRowStatus<string>;
-  readonly empty?: boolean;
-  readonly error?: boolean;
+  readonly rowId: string;
+  readonly parentRowId: string;
+  readonly botStatus: BotRowStatus<Exclude<ForkThreadStatus, "ready">>;
+  readonly twoLine: boolean;
+  readonly detail: ReactNode;
+  readonly detailClassName: string;
   readonly provider?: ReactNode;
-  readonly avatar?: ReactNode;
+  readonly avatar: ReactNode;
   readonly hoverCard?: ReactNode;
   readonly title: string;
   readonly status: ReactNode;
-  readonly preview: ReactNode;
   readonly active?: boolean;
   readonly onClick: () => void;
   readonly sortable?: ReturnType<typeof useSortable> | undefined;
-  readonly secondaryAction?: ReactNode;
+  readonly inlineBadges?: ReactNode;
+  readonly hasInteractiveOverlay: boolean;
   readonly shortcutActive?: boolean;
   readonly children?: ReactNode;
 }) {
   const id = useId();
-  const showPreview = botStatus || (preview !== "" && preview !== null);
-  const rowLayout = "relative flex w-full flex-col justify-center px-2.5 py-1.5 ps-9";
+  const rowLayout = twoLine
+    ? "relative flex w-full items-start gap-2 px-1.5 py-1.5"
+    : "relative flex h-8 w-full items-center gap-2 px-1.5";
   const content = (
     <>
-      {avatar ? <span className="absolute start-1 top-1.5 flex">{avatar}</span> : null}
-      <span className="flex h-6 min-w-0 items-center gap-2.5">
-        <span className="flex min-w-0 flex-1 items-center gap-1">
-          <span
-            id={id + "-title"}
-            className={cn(
-              "min-w-0 truncate text-sm font-medium",
-              botStatus?.kind === "working" ? "text-muted-foreground" : "text-foreground",
-            )}
-          >
-            {title}
+      <span className={cn("flex shrink-0", twoLine && "mt-0.5")}>{avatar}</span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex h-5 min-w-0 items-center gap-2">
+          <span className="flex min-w-0 flex-1 items-center gap-1">
+            <span
+              id={id + "-title"}
+              className={cn(
+                "min-w-0 truncate text-sm font-medium",
+                botStatus.kind === "working" ? "text-muted-foreground" : "text-foreground",
+              )}
+            >
+              {title}
+            </span>
+            {inlineBadges}
           </span>
-          {secondaryAction}
+          <span
+            id={id + "-status"}
+            className="flex shrink-0 items-center tabular-nums text-xs text-secondary-label"
+          >
+            {status}
+          </span>
         </span>
-        <span
-          id={id + "-status"}
-          className="flex shrink-0 items-center tabular-nums text-xs text-secondary-label"
-        >
-          {status}
-        </span>
+        {twoLine ? (
+          <span className="mt-0.5 flex w-full min-w-0 items-center gap-1.5 text-xs">
+            <span id={id + "-preview"} className={cn("min-w-0 flex-1 truncate", detailClassName)}>
+              {detail}
+            </span>
+            {provider}
+          </span>
+        ) : null}
       </span>
-      {showPreview ? (
-        <span className="mt-0.5 flex w-full min-w-0 items-center gap-2 text-xs">
-          <span
-            id={id + "-preview"}
-            className={cn(
-              "min-w-0 flex-1 truncate",
-              empty
-                ? "text-secondary-label italic"
-                : error
-                  ? "text-error-foreground"
-                  : botStatus?.kind === "question" || botStatus?.kind === "unread"
-                    ? "text-foreground/85"
-                    : "text-secondary-label",
-            )}
-          >
-            {preview}
-          </span>
-          {provider}
-        </span>
-      ) : null}
     </>
   );
   const row = (
@@ -366,23 +374,25 @@ function GroupRow({
       {...sortable?.attributes}
       {...sortable?.listeners}
       type="button"
+      data-sidebar-row={rowId}
+      data-sidebar-parent={parentRowId}
       aria-current={active ? "page" : undefined}
       aria-labelledby={
-        secondaryAction
-          ? `${id}-title ${id}-status ${showPreview ? id + "-preview" : ""}`
+        hasInteractiveOverlay
+          ? `${id}-title ${id}-status${twoLine ? ` ${id}-preview` : ""}`
           : undefined
       }
       onClick={onClick}
       className={cn(
         "group/sidebar-row cursor-pointer rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        secondaryAction ? "absolute inset-0" : rowLayout,
-        botStatus?.kind === "paused" && "opacity-60",
+        hasInteractiveOverlay ? "absolute inset-0" : rowLayout,
+        botStatus.kind === "paused" && "opacity-60",
         active
           ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
           : "text-sidebar-foreground hover:bg-sidebar-row-hover",
       )}
     >
-      {secondaryAction ? null : content}
+      {hasInteractiveOverlay ? null : content}
     </button>
   );
   return (
@@ -412,12 +422,12 @@ function GroupRow({
         ) : (
           row
         )}
-        {secondaryAction ? (
+        {hasInteractiveOverlay ? (
           <div
             className={cn(
               rowLayout,
               "pointer-events-none select-none",
-              botStatus?.kind === "paused" && "opacity-60",
+              botStatus.kind === "paused" && "opacity-60",
             )}
           >
             {content}
@@ -427,7 +437,7 @@ function GroupRow({
           <span
             aria-hidden
             className={cn(
-              "pointer-events-none absolute start-4 top-7.5 bottom-0 w-px bg-sidebar-foreground",
+              "pointer-events-none absolute start-4 top-7 bottom-0 w-px bg-sidebar-foreground",
               shortcutActive ? "opacity-40" : "opacity-20",
             )}
           />
@@ -557,10 +567,12 @@ interface BotShortcutRow {
 }
 
 function BotShortcutList({
+  parentRowId,
   rows,
   onOpen,
   preview = false,
 }: {
+  readonly parentRowId?: string;
   readonly rows: ReadonlyArray<BotShortcutRow>;
   readonly onOpen: () => void;
   readonly preview?: boolean;
@@ -590,6 +602,10 @@ function BotShortcutList({
             activeOptions={{ exact: true }}
             onClick={onOpen}
             aria-current={active ? "page" : undefined}
+            data-sidebar-row={
+              !preview && parentRowId ? `${parentRowId}:shortcut:${threadKey(ref)}` : undefined
+            }
+            data-sidebar-parent={!preview ? parentRowId : undefined}
             className={cn(
               "flex h-7 min-w-0 items-center gap-2 rounded-md px-2 text-xs text-sidebar-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               active
@@ -613,6 +629,55 @@ function BotShortcutList({
   );
 }
 
+function blockedOutsideScopeLabel(projectNames: ReadonlyArray<string>): string {
+  if (projectNames.length === 0) return "Waiting in another project";
+  if (projectNames.length === 1) return `Waiting in ${projectNames[0]}`;
+  return `Waiting in ${projectNames.join(", ")}`;
+}
+
+function botDetailAppearance(
+  status: BotRowStatus<Exclude<ForkThreadStatus, "ready">>,
+  bot: BotSummary,
+  workBlocked: Exclude<ForkThreadStatus, "ready"> | null,
+  shortcuts: ReadonlyArray<BotShortcutRow>,
+  preview: string,
+): { readonly text: string; readonly className: string } {
+  const isError = bot.lastMessage?.role === "error";
+  if (isError) {
+    return { text: preview, className: "text-error-foreground" };
+  }
+  switch (status.kind) {
+    case "question":
+      return {
+        text: bot.lastMessage === null ? "Waiting for your reply" : preview,
+        className: SIDEBAR_STATUS.input.className,
+      };
+    case "blocked": {
+      const blockingShortcut =
+        workBlocked === null
+          ? shortcuts.find((shortcut) => shortcut.status === status.status)
+          : undefined;
+      return {
+        text:
+          blockingShortcut?.title ??
+          (bot.lastMessage === null ? SIDEBAR_STATUS[status.status].label : preview),
+        className: SIDEBAR_STATUS[status.status].className,
+      };
+    }
+    case "working": {
+      const workingShortcut = !bot.working
+        ? shortcuts.find((shortcut) => shortcut.status === "working")
+        : undefined;
+      return {
+        text: workingShortcut?.title ?? (bot.lastMessage === null ? "Working…" : preview),
+        className: SIDEBAR_STATUS.working.className,
+      };
+    }
+    default:
+      return { text: preview, className: "text-secondary-label" };
+  }
+}
+
 function BotRow({
   id,
   canReorder,
@@ -625,6 +690,7 @@ function BotRow({
   onClick,
   shortcuts,
   hasBlockedOutsideScope,
+  outsideScopeProjectNames,
   allowedProjectKeys,
   onOpenThread,
 }: {
@@ -639,9 +705,11 @@ function BotRow({
   readonly onClick: () => void;
   readonly shortcuts: ReadonlyArray<BotShortcutRow>;
   readonly hasBlockedOutsideScope: boolean;
+  readonly outsideScopeProjectNames: ReadonlyArray<string>;
   readonly allowedProjectKeys: ReadonlySet<string> | undefined;
   readonly onOpenThread: () => void;
 }) {
+  const rowId = `fork:bot:${id}`;
   const sortable = useSortable({ id, disabled: !canReorder });
   const [preferredExpanded, setPreferredExpanded] = useLocalStorage(
     `${BOT_SHORTCUTS_EXPANDED_PREFIX}:${id}`,
@@ -651,6 +719,7 @@ function BotRow({
   const revealShortcuts = shortcuts.some((shortcut) => shortcut.active);
   const expanded = revealShortcuts || preferredExpanded;
   const status = expanded ? botRowStatus(bot, workBlocked) : statusWithShortcuts;
+  const twoLine = isBotRowExpanded(status, bot.lastMessage?.role);
   const providers = useEnvironmentProviders();
   const machines = useEnvironmentMachines();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(listing.environmentId));
@@ -664,33 +733,65 @@ function BotRow({
     : bot.modelSelection.model;
   const message = bot.lastMessage;
   const preview = botMessagePreview(message);
+  const detail = botDetailAppearance(status, bot, workBlocked, shortcuts, preview);
+  const outsideScopeLabel = blockedOutsideScopeLabel(outsideScopeProjectNames);
+  const hasOverlay = shortcuts.length > 0 || hasBlockedOutsideScope;
   return (
-    <GroupRow
+    <AdaptiveBotRow
+      rowId={rowId}
+      parentRowId={FORK_BOTS_HEADER_ROW_ID}
       title={bot.name}
-      avatar={<BotAvatar name={bot.name} />}
+      avatar={<BotAvatar name={bot.name} size="compact" />}
       status={<BotStatus status={status} now={now} />}
       botStatus={status}
-      empty={message === null}
-      error={message?.role === "error"}
-      preview={preview}
+      twoLine={twoLine}
+      detail={detail.text}
+      detailClassName={detail.className}
       active={active}
       onClick={onClick}
       sortable={canReorder ? sortable : undefined}
-      secondaryAction={
-        shortcuts.length > 0 ? (
-          <button
-            type="button"
-            aria-label={`${bot.name} shortcuts (${shortcuts.length})`}
-            aria-expanded={expanded}
-            aria-disabled={revealShortcuts || undefined}
-            onClick={() => {
-              if (!revealShortcuts) setPreferredExpanded((value) => !value);
-            }}
-            className="pointer-events-auto relative z-10 flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 text-2xs text-secondary-label tabular-nums outline-none hover:bg-sidebar-row-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            <span aria-hidden>{shortcuts.length}</span>
-            <ChevronDownIcon aria-hidden className={cn("size-3", !expanded && "-rotate-90")} />
-          </button>
+      hasInteractiveOverlay={hasOverlay}
+      inlineBadges={
+        hasOverlay ? (
+          <>
+            {shortcuts.length > 0 ? (
+              <button
+                type="button"
+                data-sidebar-action-for={rowId}
+                aria-label={`${bot.name} shortcuts (${shortcuts.length})`}
+                aria-expanded={expanded}
+                aria-disabled={revealShortcuts || undefined}
+                onClick={() => {
+                  if (!revealShortcuts) setPreferredExpanded((value) => !value);
+                }}
+                className="pointer-events-auto relative z-10 flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 text-2xs text-secondary-label tabular-nums outline-none hover:bg-sidebar-row-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <span aria-hidden>{shortcuts.length}</span>
+                <ChevronDownIcon aria-hidden className={cn("size-3", !expanded && "-rotate-90")} />
+              </button>
+            ) : null}
+            {hasBlockedOutsideScope ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span
+                      role="img"
+                      aria-label={outsideScopeLabel}
+                      className="pointer-events-auto relative z-10 inline-flex size-4 shrink-0 items-center justify-center"
+                    />
+                  }
+                >
+                  <span
+                    aria-hidden
+                    className="size-2 rounded-full border-2 border-warning bg-transparent"
+                  />
+                </TooltipTrigger>
+                <TooltipPopup side="top" sideOffset={4}>
+                  {outsideScopeLabel}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
+          </>
         ) : null
       }
       provider={
@@ -730,9 +831,7 @@ function BotRow({
                   />
                 ) : null}
                 {hasBlockedOutsideScope ? (
-                  <p className="mt-1 truncate text-warning-foreground">
-                    Waiting in another project
-                  </p>
+                  <p className="mt-1 truncate text-warning-foreground">{outsideScopeLabel}</p>
                 ) : null}
               </div>
             ) : null
@@ -773,18 +872,20 @@ function BotRow({
       shortcutActive={revealShortcuts}
     >
       {expanded && shortcuts.length > 0 ? (
-        <BotShortcutList rows={shortcuts} onOpen={onOpenThread} />
+        <BotShortcutList parentRowId={rowId} rows={shortcuts} onOpen={onOpenThread} />
       ) : null}
-    </GroupRow>
+    </AdaptiveBotRow>
   );
 }
 
 function BotsGroup({
   listings,
+  shellsByKey,
   scoped,
   allowedProjectKeys,
 }: {
   readonly listings: ReadonlyArray<EnvironmentBots>;
+  readonly shellsByKey: ReadonlyMap<string, EnvironmentThreadShell>;
   readonly scoped: boolean;
   readonly allowedProjectKeys: ReadonlySet<string> | undefined;
 }) {
@@ -801,25 +902,30 @@ function BotsGroup({
   const [creatingIn, setCreatingIn] = useState<EnvironmentId | null>(null);
   const [pendingOrder, setPendingOrder] = useState<ReadonlyMap<string, number> | null>(null);
   const allowedEnvironments = useEnvironmentsWithScope(listings, AuthOrchestrationOperateScope);
-  const shells = useQuietThreadShells();
-  const shellsByKey = new Map(shells.map((shell) => [`${shell.environmentId}:${shell.id}`, shell]));
+  const projects = useProjects();
+  const projectTitleByKey = new Map(
+    projects.map((project) => [`${project.environmentId}:${project.id}`, project.title]),
+  );
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: BOT_DRAG_DISTANCE } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: BOT_DRAG_DISTANCE } }),
   );
   const rows = mergeBotListings(listings).map(({ listing, bot }) => {
     const { environmentId } = listing;
-    const { shortcuts, hasBlockedOutsideScope } = resolveBotShortcuts(
-      bot,
-      environmentId,
-      shellsByKey,
-      { nowMs: now, ...(allowedProjectKeys === undefined ? {} : { allowedProjectKeys }) },
-    );
+    const { shortcuts, hasBlockedOutsideScope, blockedOutsideScopeProjectIds } =
+      resolveBotShortcuts(bot, environmentId, shellsByKey, {
+        nowMs: now,
+        ...(allowedProjectKeys === undefined ? {} : { allowedProjectKeys }),
+      });
     const workThread =
       bot.workThreadId === null
         ? undefined
         : shellsByKey.get(`${environmentId}:${bot.workThreadId}`);
     const workBlocked = blockedStatus(workThread ? resolveForkThreadStatus(workThread) : null);
+    const outsideScopeProjectNames = blockedOutsideScopeProjectIds.flatMap((projectId) => {
+      const title = projectTitleByKey.get(`${environmentId}:${projectId}`)?.trim();
+      return title ? [title] : [];
+    });
     return {
       id: `${environmentId}:${bot.id}`,
       listing,
@@ -836,6 +942,7 @@ function BotsGroup({
         };
       }),
       hasBlockedOutsideScope,
+      outsideScopeProjectNames,
     };
   });
   const revealBots = rows.some(({ shortcuts }) => shortcuts.some((shortcut) => shortcut.active));
@@ -896,6 +1003,7 @@ function BotsGroup({
       <Button
         size="icon-xs"
         variant="ghost-muted"
+        data-sidebar-action-for={FORK_BOTS_HEADER_ROW_ID}
         aria-label="New bot"
         onClick={() => setCreatingIn(listings[0]!.environmentId)}
       >
@@ -903,7 +1011,16 @@ function BotsGroup({
       </Button>
     ) : (
       <Menu>
-        <MenuTrigger render={<Button size="icon-xs" variant="ghost-muted" aria-label="New bot" />}>
+        <MenuTrigger
+          render={
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              data-sidebar-action-for={FORK_BOTS_HEADER_ROW_ID}
+              aria-label="New bot"
+            />
+          }
+        >
           <PlusIcon aria-hidden />
         </MenuTrigger>
         <MenuPopup align="end">
@@ -922,6 +1039,7 @@ function BotsGroup({
   return (
     <>
       <GroupHeader
+        rowId={FORK_BOTS_HEADER_ROW_ID}
         icon={<BotMessageSquareIcon />}
         label="Bots"
         collapsed={collapsed}
@@ -957,6 +1075,7 @@ function BotsGroup({
                     workBlocked,
                     shortcuts,
                     hasBlockedOutsideScope,
+                    outsideScopeProjectNames,
                   }) => (
                     <BotRow
                       key={id}
@@ -968,6 +1087,7 @@ function BotsGroup({
                       workBlocked={workBlocked}
                       shortcuts={shortcuts}
                       hasBlockedOutsideScope={hasBlockedOutsideScope}
+                      outsideScopeProjectNames={outsideScopeProjectNames}
                       allowedProjectKeys={allowedProjectKeys}
                       onOpenThread={closeMobile}
                       now={now}
@@ -1041,35 +1161,32 @@ function BotStatus({
   }
 }
 
-function channelErrorLabel(channel: ErroredInboxChannel, includeName: boolean): string {
-  const status =
-    channel.status === "online" ? "Channel error" : CHANNEL_STATUS_LABELS[channel.status];
-  return includeName ? `${channel.name} · ${status}` : status;
-}
-
-function InboxGroup({ inScope }: { readonly inScope: (environmentId: EnvironmentId) => boolean }) {
+function InboxDestination({
+  inboxes,
+  shells,
+}: {
+  readonly inboxes: ReadonlyArray<EnvironmentInbox>;
+  readonly shells: ReadonlyArray<EnvironmentThreadShell>;
+}) {
   const navigate = useNavigate();
   const closeMobile = useCloseMobileSidebar();
-  const inboxes = useInboxOverviews().filter((inbox) => inScope(inbox.environmentId));
-  const shells = useQuietThreadShells();
+  const pathname = useLocation({ select: (location) => location.pathname });
   const now = minuteToMs(useNowMinute());
-  const [collapsed, setCollapsed] = useLocalStorage(INBOX_COLLAPSED_KEY, false, Schema.Boolean);
-  if (inboxes.length === 0) return null;
+  const [previewOpen, setPreviewOpen] = useState(false);
+
   const threadStatuses = new Map(
     shells.map((shell) => [`${shell.environmentId}:${shell.id}`, resolveForkThreadStatus(shell)]),
   );
   const items = attentionItems(inboxes, threadStatuses);
-  const errored = erroredInboxChannels(inboxes);
-  const totalChannels = inboxes.reduce((sum, inbox) => sum + inbox.channels.length, 0);
-  const hasBlockedFollowUp = items.some((item) => item.followUpState !== null);
-  const inboxDot = mostPressing([
-    hasBlockedFollowUp ? "attention" : null,
-    errored.length > 0 ? "failed" : null,
-    items.length > 0 ? "unread" : null,
-  ]);
+  const issues = channelIssues(inboxes);
+  const hasFollowUpAttention = items.some((item) => item.followUpState !== null);
+  const unreadConversationCount = items.filter((item) => needsYou(item.conversation)).length;
   const shown = items.slice(0, SIDEBAR_INBOX_ROWS);
   const more = items.length - shown.length;
+  const active = pathname === "/inbox";
+
   const open = (item: AttentionItem | null) => {
+    setPreviewOpen(false);
     closeMobile();
     void navigate({
       to: "/inbox",
@@ -1082,94 +1199,164 @@ function InboxGroup({ inScope }: { readonly inScope: (environmentId: Environment
         : {},
     });
   };
-  const openChannel = (channel: ErroredInboxChannel) => {
+
+  const openChannel = (issue: ChannelIssue) => {
+    setPreviewOpen(false);
     closeMobile();
     void navigate({
       to: "/inbox",
-      search: { environmentId: channel.environmentId, channelId: channel.channelId },
+      search: { environmentId: issue.environmentId, channelId: issue.channelId },
     });
   };
 
+  const offlineSummary = issues
+    .map((issue) => `${issue.name}: ${channelIssueReason(issue)}`)
+    .join("; ");
+
+  const trigger = (
+    <button
+      type="button"
+      data-sidebar-row={FORK_INBOX_ROW_ID}
+      aria-current={active ? "page" : undefined}
+      onClick={() => open(null)}
+      className={cn(
+        "flex h-8 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        active
+          ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+          : "text-sidebar-foreground hover:bg-sidebar-row-hover",
+      )}
+    >
+      <span className="flex size-4 shrink-0 items-center justify-center text-sidebar-foreground/90 [&_svg]:size-4">
+        <MessagesSquareIcon aria-hidden />
+      </span>
+      <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90">
+        Inbox
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5">
+        {issues.length > 0 ? (
+          <span
+            role="img"
+            aria-label={offlineSummary}
+            className="size-2 shrink-0 rounded-full bg-error"
+          />
+        ) : hasFollowUpAttention ? (
+          <span className="size-2 shrink-0 rounded-full bg-warning">
+            <span className="sr-only">, follow-up needs you</span>
+          </span>
+        ) : null}
+        {issues.length === 0 && unreadConversationCount > 0 ? (
+          <UnreadCount count={unreadConversationCount} />
+        ) : null}
+      </span>
+    </button>
+  );
+
   return (
-    <>
-      <GroupHeader
-        icon={<MessagesSquareIcon />}
-        label="Inbox"
-        collapsed={collapsed}
-        dot={inboxDot}
-        count={items.length}
-        action={
-          <Button
-            size="icon-xs"
-            variant="ghost-muted"
-            aria-label="Open Inbox"
-            onClick={() => open(null)}
-          >
-            <ArrowUpRightIcon aria-hidden />
-          </Button>
-        }
-        onToggle={() => setCollapsed((value) => !value)}
-      />
-      {collapsed ? null : (
-        <GroupPanel>
-          {shown.map((item) => (
-            <GroupRow
-              key={`${item.environmentId}:${item.channelId}:${item.conversation.id}`}
-              title={item.conversation.name}
-              status={
-                item.followUpState !== null ? (
-                  <StatusLabel {...SIDEBAR_STATUS[item.followUpState]} />
-                ) : item.conversation.unread ? (
-                  <UnreadCount
-                    count={Math.max(item.conversation.unreadCount ?? 1, 1)}
-                    muted={item.conversation.muted}
-                  />
-                ) : (
-                  agoLabel(item.conversation.lastActivityAt, now)
-                )
-              }
-              preview={
-                item.conversation.mentioned ? (
-                  <>
-                    <span className="font-medium text-primary">[@you] </span>
-                    {lastMessageLine(item.conversation)}
-                  </>
-                ) : (
-                  lastMessageLine(item.conversation)
-                )
-              }
-              onClick={() => open(item)}
-            />
-          ))}
-          {errored.length > 0 ? (
-            <li className="list-none">
-              <button
-                type="button"
-                onClick={() => (errored.length === 1 ? openChannel(errored[0]!) : open(null))}
-                className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 ps-9 text-left text-xs text-error-foreground outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              >
-                <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-error" />
-                <span className="min-w-0 flex-1 truncate">
-                  {errored.length === 1
-                    ? channelErrorLabel(errored[0]!, totalChannels > 1)
-                    : `${errored.length} channels offline`}
+    <li className="list-none">
+      <PreviewCard open={previewOpen} onOpenChange={setPreviewOpen}>
+        <PreviewCardTrigger render={trigger} />
+        <PreviewCardPopup side="right" align="start" sideOffset={4}>
+          <div className="flex w-72 max-w-80 flex-col gap-1.5 px-2 py-2">
+            <div className="flex items-center justify-between gap-2 px-1.5">
+              <span className="text-xs font-medium text-foreground">Inbox</span>
+              {items.length > 0 ? (
+                <span className="text-2xs tabular-nums text-muted-foreground">
+                  {items.length} waiting
                 </span>
-              </button>
-            </li>
-          ) : null}
-          {more > 0 || (items.length === 0 && errored.length === 0) ? (
-            <li className="list-none">
+              ) : null}
+            </div>
+            {issues.length > 0 ? (
+              <ul className="flex flex-col gap-1">
+                {issues.map((issue) => (
+                  <li key={`${issue.environmentId}:${issue.channelId}`}>
+                    <button
+                      type="button"
+                      onClick={() => openChannel(issue)}
+                      className="flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md bg-error/10 px-2 py-1.5 text-left text-xs outline-none transition-colors hover:bg-error/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <span aria-hidden className="mt-1 size-1.5 shrink-0 rounded-full bg-error" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium text-foreground">
+                          {issue.name}
+                        </span>
+                        <span className="block truncate text-error-foreground">
+                          {channelIssueReason(issue)}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {shown.length > 0 ? (
+              <ul className="flex flex-col gap-0.5">
+                {shown.map((item) => {
+                  const previewText = lastMessageLine(item.conversation);
+                  return (
+                    <li key={`${item.environmentId}:${item.channelId}:${item.conversation.id}`}>
+                      <button
+                        type="button"
+                        onClick={() => open(item)}
+                        className="flex w-full min-w-0 cursor-pointer flex-col gap-0.5 rounded-md px-1.5 py-1.5 text-left outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                            {item.conversation.name}
+                          </span>
+                          {item.followUpState !== null ? (
+                            <StatusLabel {...SIDEBAR_STATUS[item.followUpState]} />
+                          ) : null}
+                          {item.conversation.unread ? (
+                            <UnreadCount
+                              count={Math.max(item.conversation.unreadCount ?? 1, 1)}
+                              muted={item.conversation.muted}
+                            />
+                          ) : item.followUpState === null ? (
+                            <span className="shrink-0 text-2xs tabular-nums text-muted-foreground/70">
+                              {agoLabel(item.conversation.lastActivityAt, now)}
+                            </span>
+                          ) : null}
+                        </span>
+                        {item.conversation.mentioned || previewText ? (
+                          <span className="truncate text-xs text-muted-foreground">
+                            {item.conversation.mentioned ? (
+                              <>
+                                <span className="font-medium text-primary">[@you] </span>
+                                {previewText}
+                              </>
+                            ) : (
+                              previewText
+                            )}
+                          </span>
+                        ) : null}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : issues.length === 0 ? (
+              <p className="px-1.5 py-1 text-xs text-muted-foreground">All caught up</p>
+            ) : null}
+            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-1.5">
+              {more > 0 ? (
+                <span className="px-1.5 text-xs tabular-nums text-muted-foreground">
+                  {more} more
+                </span>
+              ) : (
+                <span />
+              )}
               <button
                 type="button"
                 onClick={() => open(null)}
-                className="flex h-7 w-full cursor-pointer items-center rounded-md px-2.5 ps-9 text-left text-xs text-secondary-label outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
-                {more > 0 ? `${more} more` : "All caught up"}
+                <span>Open Inbox</span>
+                <ArrowUpRightIcon aria-hidden className="size-3" />
               </button>
-            </li>
-          ) : null}
-        </GroupPanel>
-      )}
-    </>
+            </div>
+          </div>
+        </PreviewCardPopup>
+      </PreviewCard>
+    </li>
   );
 }

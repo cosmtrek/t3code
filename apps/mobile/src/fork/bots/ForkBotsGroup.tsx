@@ -10,6 +10,7 @@ import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import {
   botInitial,
   botRowStatus,
+  isBotRowExpanded,
   mergeBotListings,
   type BotAttention,
   type BotRowStatus,
@@ -44,7 +45,7 @@ import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { MOBILE_SHAPE } from "../../lib/designTokens";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
-import { useEnvironmentServerConfig } from "../../state/entities";
+import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
 import { environmentThreadShells } from "../../state/threads";
 import {
   readForkPreference,
@@ -78,14 +79,15 @@ const DOT_CLASS_NAME = {
   unread: "bg-primary",
   working: "bg-adaptive-sky-600-400",
 } as const satisfies Record<BotAttention, string>;
-const AVATAR_SIZE = 32;
-// Uniwind sets rem = 14 (1 spacing unit = 3.5pt): px-3 = 10.5pt, px-4 = 14pt, gap-3 = 10.5pt, py-2.5 = 8.75pt.
+const AVATAR_SIZE = 28;
+// Uniwind sets rem = 14 (1 spacing unit = 3.5pt): px-3 = 10.5pt, px-4 = 14pt, gap-3 = 10.5pt, py-2 = 7pt, py-2.5 = 8.75pt.
 const ROW_PADDING_X = Platform.OS === "android" ? 10.5 : 14;
 const ROW_GAP = 10.5;
 const SHORTCUT_RAIL_LEFT = ROW_PADDING_X + AVATAR_SIZE / 2;
 const SHORTCUT_TEXT_LEFT = ROW_PADDING_X + AVATAR_SIZE + ROW_GAP;
 const SHORTCUT_ELBOW_WIDTH = SHORTCUT_TEXT_LEFT - SHORTCUT_RAIL_LEFT - 8.5;
-const SHORTCUT_STEM_TOP = 8.75 + AVATAR_SIZE;
+const COMPACT_SHORTCUT_STEM_TOP = 7 + AVATAR_SIZE;
+const EXPANDED_SHORTCUT_STEM_TOP = 8.75 + AVATAR_SIZE;
 
 export function ForkBotsGroup(props: {
   readonly listings: ReadonlyArray<BotListing>;
@@ -129,6 +131,12 @@ export function ForkBotsGroup(props: {
     [mergedListings],
   );
   const shells = useAtomValue(shellsAtom);
+  const projects = useProjects();
+  const projectTitleByKey = useMemo(
+    () =>
+      new Map(projects.map((project) => [`${project.environmentId}:${project.id}`, project.title])),
+    [projects],
+  );
   const nowMs = Date.parse(useThreadListNow([...shells.values()]));
   const { rows, revealBots, collapsed, attention } = botSidebarState({
     listings: mergedListings,
@@ -191,7 +199,19 @@ export function ForkBotsGroup(props: {
           style={{ borderRadius: CARD_RADIUS }}
         >
           {rows.map(
-            ({ listing, bot, status, workBlocked, shortcutRows, revealShortcuts }, index) => (
+            (
+              {
+                listing,
+                bot,
+                status,
+                workBlocked,
+                shortcutRows,
+                revealShortcuts,
+                hasBlockedOutsideScope,
+                blockedOutsideScopeProjectIds,
+              },
+              index,
+            ) => (
               <BotRow
                 key={`${listing.environmentId}:${bot.id}`}
                 listing={listing}
@@ -203,6 +223,13 @@ export function ForkBotsGroup(props: {
                 selected={selectedBotKey === `${listing.environmentId}:${bot.id}`}
                 shortcutRows={shortcutRows}
                 revealShortcuts={revealShortcuts}
+                hasBlockedOutsideScope={hasBlockedOutsideScope}
+                outsideScopeProjectNames={blockedOutsideScopeProjectIds.flatMap((projectId) => {
+                  const title = projectTitleByKey
+                    .get(`${listing.environmentId}:${projectId}`)
+                    ?.trim();
+                  return title ? [title] : [];
+                })}
                 onSelectThread={onSelectThread}
                 showTrailingDivider={index < rows.length - 1}
               />
@@ -212,6 +239,70 @@ export function ForkBotsGroup(props: {
       )}
     </View>
   );
+}
+
+function blockedOutsideScopeLabel(projectNames: ReadonlyArray<string>): string {
+  if (projectNames.length === 0) return "Waiting in another project";
+  if (projectNames.length === 1) return `Waiting in ${projectNames[0]}`;
+  return `Waiting in ${projectNames.join(", ")}`;
+}
+
+function mobileDetailAppearance(
+  status: BotRowStatus<ThreadListV2Status>,
+  bot: BotSummary,
+  workBlocked: ThreadListV2Status | null,
+  shortcutRows: ReadonlyArray<BotSidebarShortcut<EnvironmentThreadShell>>,
+  preview: string,
+  selected: boolean,
+  fallbackClassName: string,
+): { readonly text: string; readonly className: string } {
+  const selectedClass = selectedThreadRowColors.mutedForegroundClassName;
+  if (bot.lastMessage?.role === "error") {
+    return {
+      text: preview,
+      className: selected ? selectedClass : "text-danger-foreground",
+    };
+  }
+  switch (status.kind) {
+    case "question":
+      return {
+        text: bot.lastMessage === null ? "Waiting for your reply" : preview,
+        className: selected
+          ? selectedClass
+          : (STATUS_LABEL_BY_STATUS.input?.className ?? fallbackClassName),
+      };
+    case "blocked": {
+      const blockingShortcut =
+        workBlocked === null
+          ? shortcutRows.find(
+              (shortcut) =>
+                (shortcut.status === "attention" ? shortcut.request : shortcut.status) ===
+                status.status,
+            )
+          : undefined;
+      return {
+        text:
+          blockingShortcut?.shell.title ||
+          (bot.lastMessage === null ? "Needs your attention" : preview),
+        className: selected
+          ? selectedClass
+          : (STATUS_LABEL_BY_STATUS[status.status]?.className ?? fallbackClassName),
+      };
+    }
+    case "working": {
+      const workingShortcut = !bot.working
+        ? shortcutRows.find((shortcut) => shortcut.status === "working")
+        : undefined;
+      return {
+        text: workingShortcut?.shell.title || (bot.lastMessage === null ? "Working…" : preview),
+        className: selected
+          ? selectedClass
+          : (STATUS_LABEL_BY_STATUS.working?.className ?? fallbackClassName),
+      };
+    }
+    default:
+      return { text: preview, className: fallbackClassName };
+  }
 }
 
 function BotRow(props: {
@@ -224,6 +315,8 @@ function BotRow(props: {
   readonly selected: boolean;
   readonly showTrailingDivider: boolean;
   readonly revealShortcuts: boolean;
+  readonly hasBlockedOutsideScope: boolean;
+  readonly outsideScopeProjectNames: ReadonlyArray<string>;
   readonly shortcutRows: ReadonlyArray<BotSidebarShortcut<EnvironmentThreadShell>>;
   readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
 }) {
@@ -241,6 +334,7 @@ function BotRow(props: {
   const expanded = preferredExpanded || revealShortcuts;
   const showShortcuts = expanded && shortcutRows.length > 0;
   const status = expanded ? botRowStatus(bot, props.workBlocked) : props.statusWithShortcuts;
+  const twoLine = isBotRowExpanded(status, bot.lastMessage?.role);
   const provider = useBotProvider(props.listing.environmentId, bot);
   const surfaceColor = selected ? theme["--color-thread-selected"] : theme["--color-grouped-card"];
   const rowStyle: ViewStyle = { backgroundColor: surfaceColor, borderRadius: ROW_RADIUS };
@@ -252,6 +346,16 @@ function BotRow(props: {
   const muted = selected
     ? selectedThreadRowColors.mutedForegroundClassName
     : appearance.mutedForegroundClassName;
+  const detail = mobileDetailAppearance(
+    status,
+    bot,
+    props.workBlocked,
+    shortcutRows,
+    preview,
+    selected,
+    muted,
+  );
+  const outsideScopeLabel = blockedOutsideScopeLabel(props.outsideScopeProjectNames);
 
   const shortcutToggle =
     shortcutRows.length > 0 ? (
@@ -274,13 +378,26 @@ function BotRow(props: {
         />
       </Pressable>
     ) : null;
+  const outsideScopeBadge = props.hasBlockedOutsideScope ? (
+    <View
+      pointerEvents="none"
+      accessibilityLabel={outsideScopeLabel}
+      className={cn(
+        "size-2 shrink-0 rounded-full border-2",
+        selected ? "border-thread-selected-foreground" : "border-warning-foreground",
+      )}
+    />
+  ) : null;
   const content = (
-    <View pointerEvents="box-none" className="flex-row items-start gap-3">
+    <View
+      pointerEvents="box-none"
+      className={cn("flex-row gap-3", twoLine ? "items-start" : "items-center")}
+    >
       <View
         pointerEvents="none"
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
-        className="items-center justify-center rounded-[9px] bg-foreground/[0.08]"
+        className="items-center justify-center rounded-[8px] bg-foreground/[0.08]"
         style={{ width: AVATAR_SIZE, height: AVATAR_SIZE }}
       >
         <Text
@@ -294,7 +411,7 @@ function BotRow(props: {
       </View>
       <View pointerEvents="box-none" className="min-w-0 flex-1">
         <View pointerEvents="box-none" className="flex-row items-center gap-2">
-          <View pointerEvents="box-none" className="min-w-0 flex-1 flex-row items-center gap-1">
+          <View pointerEvents="box-none" className="min-w-0 flex-1 flex-row items-center gap-1.5">
             <View
               pointerEvents="none"
               accessibilityElementsHidden
@@ -314,6 +431,7 @@ function BotRow(props: {
               </Text>
             </View>
             {shortcutToggle}
+            {outsideScopeBadge}
           </View>
           {status.kind === "none" ? null : (
             <View
@@ -330,40 +448,29 @@ function BotRow(props: {
             </View>
           )}
         </View>
-        <View
-          pointerEvents="none"
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          className="mt-0.5 flex-row items-center gap-2"
-        >
-          <Text
-            className={cn(
-              "flex-1 text-sm",
-              bot.lastMessage === null
-                ? muted
-                : bot.lastMessage.role === "error"
-                  ? "text-danger-foreground"
-                  : status.kind === "question" || status.kind === "unread"
-                    ? foreground
-                    : muted,
-              bot.lastMessage === null && "italic",
-            )}
-            numberOfLines={1}
+        {twoLine ? (
+          <View
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            className="mt-0.5 flex-row items-center gap-2"
           >
-            {preview}
-          </Text>
-          {provider ? (
-            <ProviderInstanceIcon
-              iconUrl={provider.iconUrl}
-              provider={provider.driverKind}
-              size={14}
-              displayName={provider.displayName}
-              accentColor={provider.accentColor}
-              showBadge={provider.showBadge}
-              surfaceColor={surfaceColor}
-            />
-          ) : null}
-        </View>
+            <Text className={cn("flex-1 text-sm", detail.className)} numberOfLines={1}>
+              {detail.text}
+            </Text>
+            {provider ? (
+              <ProviderInstanceIcon
+                iconUrl={provider.iconUrl}
+                provider={provider.driverKind}
+                size={14}
+                displayName={provider.displayName}
+                accentColor={provider.accentColor}
+                showBadge={provider.showBadge}
+                surfaceColor={surfaceColor}
+              />
+            ) : null}
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -373,7 +480,13 @@ function BotRow(props: {
       <View>
         <RowPressable
           accessibilityRole="button"
-          accessibilityLabel={[bot.name, props.environmentLabel, statusText(status, m), preview]
+          accessibilityLabel={[
+            bot.name,
+            props.environmentLabel,
+            statusText(status, m),
+            props.hasBlockedOutsideScope ? outsideScopeLabel : null,
+            twoLine ? detail.text : null,
+          ]
             .filter(Boolean)
             .join(", ")}
           accessibilityState={{ selected }}
@@ -392,7 +505,13 @@ function BotRow(props: {
         <View
           pointerEvents="box-none"
           className={cn(
-            Platform.OS === "android" ? "px-3 py-2.5" : "px-4 py-2.5",
+            Platform.OS === "android"
+              ? twoLine
+                ? "px-3 py-2.5"
+                : "px-3 py-2"
+              : twoLine
+                ? "px-4 py-2.5"
+                : "px-4 py-2",
             status.kind === "paused" && "opacity-60",
           )}
         >
@@ -403,7 +522,7 @@ function BotRow(props: {
             pointerEvents="none"
             className="absolute bottom-0 w-px bg-foreground"
             style={{
-              top: SHORTCUT_STEM_TOP,
+              top: twoLine ? EXPANDED_SHORTCUT_STEM_TOP : COMPACT_SHORTCUT_STEM_TOP,
               left: SHORTCUT_RAIL_LEFT,
               opacity: revealShortcuts ? 0.35 : 0.2,
             }}
@@ -596,16 +715,31 @@ function BotStatus(props: {
     );
   }
   if (status.kind === "none") return null;
-  if (status.kind === "unread" || status.kind === "paused") {
+  if (status.kind === "unread") {
+    return (
+      <View
+        className={cn(
+          "h-5 min-w-5 items-center justify-center rounded-full px-1.5",
+          selected ? "bg-thread-selected-foreground/20" : "bg-primary",
+        )}
+      >
+        <Text
+          className={cn(
+            "text-xs font-t3-semibold tabular-nums",
+            selected ? selectedThreadRowColors.foregroundClassName : "text-primary-foreground",
+          )}
+        >
+          {status.count > 99 ? "99+" : status.count}
+        </Text>
+      </View>
+    );
+  }
+  if (status.kind === "paused") {
     return (
       <Text
         className={cn(
           "text-xs font-t3-bold",
-          selected
-            ? selectedThreadRowColors.foregroundClassName
-            : status.kind === "unread"
-              ? "text-primary-text"
-              : "text-foreground-muted",
+          selected ? selectedThreadRowColors.foregroundClassName : "text-foreground-muted",
         )}
       >
         {statusText(status, m)}

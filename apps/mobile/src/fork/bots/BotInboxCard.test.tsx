@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import { sourceControlClientsForEnvironment } from "@t3tools/client-runtime/source-control-clients";
 import type { BotChatEvent, BotChatMessage, BotSummary } from "@t3tools/fork-client/bots";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -104,7 +104,10 @@ vi.mock("../../features/threads/use-thread-list-now", () => ({
 vi.mock("../../lib/useUniwindTheme", () => ({
   useUniwindTheme: () => ({ "--color-foreground": "black" }),
 }));
-vi.mock("../../state/entities", () => ({ useEnvironmentServerConfig: () => undefined }));
+vi.mock("../../state/entities", () => ({
+  useEnvironmentServerConfig: () => undefined,
+  useProjects: () => [],
+}));
 vi.mock("../../state/threads", () => ({
   environmentThreadShells: {
     hiddenThreadKeysAtom: Atom.make(new Set()),
@@ -495,4 +498,84 @@ it("shows shortcut status once, keeping the collapsed group signal and idle titl
   expect(header().getAttribute("aria-expanded")).toBe("false");
   expect(header().querySelector(".bg-primary")).not.toBeNull();
   expect(header().querySelector('[class*="bg-adaptive-emerald"]')).toBeNull();
+});
+
+it("renders compact one-line quiet bots, expands working bots, and flags blocked work outside project scope", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _restore = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _unmount = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const outsideWorker = makeThreadShellFixture({
+    id: ThreadId.make("outside-approval"),
+    projectId: ProjectId.make("other-project"),
+    title: "Other project worker",
+    environmentId: forgeEnvironment,
+    hasPendingApprovals: true,
+  });
+  vi.mocked(environmentThreadShells.quietThreadShellAtom).mockImplementation(({ threadId }) =>
+    Atom.make<EnvironmentThreadShell | null>(threadId === outsideWorker.id ? outsideWorker : null),
+  );
+  writeForkPreference("botsGroupCollapsed", false);
+  const quietBot: BotSummary = {
+    id: "quiet",
+    name: "Quiet bot",
+    sortIndex: 0,
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+    working: false,
+    paused: false,
+    lastMessage: { role: "bot", text: "All clear", createdAt: "2026-12-15T10:00:00Z" },
+    unread: 2,
+    questions: 0,
+    workThreadId: null,
+    memoryThreadId: null,
+    shortcuts: [
+      {
+        threadId: outsideWorker.id,
+        projectId: outsideWorker.projectId,
+        itemId: 1,
+        routineId: null,
+        follow: "now",
+        status: "idle",
+        itemActive: true,
+        held: false,
+      },
+    ],
+  };
+  const activeBot: BotSummary = {
+    ...quietBot,
+    id: "active",
+    name: "Active bot",
+    sortIndex: 1,
+    unread: 0,
+    working: true,
+    lastMessage: { role: "bot", text: "Running release checks", createdAt: "2026-12-15T10:00:00Z" },
+    shortcuts: [],
+  };
+  await act(() =>
+    root.render(
+      <RegistryContext value={registry}>
+        <ForkBotsGroup
+          listings={[
+            { environmentId: forgeEnvironment, label: "Example host", bots: [quietBot, activeBot] },
+          ]}
+          allowedProjectKeys={new Set([`${forgeEnvironment}:app`])}
+          selectedThreadKey={null}
+          onSelectThread={vi.fn()}
+        />
+      </RegistryContext>,
+    ),
+  );
+  const quietButton = container.querySelector<HTMLButtonElement>(
+    'button[aria-label^="Quiet bot"]',
+  )!;
+  const activeButton = container.querySelector<HTMLButtonElement>(
+    'button[aria-label^="Active bot"]',
+  )!;
+  expect(quietButton.getAttribute("aria-label")).toContain("Waiting in another project");
+  expect(container.textContent).not.toContain("All clear");
+  expect(container.textContent).toContain("Running release checks");
+  expect(activeButton.getAttribute("aria-label")).toContain("Working");
 });

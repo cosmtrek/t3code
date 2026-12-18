@@ -21,6 +21,7 @@ import {
   botWorkThreadKeys,
   filterBotInternalThreads,
   filterBotSidebarThreads,
+  isBotRowExpanded,
   isBotThreadGraduated,
   resolveBotShortcuts,
   mergeBotChat,
@@ -188,6 +189,7 @@ it("resolves live shortcuts in priority order and identifies requests outside th
     ["idle-active", "idle", undefined],
   ]);
   expect(result.hasBlockedOutsideScope).toBe(true);
+  expect(result.blockedOutsideScopeProjectIds).toEqual(["other"]);
   expect(result.shortcuts.find(({ threadId }) => threadId === "moved-in")?.projectId).toBe("p");
   const guest = resolveBotShortcuts({ shortcuts }, "local", shells, {
     allowedProjectKeys: new Set(["local:other"]),
@@ -202,6 +204,7 @@ it("resolves live shortcuts in priority order and identifies requests outside th
   expect(resolveBotShortcuts({}, "local", shells, options)).toEqual({
     shortcuts: [],
     hasBlockedOutsideScope: false,
+    blockedOutsideScopeProjectIds: [],
   });
 
   const [input, approval, failed, held] = result.shortcuts;
@@ -365,6 +368,21 @@ describe("botAttention", () => {
     expect(botAttention({ kind: "blocked", status: "input" })).toBe("attention");
     expect(botAttention({ kind: "question" })).toBe("attention");
     expect(botAttention({ kind: "paused" })).toBeNull();
+  });
+});
+
+describe("isBotRowExpanded", () => {
+  it("expands working, blocked, question, and error rows while keeping quiet, unread, and paused rows compact", () => {
+    expect(isBotRowExpanded({ kind: "question" })).toBe(true);
+    expect(isBotRowExpanded({ kind: "blocked", status: "approval" })).toBe(true);
+    expect(isBotRowExpanded({ kind: "blocked", status: "failed" })).toBe(true);
+    expect(isBotRowExpanded({ kind: "working" })).toBe(true);
+    expect(isBotRowExpanded({ kind: "unread", count: 3 }, "error")).toBe(true);
+    expect(isBotRowExpanded({ kind: "age", at: said.createdAt }, "error")).toBe(true);
+    expect(isBotRowExpanded({ kind: "unread", count: 3 }, "bot")).toBe(false);
+    expect(isBotRowExpanded({ kind: "age", at: said.createdAt }, "user")).toBe(false);
+    expect(isBotRowExpanded({ kind: "none" }, null)).toBe(false);
+    expect(isBotRowExpanded({ kind: "paused" }, "error")).toBe(false);
   });
 });
 
