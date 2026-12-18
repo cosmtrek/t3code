@@ -198,7 +198,8 @@ export interface LegacyMemoryRow {
 
 export type RoutineSchedule =
   | { readonly type: "daily"; readonly time: string; readonly weekdays?: ReadonlyArray<number> }
-  | { readonly type: "every"; readonly minutes: number };
+  | { readonly type: "every"; readonly minutes: number }
+  | { readonly type: "cron"; readonly expression: string };
 
 export interface Routine {
   readonly id: number;
