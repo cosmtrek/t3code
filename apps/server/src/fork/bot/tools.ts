@@ -26,6 +26,7 @@ import {
   type ModelSelection,
   type RuntimeMode,
 } from "@t3tools/contracts";
+import { HTML_RENDER_LAYOUT_GUIDE, HTML_RENDER_THEME_GUIDE } from "@t3tools/shared/htmlRender";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -135,7 +136,14 @@ const CORE_HELP = new Map([
     "render",
     `  render --title <title> [--height <px>] [- | --file <path>]
   render --from-thread <workerThreadId> [--attachment <attachmentId>] [--title <title>]
-                                 prepare HTML pages for the next chat post (512,000 UTF-8 bytes)`,
+                                 prepare HTML pages for the next chat post (512,000 UTF-8 bytes)
+
+  ${HTML_RENDER_THEME_GUIDE}
+  ${HTML_RENDER_LAYOUT_GUIDE}
+  For interactive pages, use borderless soft cards with
+  color-mix(in srgb, var(--foreground) 5%, transparent). Collapse columns at 540px,
+  use inline SVG icons, and use tabular-nums for numbers.
+`,
   ],
   ["say", `  say <text> | say -             post to your chat with the user (- reads stdin)`],
   [
@@ -226,10 +234,6 @@ Use --help or -h after a command, or help <command> [subcommand], for its usage.
 Flags take --name value or --name=value. Text that itself starts with -- goes after a bare --.
 thread start and thread send refuse flags they do not take; their text may also be given as
 --prompt <text> or --message <text>.
-
-For interactive pages, use T3 theme CSS variables and borderless soft cards with
-color-mix(in srgb, var(--foreground) 5%, transparent). Collapse columns at 540px,
-use inline SVG icons, overflow-x: auto for wide tables, and tabular-nums for numbers.
 
 Put a prompt with code, backticks, $ or quotes on stdin, not in arguments: in bare or double-
 quoted words the shell runs \`name\` and $(...), and those words vanish. Pass - and a heredoc:
