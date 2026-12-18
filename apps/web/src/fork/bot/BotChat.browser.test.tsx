@@ -32,7 +32,11 @@ import { environmentThreadShells } from "../../state/threads";
 import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFormat";
 import { BotChat } from "./BotsPage";
 import { botComposerDraftId } from "./useBotComposerAttachments";
-import { botWorkspaceKey, useBotWorkspaceStore } from "./botWorkspaceStore";
+import {
+  BOT_PANEL_WIDTHS_STORAGE_KEY,
+  botWorkspaceKey,
+  useBotWorkspaceStore,
+} from "./botWorkspaceStore";
 
 const forkListeners = new Set<(event: ForkEvent) => void>();
 vi.mock("../forkApiAccess", () => ({
@@ -262,13 +266,22 @@ it.each([1024, 1440])("toggles Workspace from one spot at %ipx", async (width) =
   expect(toggle.element().closest("header")).not.toBeNull();
 
   await screen.getByRole("tab", { name: "Work" }).click();
+  if (width < 1280) {
+    // On narrow viewports, clicking the backdrop behind the overlay closes it cleanly.
+    const backdrop = document.querySelector<HTMLElement>("[data-bot-workspace-backdrop]")!;
+    expect(backdrop).not.toBeNull();
+    backdrop.click();
+    await expect.element(workspace).not.toBeInTheDocument();
+  }
   await title.click();
   await expect
     .element(screen.getByRole("tab", { name: "Profile" }))
     .toHaveAttribute("aria-selected", "true");
-  await title.click();
-  await expect.element(title).toHaveAttribute("aria-expanded", "true");
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  if (width >= 1280) {
+    await title.click();
+    await expect.element(title).toHaveAttribute("aria-expanded", "true");
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  }
 
   const mod = mac ? "Meta" : "Control";
   await userEvent.keyboard(`{${mod}>}{Alt>}b{/Alt}{/${mod}}`);
@@ -290,7 +303,7 @@ it.each([1024, 1440])("toggles Workspace from one spot at %ipx", async (width) =
 
 it("pauses and applies changes in folding Settings", async () => {
   const botId = "inline-settings";
-  const widthKey = "t3code:bots-panel-width";
+  const widthKey = BOT_PANEL_WIDTHS_STORAGE_KEY;
   const previousWidth = localStorage.getItem(widthKey);
   using _restoreWidth = {
     [Symbol.dispose]: () => {
@@ -298,7 +311,7 @@ it("pauses and applies changes in folding Settings", async () => {
       else localStorage.setItem(widthKey, previousWidth);
     },
   };
-  localStorage.setItem(widthKey, "280");
+  localStorage.setItem(widthKey, JSON.stringify({ overview: 300, detail: 560 }));
   setup(botId);
   let paused = false;
   let turnsPerDay = 10;
@@ -537,7 +550,7 @@ it("blocks a file-only send during upload and posts the uploaded attachment", as
   });
 });
 
-it("keeps a failed attachment send in its bot draft across bot switches", async () => {
+it("unifies failed attachment sends with inline Not sent · Retry recovery", async () => {
   const botId = "send-failure";
   const { send } = setup(botId);
   send
@@ -568,13 +581,8 @@ it("keeps a failed attachment send in its bot draft across bot switches", async 
   );
   await screen.getByRole("button", { name: "Send", exact: true }).click();
   await expect.element(screen.getByText("Connection lost")).toBeVisible();
-  await expect.element(screen.getByText("Not sent", { exact: true })).not.toBeInTheDocument();
-  await screen.rerender(chat("other-bot"));
-  await expect.element(screen.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
-  await screen.rerender(chat(botId));
-  await expect.element(editor).toHaveTextContent("Read this");
-  await expect.element(screen.getByRole("button", { name: uploadedFile.name })).toBeVisible();
-  await screen.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.element(screen.getByText("Not sent", { exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: "Retry", exact: true }).click();
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
   const requests = vi.mocked(forkRequest).mock.calls.filter(([, path]) => path === "/bots/send");
   expect(requests.at(-1)?.[2]?.body).toEqual({
@@ -582,7 +590,6 @@ it("keeps a failed attachment send in its bot draft across bot switches", async 
     text: "Read this",
     attachments: [uploadedFile],
   });
-  expect(refreshExpiredAttachmentUploads).toHaveBeenCalledTimes(2);
 });
 
 it("opens the shared image preview for an image in a received user message", async () => {
@@ -728,8 +735,10 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
   expect(event.element().querySelector(":scope > footer")?.textContent).toBeTruthy();
 
   const approval = screen.getByRole("article", { name: "Needs you" });
+  expect(approval.element().hasAttribute("data-bot-approval-dock")).toBe(true);
   await expect.element(approval.getByText("The builds are green.")).toBeVisible();
-  expect(approval.element().firstElementChild?.textContent).toBe("Needs you");
+  expect(approval.element().firstElementChild?.textContent).toContain("Needs you");
+  await expect.element(approval.getByRole("button", { name: "Inspect" })).toBeVisible();
   const approvalFooter = approval.element().querySelector(":scope > footer");
   expect(approvalFooter?.textContent).toMatch(/^Lapses /);
   expect(approval.getByRole("button", { name: "Decline" }).element().closest("footer")).toBe(
@@ -803,7 +812,7 @@ it("renders Handoff with an Inbox message link and Sent with the confirmed outgo
   expect(receiptFooter?.textContent).toBe(`${receiptTime?.textContent} · Lark`);
 });
 
-it("replaces the embedded thread tab and opens the work thread from Profile", async () => {
+it("pushes threads onto the unified Back stack and opens the work thread from Profile", async () => {
   const botId = "panel-bot";
   const first = ThreadId.make("work-one");
   const second = ThreadId.make("work-two");
@@ -853,21 +862,15 @@ it("replaces the embedded thread tab and opens the work thread from Profile", as
   await expect.element(secondLink).toHaveAttribute("aria-description", "Ready");
   await secondLink.click();
   await expect.element(screen.getByText("Embedded work-two")).toBeVisible();
-  await expect.element(screen.getByRole("tab", { name: "First work" })).not.toBeInTheDocument();
   await expect.element(screen.getByText("Embedded work-one")).not.toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Open full thread" })).toBeVisible();
-  await screen.getByRole("tab", { name: "Second work" }).click();
-  await userEvent.keyboard("{ArrowLeft}");
-  await expect
-    .element(screen.getByRole("tab", { name: "Profile" }))
-    .toHaveAttribute("aria-selected", "true");
-  await expect.element(screen.getByRole("tab", { name: "Profile" })).toHaveFocus();
-  await userEvent.keyboard("{ArrowRight}");
-  await expect.element(screen.getByText("Embedded work-two")).toBeVisible();
 
-  await title.click();
-  await expect.element(title).toHaveAttribute("aria-expanded", "true");
-  await expect.element(screen.getByText("Embedded work-two")).not.toBeInTheDocument();
+  // Back pops to First work, Escape pops to root switcher.
+  await screen.getByRole("button", { name: "Back", exact: true }).click();
+  await expect.element(screen.getByText("Embedded work-one")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByRole("tablist", { name: "Workspace" })).toBeVisible();
+
   await title.click();
   await expect.element(title).toHaveAttribute("aria-expanded", "true");
   const workThread = screen.getByRole("button", { name: "Open work thread" });
@@ -958,17 +961,14 @@ it("keeps each bot's Workspace tabs, selection and Done across bot switches", as
 
   await screen.rerender(chat(botB));
   await expect.element(screen.getByRole("button", { name: botB, exact: true })).toBeVisible();
-  await expect.element(screen.getByRole("tab", { name: "Switch work" })).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Embedded switch-work")).not.toBeInTheDocument();
   await screen.getByRole("tab", { name: "Work" }).click();
   await screen.getByRole("button", { name: /Done/ }).click();
   await expect.element(screen.getByText("Shipped")).toBeVisible();
 
   await screen.rerender(chat(botA));
-  await expect
-    .element(screen.getByRole("tab", { name: "Switch work" }))
-    .toHaveAttribute("aria-selected", "true");
   await expect.element(screen.getByText("Embedded switch-work")).toBeVisible();
-  await screen.getByRole("tab", { name: "Work" }).click();
+  await screen.getByRole("button", { name: "Back", exact: true }).click();
   await expect.element(screen.getByText("Shipped")).not.toBeInTheDocument();
 
   await screen.rerender(chat(botB));
@@ -978,13 +978,14 @@ it("keeps each bot's Workspace tabs, selection and Done across bot switches", as
   await expect.element(screen.getByText("Shipped")).toBeVisible();
 });
 
-it("falls back to Work when a remembered thread tab's thread was deleted", async () => {
+it("falls back to Work when a remembered thread detail's thread was deleted", async () => {
   const botId = "deleted-thread-bot";
   setup(botId);
   useBotWorkspaceStore.getState().update(botWorkspaceKey(environmentId, botId), {
-    surface: "thread",
     page: "profile",
-    threadTab: scopeThreadRef(environmentId, ThreadId.make("deleted-work")),
+    stack: [
+      { kind: "thread", target: scopeThreadRef(environmentId, ThreadId.make("deleted-work")) },
+    ],
   });
   const status = vi.mocked(useEnvironmentShellStatus);
   using _status = { [Symbol.dispose]: () => void status.mockReset() };
@@ -1084,14 +1085,19 @@ it("updates an item's status when its thread shell clears an approval", async ()
   await screen.getByRole("tab", { name: "Work" }).click();
   const worker = screen.getByRole("button", { name: "Release worker" });
   await expect.element(worker).toHaveAttribute("aria-description", "Approval");
-  await expect.element(screen.getByText("Needs you", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByRole("heading", { name: "Needs you", exact: true }))
+    .toBeVisible();
   await expect.element(screen.getByText("Next: Check the result")).toBeVisible();
 
   await act(() => registry.set(shell, { ...thread, hasPendingApprovals: false }));
 
   await expect.element(worker).toHaveAttribute("aria-description", "Done");
+  await expect.element(screen.getByRole("heading", { name: "Ready", exact: true })).toBeVisible();
   await expect.element(screen.getByText("Waiting on others", { exact: true })).toBeVisible();
-  await expect.element(screen.getByText("Needs you", { exact: true })).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("heading", { name: "Needs you", exact: true }))
+    .not.toBeInTheDocument();
 });
 
 it("folds Done and keeps it open with item and loose thread cards at one panel width", async () => {
@@ -1183,14 +1189,14 @@ it("folds Done and keeps it open with item and loose thread cards at one panel w
 
   await screen.getByText("Shipping work").click();
   await expect.element(screen.getByText("This thread is unavailable.")).toBeVisible();
-  expect(panel()).toBe(width);
-  await screen.getByRole("tab", { name: "Work" }).click();
+  expect(document.querySelector("aside")?.getAttribute("data-bot-workspace-tier")).toBe("detail");
+  await screen.getByRole("button", { name: "Back", exact: true }).click();
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
   await settledThread.click();
   await expect.element(screen.getByText("Embedded loose-thread")).toBeVisible();
 });
 
-it("opens the memory index and follows an entry link from the Profile", async () => {
+it("opens the memory index and follows an entry link inside the right-panel detail stack", async () => {
   const botId = "memory-bot";
   setup(botId, {
     memory: {
@@ -1226,11 +1232,16 @@ it("opens the memory index and follows an entry link from the Profile", async ()
   }
   await screen.getByRole("tab", { name: "Profile" }).click();
   await screen.getByRole("button", { name: /Memory 2 files · updated/ }).click();
-  await expect.element(page.getByRole("dialog", { name: "Memory" })).toBeVisible();
-  await page.getByRole("link").filter({ hasText: "release.md" }).click();
-  const entry = page.getByRole("dialog", { name: "release.md" });
-  await expect.poll(() => entry.element().textContent).toContain("Builds run on Node 26.");
-  expect(entry.element().textContent).not.toContain("CI facts");
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("link", { name: "Release setup" })).toBeVisible();
+  await screen.getByRole("link", { name: "Release setup" }).click();
+  await expect.element(screen.getByText("Builds run on Node 26.")).toBeVisible();
+  await expect.element(screen.getByText("CI facts")).not.toBeInTheDocument();
+  // Multi-level Back: release.md → Memory → Profile.
+  await screen.getByRole("button", { name: "Back", exact: true }).click();
+  await expect.element(screen.getByRole("link", { name: "Release setup" })).toBeVisible();
+  await screen.getByRole("button", { name: "Back", exact: true }).click();
+  await expect.element(screen.getByRole("tab", { name: "Profile" })).toBeVisible();
 });
 
 it("shows Instructions, Connectors and Routines and hides empty Memory", async () => {
@@ -1258,4 +1269,109 @@ it("shows Instructions, Connectors and Routines and hides empty Memory", async (
   await screen.getByRole("tab", { name: "Work" }).click();
   await expect.element(screen.getByText("Ask in chat to set a routine.")).toBeVisible();
   await expect.element(screen.getByText(/No routines/)).not.toBeInTheDocument();
+});
+
+it("steps through approvals, inspects them, expands working trace, cancels waiting, and settles ready items", async () => {
+  const botId = "redesign-e2e";
+  const base = botDetail(botId, []);
+  const { messages } = setup(botId, {
+    bot: { ...base.bot, workThreadId: "work-trace" },
+    workingSince: createdAt,
+    activity: { text: "Checking build logs", threadId: "work-trace" },
+    recentActivity: [
+      { text: "Fetched open PRs", threadId: "work-trace" },
+      { text: "Checking build logs", threadId: "work-trace" },
+    ],
+    questions: [
+      {
+        id: 10,
+        text: "post release summary\n\nFull first approval details.",
+        createdAt,
+        expiresAt: "2026-11-29T10:00:00Z",
+        canSettle: true,
+      },
+      {
+        id: 11,
+        text: "rerun flaky check\n\nFull second approval details.",
+        createdAt,
+        expiresAt: "2026-11-29T11:00:00Z",
+      },
+    ],
+    items: [
+      {
+        id: 7,
+        title: "Verify nightly build",
+        status: "open",
+        note: "Ready to close",
+        updatedAt: createdAt,
+        setAside: false,
+      },
+    ],
+    routines: [
+      {
+        id: 3,
+        title: "Morning check",
+        prompt: "Check CI",
+        schedule: { type: "daily", time: "09:00" },
+        nextDueAt: "2026-11-29T09:00:00Z",
+      },
+    ],
+  });
+  messages.push({
+    id: "waiting-user",
+    role: "user",
+    text: "Hold on a second",
+    createdAt,
+    turnRunId: null,
+  });
+
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
+
+  // Sticky single-card stepper for approvals.
+  const dock = screen.getByRole("article", { name: "Needs you" });
+  await expect.element(dock.getByText("1 / 2")).toBeVisible();
+  await expect.element(dock.getByText("Full first approval details.")).toBeVisible();
+  await dock.getByRole("button", { name: "Next approval" }).click();
+  await expect.element(dock.getByText("2 / 2")).toBeVisible();
+  await expect.element(dock.getByText("Full second approval details.")).toBeVisible();
+
+  // Inspect pushes full approval into the right Workspace Detail Stack.
+  await dock.getByRole("button", { name: "Inspect" }).click();
+  await expect.element(screen.getByText("Approval details")).toBeVisible();
+  await screen.getByRole("button", { name: "Back", exact: true }).click();
+
+  // Inline expandable Working step trace + Stop action in composer.
+  const workingToggle = screen.getByRole("button", { name: /Working for/ });
+  await expect.element(workingToggle).toHaveAttribute("aria-expanded", "false");
+  await workingToggle.click();
+  await expect.element(workingToggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("Fetched open PRs")).toBeVisible();
+  await screen.getByRole("button", { name: "Stop", exact: true }).click();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/stop", {
+    method: "POST",
+    body: { botId },
+  });
+
+  // Cancel queued waiting user message.
+  await screen.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/chat/cancel", {
+    method: "POST",
+    body: { botId, messageId: "waiting-user" },
+  });
+
+  // Ready section exposes Settle, and Routines tucks Delete into the more menu.
+  await screen.getByRole("tab", { name: "Work" }).click();
+  await expect.element(screen.getByRole("heading", { name: "Ready", exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: "Settle", exact: true }).click();
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/item/done", {
+    method: "POST",
+    body: { botId, itemId: 7 },
+  });
+  await screen.getByRole("button", { name: "Actions for Morning check" }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Delete routine" })).toBeVisible();
 });

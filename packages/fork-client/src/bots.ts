@@ -156,6 +156,7 @@ export interface BotChatPage {
   readonly chat: ReadonlyArray<BotChatMessage>;
   readonly hasOlder: boolean;
   readonly beforeSeq: number | null;
+  readonly targetMessage?: BotChatMessage | null;
 }
 
 type BotChatTail = Pick<BotChatPage, "chat"> & Partial<Omit<BotChatPage, "chat">>;
@@ -180,6 +181,8 @@ export interface BotChatView extends BotChatTail {
   readonly workingSince: string | null;
   /** The latest message or tool call of the thread working on it; null while idle. */
   readonly activity: BotActivity | null;
+  /** Up to 5 recent distinct steps for the current working span, oldest first. */
+  readonly recentActivity?: ReadonlyArray<BotActivity>;
   readonly questions: ReadonlyArray<BotQuestion>;
 }
 
@@ -362,10 +365,21 @@ export const BOT_WORKSPACE_ITEM_LABELS = {
 
 type BotWorkspaceItemStatus = keyof typeof BOT_WORKSPACE_ITEM_LABELS;
 
+export type BotWorkspaceAttentionKind = "approval" | "input";
+
+const ATTENTION_PRIORITY: Record<BotWorkspaceAttentionKind, number> = {
+  approval: 0,
+  input: 1,
+};
+
 const STATUS_PRIORITY = { "needs-you": 0, "in-progress": 1, waiting: 2, none: 3 } as const;
 
+function threadAttentionKind(status: BotWorkspaceThreadStatus): BotWorkspaceAttentionKind | null {
+  return status === "approval" || status === "input" ? status : null;
+}
+
 function threadItemStatus(status: BotWorkspaceThreadStatus): BotWorkspaceItemStatus | null {
-  if (status === "approval" || status === "input") return "needs-you";
+  if (threadAttentionKind(status) !== null) return "needs-you";
   return isBotWorkspaceThreadWorking(status) ? "in-progress" : null;
 }
 
@@ -375,12 +389,14 @@ export type BotWorkspaceCard =
       readonly kind: "item";
       readonly item: BotWorkspace["items"][number];
       readonly status?: BotWorkspaceItemStatus;
+      readonly attentionKind?: BotWorkspaceAttentionKind;
       /** Newest first. */
       readonly threads: ReadonlyArray<WorkspaceThread>;
     }
   | {
       readonly kind: "thread";
       readonly thread: WorkspaceThread;
+      readonly attentionKind?: BotWorkspaceAttentionKind;
       readonly routineTitle?: string;
     };
 
@@ -424,13 +440,27 @@ export function partitionBotWorkspace(
     }
     const card = { kind: "item" as const, item, threads: unsettled };
     let status: BotWorkspaceItemStatus | null = item.status === "waiting" ? "waiting" : null;
+    let attentionKind: BotWorkspaceAttentionKind | undefined;
     for (const thread of unsettled) {
-      const candidate = threadItemStatus(statusOf(thread));
+      const live = statusOf(thread);
+      const candidate = threadItemStatus(live);
       if (candidate !== null && STATUS_PRIORITY[candidate] < STATUS_PRIORITY[status ?? "none"]) {
         status = candidate;
       }
+      const attention = threadAttentionKind(live);
+      if (
+        attention !== null &&
+        (attentionKind === undefined ||
+          ATTENTION_PRIORITY[attention] < ATTENTION_PRIORITY[attentionKind])
+      ) {
+        attentionKind = attention;
+      }
     }
-    active.push(status === null ? card : { ...card, status });
+    active.push({
+      ...card,
+      ...(status === null ? {} : { status }),
+      ...(attentionKind === undefined ? {} : { attentionKind }),
+    });
   }
   const routines = workspace.routines.map((routine) => ({
     routine,
@@ -438,31 +468,46 @@ export function partitionBotWorkspace(
   }));
   const routinesById = new Map(routines.map((entry) => [entry.routine.id, entry]));
   for (const thread of loose) {
+    const liveStatus = statusOf(thread);
     const live =
-      thread.settled !== true && (thread.takenOver || threadItemStatus(statusOf(thread)) !== null);
+      thread.settled !== true && (thread.takenOver || threadItemStatus(liveStatus) !== null);
     const routine = thread.routineId == null ? undefined : routinesById.get(thread.routineId);
     if (live && routine) {
       routine.threads.push(thread);
       continue;
     }
+    const attention = live ? threadAttentionKind(liveStatus) : null;
     (live ? active : done).push({
       kind: "thread",
       thread,
+      ...(attention === null ? {} : { attentionKind: attention }),
       ...(routine === undefined ? {} : { routineTitle: routine.routine.title }),
     });
   }
-  const priority = (card: BotWorkspaceCard) =>
-    STATUS_PRIORITY[
-      (card.kind === "item" ? card.status : threadItemStatus(statusOf(card.thread))) ?? "none"
-    ];
+  const cardStatus = (card: BotWorkspaceCard) =>
+    card.kind === "item" ? card.status : threadItemStatus(statusOf(card.thread));
+  const priority = (card: BotWorkspaceCard) => STATUS_PRIORITY[cardStatus(card) ?? "none"];
   const newestFirst = (a: BotWorkspaceCard, b: BotWorkspaceCard) =>
     cardTime(b).localeCompare(cardTime(a));
+  const sortedActive = active.sort(
+    (a, b) =>
+      priority(a) - priority(b) ||
+      Date.parse(cardTime(b, liveStates)) - Date.parse(cardTime(a, liveStates)),
+  );
+  const needsYou: BotWorkspaceCard[] = [];
+  const ready: BotWorkspaceCard[] = [];
+  const working: BotWorkspaceCard[] = [];
+  for (const card of sortedActive) {
+    const status = cardStatus(card);
+    if (status === "needs-you") needsYou.push(card);
+    else if (status === "in-progress") working.push(card);
+    else ready.push(card);
+  }
   return {
-    active: active.sort(
-      (a, b) =>
-        priority(a) - priority(b) ||
-        Date.parse(cardTime(b, liveStates)) - Date.parse(cardTime(a, liveStates)),
-    ),
+    active: sortedActive,
+    needsYou,
+    ready,
+    working,
     routines,
     done: done.sort(newestFirst),
   };

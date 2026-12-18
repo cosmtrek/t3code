@@ -667,6 +667,30 @@ const routes = (
       body.pipe(Effect.flatMap(bot.reopenItem)),
     ),
     route(
+      "POST",
+      `${BOTS}/item/done`,
+      AuthOrchestrationOperateScope,
+      body.pipe(Effect.flatMap(bot.settleItem)),
+    ),
+    route(
+      "POST",
+      `${BOTS}/thread/settle`,
+      AuthOrchestrationOperateScope,
+      body.pipe(Effect.flatMap(bot.settleThread)),
+    ),
+    route(
+      "POST",
+      `${BOTS}/stop`,
+      AuthOrchestrationOperateScope,
+      body.pipe(Effect.flatMap(bot.stopTurn)),
+    ),
+    route(
+      "POST",
+      `${BOTS}/chat/cancel`,
+      AuthOrchestrationOperateScope,
+      body.pipe(Effect.flatMap(bot.cancelWaitingMessage)),
+    ),
+    route(
       "GET",
       `${BOTS}/file`,
       AuthOrchestrationReadScope,

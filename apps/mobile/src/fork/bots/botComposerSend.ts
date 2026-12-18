@@ -77,7 +77,5 @@ export async function sendPendingBotMessage(
 }
 
 export function failPendingBotSend(pending: ReadonlyArray<PendingBotMessage>, key: string) {
-  return pending.flatMap((entry) =>
-    entry.key !== key ? [entry] : entry.attachments ? [] : [{ ...entry, failed: true }],
-  );
+  return pending.map((entry) => (entry.key === key ? { ...entry, failed: true } : entry));
 }

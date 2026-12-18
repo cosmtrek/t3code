@@ -265,11 +265,13 @@ Every bot has a pause switch and a budget (turns per day, retries per step). How
 at once is the bot's call, guided by its instructions ("one at a time on this machine"), not a setting.
 A paused bot keeps its events and runs nothing until resumed.
 
-On the web, click the bot's name to open Workspace on Profile, where Connectors sit below Skills.
-Expand Settings there to rename, pause, or delete the bot, or change its models (its own, threads
-it starts, memory), permissions, or the daily turn limit. The Memory row in Profile opens the
-memory thread and shows how the last run ended. The Workspace header opens the bot's work thread. The
-top-right panel toggle opens and closes Workspace.
+On the web, the right Workspace panel uses a fixed **Work | Profile** switcher, while threads,
+files, memory entries, skills, and report/approval previews drill into a unified back-stack inside
+the panel. Click the bot's name to open Profile, where Connectors sit below Skills. Expand Settings
+there to rename, pause, or delete the bot, or change its models (its own, threads it starts,
+memory), permissions, or the daily turn limit. The Memory row in Profile opens the memory index
+and linked entries in the panel stack, and the Memory thread row opens the memory thread. The
+Workspace header opens the bot's work thread. The top-right panel toggle opens and closes Workspace.
 
 ## Ownership
 

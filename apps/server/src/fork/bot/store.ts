@@ -906,6 +906,13 @@ export class BotStore extends Context.Service<
     readonly chatPage: (
       ...args: Parameters<BotDatabase["chatPage"]>
     ) => Effect.Effect<ReturnType<BotDatabase["chatPage"]>, BotStoreError>;
+    readonly chatPageAroundMessage: (
+      ...args: Parameters<BotDatabase["chatPageAroundMessage"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["chatPageAroundMessage"]>, BotStoreError>;
+    readonly cancelWaitingMessage: (
+      botId: string,
+      messageId: string,
+    ) => Effect.Effect<boolean, BotStoreError>;
     readonly recentConversation: (
       ...args: Parameters<BotDatabase["recentConversation"]>
     ) => Effect.Effect<ReturnType<BotDatabase["recentConversation"]>, BotStoreError>;
@@ -1644,6 +1651,56 @@ class BotDatabase {
       .map((row) => ({ ...toChat(row), seq: Number(row.seq) }))
       .reverse();
     return { chat, hasOlder, beforeSeq: hasOlder ? (chat[0]?.seq ?? null) : null };
+  }
+
+  chatPageAroundMessage(botId: string, messageId: string, limit: number, beforeSeq?: number) {
+    const target = this.db
+      .prepare(
+        `SELECT c.*, EXISTS(SELECT 1 FROM chat u
+           WHERE u.bot_id = c.bot_id AND u.turn_run_id = c.turn_run_id AND u.role = 'user')
+         AS turn_answers_user
+         FROM chat c WHERE c.bot_id = ? AND c.id = ?`,
+      )
+      .get(botId, messageId) as Row | undefined;
+    if (target === undefined) {
+      return { chat: [], hasOlder: false, beforeSeq: null, targetMessage: null };
+    }
+    const targetSeq = Number(target.seq);
+    const targetMessage = { ...toChat(target), seq: targetSeq };
+    const startSeq = Math.max(1, targetSeq - 5);
+    const upperBound = beforeSeq ?? Number.MAX_SAFE_INTEGER;
+    const rows = this.db
+      .prepare(
+        `SELECT c.*, EXISTS(SELECT 1 FROM chat u
+           WHERE u.bot_id = c.bot_id AND u.turn_run_id = c.turn_run_id AND u.role = 'user')
+         AS turn_answers_user
+         FROM chat c WHERE c.bot_id = ? AND c.seq >= ? AND c.seq < ? ORDER BY c.seq ASC LIMIT ?`,
+      )
+      .all(botId, startSeq, upperBound, limit) as Row[];
+    const chat = rows.map((row) => ({ ...toChat(row), seq: Number(row.seq) }));
+    const firstSeq = chat[0]?.seq ?? targetSeq;
+    const olderRow = this.db
+      .prepare("SELECT 1 FROM chat WHERE bot_id = ? AND seq < ? LIMIT 1")
+      .get(botId, firstSeq) as Row | undefined;
+    const hasOlder = olderRow !== undefined;
+    return {
+      chat,
+      hasOlder,
+      beforeSeq: hasOlder ? firstSeq : null,
+      targetMessage,
+    };
+  }
+
+  cancelWaitingMessage(botId: string, messageId: string): boolean {
+    return (
+      Number(
+        this.db
+          .prepare(
+            "DELETE FROM chat WHERE id = ? AND bot_id = ? AND role = 'user' AND turn_run_id IS NULL",
+          )
+          .run(messageId, botId).changes,
+      ) > 0
+    );
   }
 
   /** The latest `limit` messages without the service's event lines, oldest first. */
@@ -3009,6 +3066,22 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
         try: () => database.chatPage(...args),
         catch: (cause) => new BotStoreError({ operation: "chatPage", path: filePath, cause }),
       }),
+    ),
+    chatPageAroundMessage: Effect.fn("BotStore.chatPageAroundMessage")(
+      (...args: Parameters<BotDatabase["chatPageAroundMessage"]>) =>
+        Effect.try({
+          try: () => database.chatPageAroundMessage(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "chatPageAroundMessage", path: filePath, cause }),
+        }),
+    ),
+    cancelWaitingMessage: Effect.fn("BotStore.cancelWaitingMessage")(
+      (botId: string, messageId: string) =>
+        Effect.try({
+          try: () => database.cancelWaitingMessage(botId, messageId),
+          catch: (cause) =>
+            new BotStoreError({ operation: "cancelWaitingMessage", path: filePath, cause }),
+        }),
     ),
     recentConversation: Effect.fn("BotStore.recentConversation")(
       (...args: Parameters<BotDatabase["recentConversation"]>) =>

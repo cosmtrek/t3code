@@ -1,5 +1,3 @@
-import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
-import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import {
@@ -17,6 +15,8 @@ import {
   BotMessageSquareIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDotIcon,
@@ -28,6 +28,8 @@ import {
   InboxIcon,
   InfoIcon,
   MessageSquareWarningIcon,
+  MoreHorizontalIcon,
+  PanelRightOpenIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
@@ -148,7 +150,7 @@ import { DelegateModelPicker } from "../inbox/DelegateDialog";
 import { SIDEBAR_STATUS } from "../inbox/followUpStatus";
 import { IconAction } from "../inbox/IconAction";
 import { Collapsed, useShownRows } from "../ui/disclosure";
-import { CARD, CARD_ROW, PILL, SURFACE } from "../ui/styles";
+import { CARD, CARD_ROW, INLINE_ACTION, PILL, SURFACE } from "../ui/styles";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { PaneHeader } from "../inbox/PaneHeader";
 import { formatSpan, useFormatTimestamp } from "../presentation";
@@ -159,11 +161,11 @@ import type {
   BotConnectorSettings,
   BotChatView,
   BotWorkspace,
+  BotWorkspaceAttentionKind,
   BotWorkspaceTab,
   BotWorkspaceCard,
   BotWorkspaceThreadLiveState,
   BotWorkspaceThreadStatus,
-  BotWorkspaceFileKind,
   BotPermission,
   BotQuestion,
   BotQuestionAnswer,
@@ -180,9 +182,6 @@ import {
   formatBotWorkspaceRunDuration,
   isBotWorkspaceThreadWorking,
   BOT_MEMORY_INDEX,
-  botMemoryEntryName,
-  botMemoryIndexBody,
-  botWorkspaceFilePath,
   botScheduleLabel,
   enabledBotConnectors,
   partitionBotWorkspace,
@@ -207,7 +206,7 @@ import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFo
 import { formatBotRoutineTime } from "./botSchedule";
 import { openFullBotThread } from "./botWorkspacePanelActions";
 import { BotMessageAttachments } from "./BotMessageAttachments";
-import { revealCitedText } from "./revealCitedText";
+import { highlightCitationInDocument, revealCitedText } from "./revealCitedText";
 
 const ENVIRONMENT_STORAGE_KEY = "t3code:bots-environment";
 const BOT_STORAGE_KEY = "t3code:bots-selected";
@@ -535,27 +534,50 @@ function botCardTime(start: string, end: string) {
 function BotRoutineCard({
   row,
   viewThread,
+  onOpenInPanel,
   ...replyProps
 }: Omit<BotReplyProps, "message" | "showMeta"> & {
   readonly row: Extract<BotChatRow, { readonly kind: "routine" }>;
   readonly viewThread: ReactNode;
+  readonly onOpenInPanel: (report: {
+    readonly id: string;
+    readonly title: string;
+    readonly meta: string;
+    readonly body: string;
+  }) => void;
 }) {
   const hasReports = row.reports.length > 0;
   const note = botRoutineNote(row);
   const time = botCardTime(row.start, row.end);
+  const meta = note ? `${time} · ${note}` : time;
+  const combinedText = row.reports
+    .map((report) => report.text)
+    .filter(Boolean)
+    .join("\n\n");
   return (
     <BotCard
       icon={<ClockIcon className="size-3.5" />}
       title={row.title}
-      meta={note ? `${time} · ${note}` : time}
+      meta={meta}
       headerActions={
         hasReports ? (
           <>
+            <IconAction
+              label="Open in panel"
+              className="-my-1 [&_svg]:size-3.75!"
+              onClick={() =>
+                onOpenInPanel({
+                  id: `routine:${row.id}`,
+                  title: row.title,
+                  meta,
+                  body: combinedText,
+                })
+              }
+            >
+              <PanelRightOpenIcon />
+            </IconAction>
             <MessageCopyButton
-              text={row.reports
-                .map((report) => report.text)
-                .filter(Boolean)
-                .join("\n\n")}
+              text={combinedText}
               label="Copy report"
               size="icon-xs"
               variant="ghost"
@@ -569,11 +591,13 @@ function BotRoutineCard({
       }
     >
       {hasReports ? (
-        <div className="flex min-w-0 flex-col gap-3">
-          {row.reports.map((report) => (
-            <BotReply key={report.id} {...replyProps} message={report} />
-          ))}
-        </div>
+        <Collapsed>
+          <div className="flex min-w-0 flex-col gap-3">
+            {row.reports.map((report) => (
+              <BotReply key={report.id} {...replyProps} message={report} />
+            ))}
+          </div>
+        </Collapsed>
       ) : null}
     </BotCard>
   );
@@ -663,6 +687,7 @@ export function BotChat({
   const [chatViewport, setChatViewport] = useState<HTMLDivElement | null>(null);
   const [pending, setPending] = useState<ReadonlyArray<PendingBotMessage>>([]);
   const [error, setError] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
@@ -745,7 +770,7 @@ export function BotChat({
   const embeddedProfile = embeddedBotWorkspace(data);
   const profile = useForkResource<BotWorkspace>(
     environmentId,
-    data && !embeddedProfile && workspaceOpen && files.pageSelected
+    data && !embeddedProfile && workspaceOpen
       ? `/bots/profile?botId=${encodeURIComponent(botId)}`
       : null,
     (event) => invalidatesBot(event, botId, "profile"),
@@ -753,7 +778,20 @@ export function BotChat({
   const profileData = embeddedProfile ?? profile.data;
   const openFileInPanel = (path: string, line?: number) => {
     if (!wide && !workspaceOpen) setFileOpenedOverlay(true);
-    files.open(path, line);
+    files.openFile(path, line);
+    setWorkspaceOpen(true);
+  };
+  const openPreviewInPanel = (preview: {
+    readonly id: string;
+    readonly previewKind: "routine" | "approval" | "citation";
+    readonly title: string;
+    readonly subtitle?: string;
+    readonly body: string;
+    readonly markdown?: boolean;
+    readonly meta?: string;
+  }) => {
+    if (!wide && !workspaceOpen) setFileOpenedOverlay(true);
+    files.openPreview(preview);
     setWorkspaceOpen(true);
   };
   const chat = withPendingMessages(paging.chat, pending);
@@ -780,21 +818,47 @@ export function BotChat({
       );
       return null;
     } catch (cause) {
-      const error = errorText(cause);
-      if (entry.attachments) {
-        setPending((current) => current.filter((other) => other.key !== entry.key));
-      } else {
-        setError(error);
-        setPending((current) =>
-          current.map((other) => (other.key === entry.key ? { ...other, failed: true } : other)),
-        );
-      }
-      return error;
+      const messageError = errorText(cause);
+      setError(messageError);
+      setPending((current) =>
+        current.map((other) => (other.key === entry.key ? { ...other, failed: true } : other)),
+      );
+      return messageError;
     }
   };
   const retry = (entry: PendingBotMessage) => {
     setPending((current) => current.filter((other) => other !== entry));
-    void send(entry.text);
+    void send(entry.text, entry.attachments);
+  };
+  const cancelWaiting = async (message: ShownBotMessage) => {
+    const pendingEntry = message.pending;
+    if (pendingEntry) {
+      setPending((current) => current.filter((other) => other.key !== pendingEntry.key));
+    }
+    const serverMessageId = pendingEntry ? pendingEntry.messageId : message.id;
+    if (!serverMessageId) return;
+    setError(null);
+    try {
+      await forkRequest(environmentId, "/bots/chat/cancel", {
+        method: "POST",
+        body: { botId, messageId: serverMessageId },
+      });
+      await detail.refresh();
+    } catch (cause) {
+      setError(errorText(cause));
+    }
+  };
+  const stopTurn = async () => {
+    if (stopping) return;
+    setStopping(true);
+    setError(null);
+    try {
+      await forkRequest(environmentId, "/bots/stop", { method: "POST", body: { botId } });
+      await detail.refresh();
+    } catch (cause) {
+      setError(errorText(cause));
+    }
+    setStopping(false);
   };
 
   const setPaused = async (paused: boolean) => {
@@ -813,7 +877,28 @@ export function BotChat({
 
   // A citation links to a thread; here its source is a post in this chat.
   const revealOnCitationClick = (event: MouseEvent) => {
-    if (!revealCitedText(event.target)) return;
+    const handled = revealCitedText(event.target, {
+      onUnavailable: async (citation) => {
+        const result = await paging.loadAroundMessage(citation.messageId);
+        if (result.found) {
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          );
+          if (highlightCitationInDocument(citation)) return;
+        }
+        openPreviewInPanel({
+          id: `citation:${citation.messageId}:${citation.start}`,
+          previewKind: "citation",
+          title: "Cited excerpt",
+          subtitle: result.message
+            ? "From earlier in this chat"
+            : "Quoted from an earlier response",
+          body: citation.text,
+          ...(result.message ? { meta: formatTimestamp(result.message.createdAt) } : {}),
+        });
+      },
+    });
+    if (!handled) return;
     event.preventDefault();
     event.stopPropagation();
   };
@@ -829,7 +914,27 @@ export function BotChat({
   };
   const openChatFile = useStableCallback(openFileInPanel);
   const retryChatMessage = useStableCallback(retry);
+  const cancelChatMessage = useStableCallback((message: ShownBotMessage) => {
+    void cancelWaiting(message);
+  });
   const openChatThread = useStableCallback(openThread);
+  const openRoutineReport = useStableCallback(
+    (report: {
+      readonly id: string;
+      readonly title: string;
+      readonly meta: string;
+      readonly body: string;
+    }) => {
+      openPreviewInPanel({
+        id: report.id,
+        previewKind: "routine",
+        title: report.title,
+        meta: report.meta,
+        body: report.body,
+        markdown: true,
+      });
+    },
+  );
   const workThreadRef =
     workThreadId === null ? null : scopeThreadRef(environmentId, ThreadId.make(workThreadId));
 
@@ -872,7 +977,7 @@ export function BotChat({
 
   return (
     <>
-      <section className="flex min-w-72 flex-1 flex-col">
+      <section className={cn("flex flex-1 flex-col", wide ? "min-w-[420px]" : "min-w-0")}>
         <PaneHeader
           edge="list"
           className={cn(
@@ -904,151 +1009,188 @@ export function BotChat({
           {/* Inside the header, never a floating sibling: desktop drag regions ignore z-index. */}
           {data && workspaceOpen ? null : openPanelControls}
         </PaneHeader>
-        <AssistantSelectionToolbar
-          viewport={chatViewport}
-          // Citations name a thread; here it stands for the bot's chat, which owns the message ids.
-          threadRef={{ environmentId, threadId: ThreadId.make(botId) }}
-          onCite={(citation, sourceAnchor) =>
-            composerRef.current?.cite(citation, sourceAnchor) ?? false
-          }
-        />
-        {/* Reversed, so the newest message stays in view as messages arrive. */}
-        <div
-          ref={setChatViewport}
-          data-assistant-citation-viewport=""
-          className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col-reverse overflow-y-auto"
-          onClickCapture={revealOnCitationClick}
-        >
-          <div className="relative mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-6">
-            {beforeSeq !== null ? (
-              <div
-                ref={setChatStart}
-                aria-hidden="true"
-                className="pointer-events-none absolute top-0 h-px w-px"
-              />
-            ) : null}
-            {paging.loadingOlder || paging.olderFailed ? (
-              <div className="flex justify-center">
-                {paging.loadingOlder ? (
-                  <Spinner size="sm" tone="muted" />
-                ) : (
-                  <Button type="button" variant="ghost" size="sm" onClick={loadOlder}>
-                    Retry
-                  </Button>
-                )}
-              </div>
-            ) : null}
-            {data?.chat.length === 0 ? (
-              <p className="py-10 text-center text-sm text-muted-foreground">
-                Tell {data.bot.name} what it is responsible for.
-              </p>
-            ) : null}
-            <MarkdownThreadChipContext value={{ Chip: BotThreadLink, onOpen: openChatThread }}>
-              {groupBotChat(chat, "last").map((row) =>
-                row.kind === "handoff" || row.kind === "sent" ? (
-                  <BotInboxCard key={row.id} row={row} environmentId={environmentId} />
-                ) : row.kind === "event" ? (
-                  <BotCard
-                    key={row.id}
-                    icon={<InfoIcon className="size-3.5" />}
-                    title={row.text}
-                    meta={botCardTime(row.createdAt, row.createdAt)}
+        {data === null ? (
+          detail.error ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <BotsEmpty title="Bot could not load" description={detail.error.message}>
+                <Button size="sm" variant="outline" onClick={() => void detail.refresh()}>
+                  Retry
+                </Button>
+              </BotsEmpty>
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center justify-center">
+              <Spinner />
+            </div>
+          )
+        ) : (
+          <>
+            <AssistantSelectionToolbar
+              viewport={chatViewport}
+              // Citations name a thread; here it stands for the bot's chat, which owns the message ids.
+              threadRef={{ environmentId, threadId: ThreadId.make(botId) }}
+              onCite={(citation, sourceAnchor) =>
+                composerRef.current?.cite(citation, sourceAnchor) ?? false
+              }
+            />
+            {/* Reversed, so the newest message stays in view as messages arrive. */}
+            <div
+              ref={setChatViewport}
+              data-assistant-citation-viewport=""
+              className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col-reverse overflow-y-auto"
+              onClickCapture={revealOnCitationClick}
+            >
+              <div className="relative mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-4 px-4 py-6">
+                {beforeSeq !== null ? (
+                  <div
+                    ref={setChatStart}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 h-px w-px"
                   />
-                ) : row.kind === "routine" ? (
-                  <BotRoutineCard
-                    key={row.id}
-                    row={row}
-                    viewThread={viewThread}
+                ) : null}
+                {paging.loadingOlder || paging.olderFailed ? (
+                  <div className="flex justify-center">
+                    {paging.loadingOlder ? (
+                      <Spinner size="sm" tone="muted" />
+                    ) : (
+                      <Button type="button" variant="ghost" size="sm" onClick={loadOlder}>
+                        Retry
+                      </Button>
+                    )}
+                  </div>
+                ) : null}
+                {data.chat.length === 0 ? (
+                  <p className="py-10 text-center text-sm text-muted-foreground">
+                    Tell {data.bot.name} what it is responsible for.
+                  </p>
+                ) : null}
+                <MarkdownThreadChipContext value={{ Chip: BotThreadLink, onOpen: openChatThread }}>
+                  {groupBotChat(chat, "last").map((row) =>
+                    row.kind === "handoff" || row.kind === "sent" ? (
+                      <BotInboxCard key={row.id} row={row} environmentId={environmentId} />
+                    ) : row.kind === "event" ? (
+                      <BotCard
+                        key={row.id}
+                        icon={<InfoIcon className="size-3.5" />}
+                        title={row.text}
+                        meta={botCardTime(row.createdAt, row.createdAt)}
+                      />
+                    ) : row.kind === "routine" ? (
+                      <BotRoutineCard
+                        key={row.id}
+                        row={row}
+                        viewThread={viewThread}
+                        onOpenInPanel={openRoutineReport}
+                        environmentId={environmentId}
+                        botId={botId}
+                        workThreadId={workThreadId}
+                        cwd={cwd}
+                        onOpenFileInPanel={openChatFile}
+                      />
+                    ) : row.kind === "failure" ? (
+                      <BotCard
+                        key={row.id}
+                        icon={<CircleAlertIcon className="size-3.5 text-error-foreground" />}
+                        title={botFailureLabel(row.text, row.count)}
+                        meta={botCardTime(row.start, row.end)}
+                        headerActions={viewThread}
+                      />
+                    ) : (
+                      <Fragment key={row.message.id}>
+                        {row.timeBreak ? (
+                          <TimelineSystemDivider label={formatTimestamp(row.message.createdAt)} />
+                        ) : null}
+                        <ChatLine
+                          message={row.message}
+                          environmentId={environmentId}
+                          botId={botId}
+                          workThreadId={workThreadId}
+                          cwd={cwd}
+                          onOpenFileInPanel={openChatFile}
+                          onRetry={retryChatMessage}
+                          onCancel={cancelChatMessage}
+                        />
+                      </Fragment>
+                    ),
+                  )}
+                </MarkdownThreadChipContext>
+                {data.workingSince ? (
+                  <WorkingRow
+                    environmentId={environmentId}
+                    since={data.workingSince}
+                    botId={botId}
+                    data={data}
+                    onOpen={openChatThread}
+                  />
+                ) : null}
+              </div>
+            </div>
+            <div
+              // Same bottom gap and reading width as the thread composer, so both composers align.
+              className="mx-auto w-full max-w-(--chat-content-max-width) px-4 pb-4 sm:pb-5"
+              onClickCapture={revealOnCitationClick}
+            >
+              {data.questions.length > 0 ? (
+                <div className="mb-2">
+                  <ApprovalDock
                     environmentId={environmentId}
                     botId={botId}
-                    workThreadId={workThreadId}
-                    cwd={cwd}
-                    onOpenFileInPanel={openChatFile}
+                    questions={data.questions}
+                    onInspect={(question) => {
+                      const [what, ...rest] = question.text.split("\n\n");
+                      const details = rest.join("\n\n");
+                      openPreviewInPanel({
+                        id: `approval:${question.id}`,
+                        previewKind: "approval",
+                        title: "Approval details",
+                        subtitle: what ? `Wants to ${what}` : "Needs you",
+                        meta: `Lapses ${new Date(question.expiresAt).toLocaleString()}`,
+                        body: details || question.text,
+                      });
+                    }}
                   />
-                ) : row.kind === "failure" ? (
-                  <BotCard
-                    key={row.id}
-                    icon={<CircleAlertIcon className="size-3.5 text-error-foreground" />}
-                    title={botFailureLabel(row.text, row.count)}
-                    meta={botCardTime(row.start, row.end)}
-                    headerActions={viewThread}
-                  />
-                ) : (
-                  <Fragment key={row.message.id}>
-                    {row.timeBreak ? (
-                      <TimelineSystemDivider label={formatTimestamp(row.message.createdAt)} />
-                    ) : null}
-                    <ChatLine
-                      message={row.message}
-                      environmentId={environmentId}
-                      botId={botId}
-                      workThreadId={workThreadId}
-                      cwd={cwd}
-                      onOpenFileInPanel={openChatFile}
-                      onRetry={retryChatMessage}
-                    />
-                  </Fragment>
-                ),
-              )}
-            </MarkdownThreadChipContext>
-            {data?.questions.map((question) => (
-              <QuestionCard
-                key={question.id}
+                </div>
+              ) : null}
+              {data.bot.paused ? (
+                <div className="mb-2">
+                  <article
+                    aria-label="Paused. New messages and routines wait until you resume."
+                    className="flex min-w-0 items-center gap-2 rounded-xl bg-foreground/5 px-3 py-1.5 text-xs"
+                  >
+                    <PauseIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate font-medium">
+                      Paused. New messages and routines wait until you resume.
+                    </span>
+                    <button
+                      type="button"
+                      className={cn(PILL, "shrink-0")}
+                      onClick={() => void resumeFromChat()}
+                    >
+                      Resume
+                    </button>
+                  </article>
+                </div>
+              ) : null}
+              <BotComposer
+                ref={composerRef}
                 environmentId={environmentId}
                 botId={botId}
-                question={question}
+                placeholder={`Message ${data.bot.name}`}
+                status={error ? <span className="text-error-foreground">{error}</span> : null}
+                working={data.workingSince !== null}
+                stopping={stopping}
+                onStop={() => void stopTurn()}
+                onSend={send}
               />
-            ))}
-            {data?.workingSince ? (
-              <WorkingRow
-                environmentId={environmentId}
-                since={data.workingSince}
-                botId={botId}
-                data={data}
-                onOpen={openChatThread}
-              />
-            ) : null}
-          </div>
-        </div>
-        <div
-          // Same bottom gap as the thread composer, so both composers line up side by side.
-          className="mx-auto w-full max-w-3xl px-4 pb-4 sm:pb-5"
-          onClickCapture={revealOnCitationClick}
-        >
-          {data?.bot.paused ? (
-            <div className="mb-2">
-              <article
-                aria-label="Paused. New messages and routines wait until you resume."
-                className="flex min-w-0 items-center gap-2 rounded-xl bg-foreground/5 px-3 py-1.5 text-xs"
-              >
-                <PauseIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate font-medium">
-                  Paused. New messages and routines wait until you resume.
-                </span>
-                <button
-                  type="button"
-                  className={cn(PILL, "shrink-0")}
-                  onClick={() => void resumeFromChat()}
-                >
-                  Resume
-                </button>
-              </article>
             </div>
-          ) : null}
-          <BotComposer
-            ref={composerRef}
-            environmentId={environmentId}
-            botId={botId}
-            placeholder={data ? `Message ${data.bot.name}` : ""}
-            status={error ? <span className="text-error-foreground">{error}</span> : null}
-            onSend={send}
-          />
-        </div>
+          </>
+        )}
       </section>
       {data && workspaceOpen ? (
         <BotWorkspacePanel
           files={files}
           cwd={cwd}
+          memoryPath={profileData?.memory.path}
           name={data.bot.name}
           hasThread={workThreadId !== null}
           overlay={!wide}
@@ -1063,8 +1205,12 @@ export function BotChat({
               </IconAction>
             ) : null
           }
-          onCloseFile={(id) => {
-            if (files.close(id) === 0 && !wide && fileOpenedOverlay && files.threadTab === null) {
+          onCloseOverlay={() => {
+            setWorkspaceOpen(false);
+            setFileOpenedOverlay(false);
+          }}
+          onCloseDetail={() => {
+            if (!wide && fileOpenedOverlay) {
               setWorkspaceOpen(false);
               setFileOpenedOverlay(false);
             }
@@ -1077,6 +1223,14 @@ export function BotChat({
               botId={botId}
               detail={profileData}
               onOpenThread={openThread}
+              onOpenMemory={(name, title) => {
+                files.openMemory(name, title);
+                setWorkspaceOpen(true);
+              }}
+              onOpenSkill={(skillKind, folder, title) => {
+                files.openSkill(skillKind, folder, title);
+                setWorkspaceOpen(true);
+              }}
               doneShown={files.doneShown}
               onDoneShownChange={files.setDoneShown}
               profileControls={{
@@ -1168,7 +1322,21 @@ function botModelPresentation(
   return { entry, badge, label: badge ? `${modelLabel} · ${entry.displayName}` : modelLabel };
 }
 
-/** The bot at work, as the thread timeline's working row, with its latest step under it. */
+function mergeRecentActivities(
+  base: ReadonlyArray<BotActivity>,
+  pushed: ReadonlyArray<BotActivity>,
+): ReadonlyArray<BotActivity> {
+  const result: BotActivity[] = [];
+  for (const entry of [...base, ...pushed]) {
+    const key = `${entry.threadId}:${entry.text}`;
+    const existing = result.findIndex((item) => `${item.threadId}:${item.text}` === key);
+    if (existing !== -1) result.splice(existing, 1);
+    result.push(entry);
+  }
+  return result.slice(-5);
+}
+
+/** The bot at work: quiet single-line row showing the latest step; click expands recent 3–5 steps. */
 function WorkingRow({
   environmentId,
   since,
@@ -1182,13 +1350,18 @@ function WorkingRow({
   readonly data: BotChatView;
   readonly onOpen: OpenBotThread;
 }) {
-  // Pushed between reads; a newer read carries the line too, so it wins.
+  const [expanded, setExpanded] = useState(false);
   const [pushed, setPushed] = useState<{
     readonly read: BotChatView;
-    readonly activity: BotActivity;
-  } | null>(null);
-  const onActivity = useEffectEvent((activity: BotActivity) => setPushed({ read: data, activity }));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the server's live status line for this bot's turn
+    readonly items: ReadonlyArray<BotActivity>;
+  }>({ read: data, items: [] });
+  const onActivity = useEffectEvent((activity: BotActivity) =>
+    setPushed((previous) => {
+      const prior = previous.read === data ? previous.items : [];
+      return { read: data, items: mergeRecentActivities(prior, [activity]) };
+    }),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the server's live status lines for this bot's turn
   useEffect(
     () =>
       subscribeToForkEvents(environmentId, (event) => {
@@ -1207,47 +1380,115 @@ function WorkingRow({
       }),
     [environmentId, botId],
   );
-  const activity = pushed !== null && pushed.read === data ? pushed.activity : data.activity;
+  const baseSteps =
+    data.recentActivity && data.recentActivity.length > 0
+      ? data.recentActivity
+      : data.activity
+        ? [data.activity]
+        : [];
+  const steps = mergeRecentActivities(baseSteps, pushed.read === data ? pushed.items : []);
+  const latest = steps.at(-1) ?? null;
   const trigger = useSideThreadTrigger();
-  const ref =
-    activity === null ? null : scopeThreadRef(environmentId, ThreadId.make(activity.threadId));
+  const threadId = latest?.threadId ?? data.bot.workThreadId;
+  const ref = threadId === null ? null : scopeThreadRef(environmentId, ThreadId.make(threadId));
   const thread = useQuietThreadShell(ref);
   const project = useProject(
     thread === null ? null : scopeProjectRef(environmentId, thread.projectId),
   );
   const root = thread?.worktreePath ?? project?.workspaceRoot ?? undefined;
-  const step = activity === null ? null : botStep(activity.step, root);
+  const parsedSteps = steps.map((entry) => ({
+    entry,
+    step: botStep(entry.step, root),
+  }));
+  const latestParsed = parsedSteps.at(-1) ?? null;
+  const canExpand = parsedSteps.length > 0 || ref !== null;
+
   return (
-    <div className="flex min-w-0 flex-col gap-1 px-1 text-sm text-muted-foreground">
-      <span className="tabular-nums">
-        Working for{" "}
-        <span ref={tickTextContent(() => formatWorkingTimerNow(since, environmentId), true)} />
-      </span>
-      {activity && ref ? (
+    <div className="flex min-w-0 flex-col gap-1.5 px-1 text-sm text-muted-foreground">
+      {canExpand ? (
         <button
           type="button"
-          {...trigger((intent) => onOpen(ref, intent))}
-          // The negative margin keeps the icon in line with "Working for" while the hover has room.
-          className="group -mx-1.5 flex w-fit enabled:cursor-pointer max-w-[calc(100%+--spacing(3))] min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left text-xs transition-colors duration-120 outline-none enabled:hover:bg-foreground/5 enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+          className="group -mx-1.5 flex w-fit max-w-[calc(100%+--spacing(3))] min-w-0 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors duration-120 outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
           <WorkEntryIcon
-            name={step?.icon ?? "message-circle"}
-            className="size-3.5 shrink-0 opacity-70"
+            name={latestParsed?.step?.icon ?? "message-circle"}
+            className="size-3.5 shrink-0 text-info-foreground opacity-80"
           />
-          <span
-            // The full step only when the label is cut off, and only over the text itself.
-            onPointerEnter={(event) => {
-              const label = event.currentTarget;
-              label.title = label.scrollWidth > label.clientWidth ? (label.textContent ?? "") : "";
-            }}
-            className="min-w-0 truncate text-muted-foreground group-enabled:group-hover:text-foreground"
-          >
-            {step?.label ?? activity.text}
+          <span className="shrink-0 text-xs font-medium tabular-nums">
+            Working for{" "}
+            <span ref={tickTextContent(() => formatWorkingTimerNow(since, environmentId), true)} />
           </span>
-          <span className="hidden shrink-0 text-muted-foreground group-enabled:group-hover:inline">
-            Open thread
-          </span>
+          {latestParsed ? (
+            <>
+              <span aria-hidden className="text-muted-foreground/50">
+                ·
+              </span>
+              <span
+                onPointerEnter={(event) => {
+                  const label = event.currentTarget;
+                  label.title =
+                    label.scrollWidth > label.clientWidth ? (label.textContent ?? "") : "";
+                }}
+                className="min-w-0 truncate text-xs text-muted-foreground group-hover:text-foreground"
+              >
+                {latestParsed.step?.label ?? latestParsed.entry.text}
+              </span>
+            </>
+          ) : null}
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150",
+              expanded && "rotate-180",
+            )}
+          />
         </button>
+      ) : (
+        <span className="text-xs font-medium tabular-nums">
+          Working for{" "}
+          <span ref={tickTextContent(() => formatWorkingTimerNow(since, environmentId), true)} />
+        </span>
+      )}
+      {expanded && canExpand ? (
+        <div className={cn(SURFACE, "gap-1.5 py-2.5 text-xs")}>
+          {parsedSteps.length > 0 ? (
+            <ul className="flex flex-col gap-1">
+              {parsedSteps.map(({ entry, step }, index) => (
+                <li
+                  key={`${entry.threadId}:${entry.text}`}
+                  className="flex min-w-0 items-center gap-2 text-muted-foreground"
+                >
+                  <WorkEntryIcon
+                    name={step?.icon ?? "message-circle"}
+                    className="size-3.5 shrink-0 opacity-70"
+                  />
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 truncate",
+                      index === parsedSteps.length - 1 && "text-foreground",
+                    )}
+                  >
+                    {step?.label ?? entry.text}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {ref ? (
+            <div className="flex pt-0.5">
+              <button
+                type="button"
+                {...trigger((intent) => onOpen(ref, intent))}
+                className={cn(INLINE_ACTION, "inline-flex items-center gap-1 text-xs")}
+              >
+                <ExternalLinkIcon aria-hidden className="size-3" />
+                Open thread
+              </button>
+            </div>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );
@@ -1267,9 +1508,11 @@ type BotReplyProps = {
 /** Drawn as a thread's timeline draws its messages, so the two read the same. */
 function ChatLine({
   onRetry,
+  onCancel,
   ...props
 }: Omit<BotReplyProps, "showMeta"> & {
   readonly onRetry: (entry: PendingBotMessage) => void;
+  readonly onCancel: (message: ShownBotMessage) => void;
 }) {
   const { message, environmentId, cwd, onOpenFileInPanel } = props;
   if (message.role === "user") {
@@ -1308,14 +1551,35 @@ function ChatLine({
           ) : null}
         </div>
         {pending?.failed ? (
-          <span className="flex items-center gap-1 pe-1 text-xs text-error-foreground">
-            Not sent
-            <Button size="xs" variant="ghost" onClick={() => onRetry(pending)}>
+          <span className="flex items-center gap-1.5 pe-1 text-xs text-error-foreground">
+            <span>Not sent</span>
+            <span aria-hidden className="text-muted-foreground/60">
+              ·
+            </span>
+            <button
+              type="button"
+              onClick={() => onRetry(pending)}
+              className="cursor-pointer font-medium text-foreground hover:opacity-80"
+            >
               Retry
-            </Button>
+            </button>
+            <span aria-hidden className="text-muted-foreground/60">
+              ·
+            </span>
+            <button type="button" onClick={() => onCancel(message)} className={INLINE_ACTION}>
+              Cancel
+            </button>
           </span>
         ) : waiting ? (
-          <span className="pe-1 text-xs text-muted-foreground">Waiting for the bot</span>
+          <span className="flex items-center gap-1.5 pe-1 text-xs text-muted-foreground">
+            <span>Waiting for the bot</span>
+            <span aria-hidden className="text-muted-foreground/60">
+              ·
+            </span>
+            <button type="button" onClick={() => onCancel(message)} className={INLINE_ACTION}>
+              Cancel
+            </button>
+          </span>
         ) : (
           <MessageMeta text={message.text} createdAt={message.createdAt} />
         )}
@@ -1568,6 +1832,8 @@ function WorkspaceContent({
   botId,
   detail,
   onOpenThread,
+  onOpenMemory,
+  onOpenSkill,
   doneShown,
   onDoneShownChange,
   profileControls,
@@ -1577,13 +1843,18 @@ function WorkspaceContent({
   readonly botId: string;
   readonly detail: BotWorkspace;
   readonly onOpenThread: OpenBotThread;
+  readonly onOpenMemory: (name: string, title: string) => void;
+  readonly onOpenSkill: (
+    skillKind: "skill" | "shared-skill",
+    folder: string,
+    title: string,
+  ) => void;
   readonly doneShown: boolean;
   readonly onDoneShownChange: (shown: boolean) => void;
   readonly profileControls: BotProfileControls;
 }) {
   const { threads, memory, instructions } = detail;
   const [error, setError] = useState<string | null>(null);
-  const [openFile, setOpenFile] = useState<OpenFile | null>(null);
   // One action at a time: a second click while one runs would fire it twice.
   const [pending, setPending] = useState<string | null>(null);
   const post = async (key: string, path: string, body: Record<string, unknown>) => {
@@ -1612,196 +1883,243 @@ function WorkspaceContent({
         )
       : emptyWorkspaceThreadStates,
   );
-  const { active, routines, done } = partitionBotWorkspace(detail, liveStates);
+  const { needsYou, ready, working, routines, done } = partitionBotWorkspace(detail, liveStates);
   const reopen = (itemId: number) => void post(`item:${itemId}`, "/bots/item/reopen", { itemId });
+  const settleItem = (itemId: number) =>
+    void post(`settle:${itemId}`, "/bots/item/done", { itemId });
+  const settleThread = (threadId: string) =>
+    void post(`settle-thread:${threadId}`, "/bots/thread/settle", { threadId });
   const cardProps = {
     environmentId,
     liveStates,
     onOpen: onOpenThread,
     onReopen: reopen,
+    onSettleItem: settleItem,
+    onSettleThread: settleThread,
     busy: pending !== null,
   };
+  const hasActiveWork = needsYou.length > 0 || ready.length > 0 || working.length > 0;
 
   return (
-    <>
-      <div className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col gap-5 overflow-y-auto py-4">
-        {error ? <p className="px-3 text-xs text-error-foreground">{error}</p> : null}
-        {view === "work" ? (
-          <>
-            {active.length > 0 ? (
-              <WorkspaceSection title="Active">
-                <div className="flex flex-col gap-2.5">
-                  {active.map((card) => (
-                    <WorkspaceCard key={cardKey(card)} card={card} {...cardProps} />
-                  ))}
-                </div>
-              </WorkspaceSection>
-            ) : (
-              <WorkspaceSection title="Active" card>
-                <p className="text-xs text-muted-foreground">Nothing active.</p>
-              </WorkspaceSection>
-            )}
-            <WorkspaceSection title="Routines" card>
-              {routines.length === 0 ? (
-                <p className="text-xs text-muted-foreground">Ask in chat to set a routine.</p>
+    <div className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col gap-5 overflow-y-auto py-4">
+      {error ? <p className="px-3 text-xs text-error-foreground">{error}</p> : null}
+      {view === "work" ? (
+        <>
+          {!hasActiveWork ? (
+            <WorkspaceSection title="Active" card>
+              <p className="text-xs text-muted-foreground">Nothing active.</p>
+            </WorkspaceSection>
+          ) : (
+            <>
+              {needsYou.length > 0 ? (
+                <WorkspaceSection title="Needs you">
+                  <div className="flex flex-col gap-2.5">
+                    {needsYou.map((card) => (
+                      <WorkspaceCard
+                        key={cardKey(card)}
+                        card={card}
+                        sectionKind="needs-you"
+                        {...cardProps}
+                      />
+                    ))}
+                  </div>
+                </WorkspaceSection>
               ) : null}
-              {routines.map(({ routine, threads }) => {
-                const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
-                return (
-                  <div key={routine.id} className="flex flex-col gap-0.5">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm">{routine.title}</div>
-                        <div className="truncate text-xs text-muted-foreground">
-                          {botScheduleLabel(routine.schedule)}
-                          {next ? ` · next ${next}` : ""}
-                        </div>
+              {ready.length > 0 ? (
+                <WorkspaceSection title="Ready">
+                  <div className="flex flex-col gap-2.5">
+                    {ready.map((card) => (
+                      <WorkspaceCard
+                        key={cardKey(card)}
+                        card={card}
+                        sectionKind="ready"
+                        {...cardProps}
+                      />
+                    ))}
+                  </div>
+                </WorkspaceSection>
+              ) : null}
+              {working.length > 0 ? (
+                <WorkspaceSection title="Working">
+                  <div className="flex flex-col gap-2.5">
+                    {working.map((card) => (
+                      <WorkspaceCard
+                        key={cardKey(card)}
+                        card={card}
+                        sectionKind="working"
+                        {...cardProps}
+                      />
+                    ))}
+                  </div>
+                </WorkspaceSection>
+              ) : null}
+            </>
+          )}
+          <WorkspaceSection title="Routines" card>
+            {routines.length === 0 ? (
+              <p className="text-xs text-muted-foreground">Ask in chat to set a routine.</p>
+            ) : null}
+            {routines.map(({ routine, threads }) => {
+              const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
+              return (
+                <div key={routine.id} className="flex flex-col gap-0.5">
+                  <div className="group/routine flex min-w-0 items-center gap-2 rounded-lg px-1 py-0.5 transition-colors duration-120 hover:bg-foreground/5">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm">{routine.title}</div>
+                      <div className="truncate text-xs text-muted-foreground">
+                        {botScheduleLabel(routine.schedule)}
                       </div>
-                      <span className="flex">
-                        <IconAction
-                          label="Run now"
-                          disabled={pending !== null}
-                          onClick={() => runNow(routine.id)}
-                        >
-                          <PlayIcon />
-                        </IconAction>
-                        <IconAction
-                          label="Delete routine"
-                          disabled={pending !== null}
+                    </div>
+                    <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end text-xs">
+                      <span className="col-start-1 row-start-1 text-muted-foreground/70 tabular-nums group-focus-within/routine:invisible group-hover/routine:invisible pointer-coarse:invisible">
+                        {next || "Scheduled"}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={pending !== null}
+                        onClick={() => runNow(routine.id)}
+                        className={cn(
+                          PILL,
+                          "col-start-1 row-start-1 -my-0.5 opacity-0 group-hover/routine:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+                        )}
+                      >
+                        Run now
+                      </button>
+                    </span>
+                    <Menu>
+                      <MenuTrigger
+                        render={
+                          <Button
+                            size="icon-xs"
+                            variant="ghost-muted"
+                            aria-label={`Actions for ${routine.title}`}
+                            title={`Actions for ${routine.title}`}
+                            disabled={pending !== null}
+                          />
+                        }
+                      >
+                        <MoreHorizontalIcon />
+                      </MenuTrigger>
+                      <MenuPopup align="end">
+                        <MenuItem onClick={() => runNow(routine.id)}>
+                          <PlayIcon className="size-3.5" />
+                          Run now
+                        </MenuItem>
+                        <MenuItem
+                          variant="destructive"
                           onClick={() => void removeRoutine(routine.id, routine.title)}
                         >
-                          <Trash2Icon />
-                        </IconAction>
-                      </span>
-                    </div>
-                    {threads.length > 0 ? (
-                      <div className="-mx-2.5 flex flex-col">
-                        {threads.map((thread) => (
-                          <ThreadLink
-                            key={thread.threadId}
-                            thread={thread}
-                            liveState={liveStates.get(thread.threadId)}
-                            {...cardProps}
-                          />
-                        ))}
-                      </div>
-                    ) : null}
+                          <Trash2Icon className="size-3.5" />
+                          Delete routine
+                        </MenuItem>
+                      </MenuPopup>
+                    </Menu>
                   </div>
-                );
-              })}
+                  {threads.length > 0 ? (
+                    <div className="-mx-2.5 flex flex-col">
+                      {threads.map((thread) => (
+                        <ThreadLink
+                          key={thread.threadId}
+                          thread={thread}
+                          liveState={liveStates.get(thread.threadId)}
+                          {...cardProps}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </WorkspaceSection>
+          {done.length > 0 ? (
+            <WorkspaceSection
+              title="Done"
+              count={done.length}
+              collapsed={!doneShown}
+              onCollapsedChange={(collapsed) => onDoneShownChange(!collapsed)}
+            >
+              <DoneGroups cards={done} actions={cardProps} />
             </WorkspaceSection>
-            {done.length > 0 ? (
-              <WorkspaceSection
-                title="Done"
-                count={done.length}
-                collapsed={!doneShown}
-                onCollapsedChange={(collapsed) => onDoneShownChange(!collapsed)}
-              >
-                <DoneGroups cards={done} actions={cardProps} />
-              </WorkspaceSection>
-            ) : null}
-          </>
-        ) : (
-          <BotProfile environmentId={environmentId} detail={detail} controls={profileControls}>
-            <InstructionsEditor
-              key={botId}
-              environmentId={environmentId}
-              botId={botId}
-              instructions={instructions}
-            />
-            {memory.fileCount > 0 || memory.threadId != null ? (
-              <WorkspaceSection title="Memory">
-                <div className={CARD}>
-                  {memory.fileCount > 0 ? (
-                    <button
-                      type="button"
-                      className={cn(
-                        CARD_ROW,
-                        "w-full cursor-pointer text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                      )}
-                      onClick={() =>
-                        setOpenFile({ kind: "memory", name: BOT_MEMORY_INDEX, title: "Memory" })
-                      }
-                    >
-                      <FileTextIcon
-                        aria-hidden
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                      />
-                      <span className="min-w-0">
-                        <span className="block text-sm">Memory</span>
-                        <span className="block text-xs text-muted-foreground">
-                          {memory.fileCount} {memory.fileCount === 1 ? "file" : "files"}
-                          {memory.updatedAt === null
-                            ? null
-                            : ` · updated ${shortSince(memory.updatedAt)}`}
+          ) : null}
+        </>
+      ) : (
+        <BotProfile environmentId={environmentId} detail={detail} controls={profileControls}>
+          <InstructionsEditor
+            key={botId}
+            environmentId={environmentId}
+            botId={botId}
+            instructions={instructions}
+          />
+          {memory.fileCount > 0 || memory.threadId != null ? (
+            <WorkspaceSection title="Memory">
+              <div className={CARD}>
+                {memory.fileCount > 0 ? (
+                  <button
+                    type="button"
+                    className={cn(
+                      CARD_ROW,
+                      "w-full cursor-pointer text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    )}
+                    onClick={() => onOpenMemory(BOT_MEMORY_INDEX, "Memory")}
+                  >
+                    <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0">
+                      <span className="block text-sm">Memory</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {memory.fileCount} {memory.fileCount === 1 ? "file" : "files"}
+                        {memory.updatedAt === null
+                          ? null
+                          : ` · updated ${shortSince(memory.updatedAt)}`}
+                      </span>
+                    </span>
+                  </button>
+                ) : null}
+                {memory.threadId != null ? (
+                  <MemoryThreadLink
+                    environmentId={environmentId}
+                    threadId={memory.threadId}
+                    lastRun={memory.lastRun}
+                    onOpen={onOpenThread}
+                  />
+                ) : null}
+              </div>
+            </WorkspaceSection>
+          ) : null}
+          {detail.skills.length > 0 ? (
+            <WorkspaceSection title="Skills">
+              <div className={CARD}>
+                {detail.skills.map((skill) => (
+                  <button
+                    key={skill.path}
+                    type="button"
+                    onClick={() =>
+                      onOpenSkill(skill.shared ? "shared-skill" : "skill", skill.folder, skill.name)
+                    }
+                    className={cn(
+                      CARD_ROW,
+                      "w-full cursor-pointer text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    )}
+                  >
+                    <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm">{skill.name}</span>
+                      {skill.description ? (
+                        <span className="line-clamp-2 text-xs text-muted-foreground">
+                          {skill.description}
                         </span>
-                      </span>
-                    </button>
-                  ) : null}
-                  {memory.threadId != null ? (
-                    <MemoryThreadLink
-                      environmentId={environmentId}
-                      threadId={memory.threadId}
-                      lastRun={memory.lastRun}
-                      onOpen={onOpenThread}
-                    />
-                  ) : null}
-                </div>
-              </WorkspaceSection>
-            ) : null}
-            {detail.skills.length > 0 ? (
-              <WorkspaceSection title="Skills">
-                <div className={CARD}>
-                  {detail.skills.map((skill) => (
-                    <button
-                      key={skill.path}
-                      type="button"
-                      onClick={() =>
-                        setOpenFile({
-                          kind: skill.shared ? "shared-skill" : "skill",
-                          name: skill.folder,
-                          title: skill.name,
-                        })
-                      }
-                      className={cn(
-                        CARD_ROW,
-                        "w-full cursor-pointer text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                      )}
-                    >
-                      <FileTextIcon
-                        aria-hidden
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm">{skill.name}</span>
-                        {skill.description ? (
-                          <span className="line-clamp-2 text-xs text-muted-foreground">
-                            {skill.description}
-                          </span>
-                        ) : null}
-                      </span>
-                      {skill.shared ? (
-                        <span className="shrink-0 text-xs text-muted-foreground/70">shared</span>
                       ) : null}
-                    </button>
-                  ))}
-                </div>
-              </WorkspaceSection>
-            ) : null}
-          </BotProfile>
-        )}
-      </div>
-      {openFile !== null ? (
-        <WorkspaceFileDialog
-          environmentId={environmentId}
-          botId={botId}
-          file={openFile}
-          memoryPath={memory.path}
-          onOpenMemoryEntry={(name) => setOpenFile({ kind: "memory", name, title: name })}
-          onClose={() => setOpenFile(null)}
-        />
-      ) : null}
-    </>
+                    </span>
+                    {skill.shared ? (
+                      <span className="shrink-0 text-xs text-muted-foreground/70">shared</span>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+            </WorkspaceSection>
+          ) : null}
+        </BotProfile>
+      )}
+    </div>
   );
 }
 
@@ -2050,97 +2368,35 @@ function ConnectorSummary({
   );
 }
 
-interface OpenFile {
-  readonly kind: BotWorkspaceFileKind;
-  /** The memory file's name, or the skill's folder. */
-  readonly name: string;
-  readonly title: string;
-}
-
-function WorkspaceFileDialog({
+/** Sticky single-card stepper for pending approvals anchored directly above BotComposer. */
+function ApprovalDock({
   environmentId,
   botId,
-  file,
-  memoryPath,
-  onOpenMemoryEntry,
-  onClose,
+  questions,
+  onInspect,
 }: {
   readonly environmentId: EnvironmentId;
   readonly botId: string;
-  readonly file: OpenFile;
-  readonly memoryPath: string;
-  readonly onOpenMemoryEntry: (name: string) => void;
-  readonly onClose: () => void;
+  readonly questions: ReadonlyArray<BotQuestion>;
+  readonly onInspect: (question: BotQuestion) => void;
 }) {
-  const name = file.kind === "memory" ? file.name : "SKILL.md";
-  const isMemoryIndex = file.kind === "memory" && file.name === BOT_MEMORY_INDEX;
-  const resource = useForkResource<{ name: string; text: string }>(
-    environmentId,
-    botWorkspaceFilePath(botId, file.kind, file.name),
-    (event) => invalidatesBot(event, botId, "profile"),
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [error, setError] = useState<{ readonly questionId: number; readonly text: string } | null>(
+    null,
   );
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogPopup className="sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{file.title}</DialogTitle>
-        </DialogHeader>
-        <DialogPanel>
-          {resource.data ? (
-            /\.md$/i.test(name) ? (
-              <ChatMarkdown
-                text={
-                  isMemoryIndex
-                    ? botMemoryIndexBody(resource.data.text)
-                    : maskMarkdownFrontmatter(resource.data.text)
-                }
-                cwd={isMemoryIndex ? memoryPath : undefined}
-                onOpenFileInPanel={
-                  isMemoryIndex
-                    ? (path) => {
-                        const entry = botMemoryEntryName(
-                          workspaceRelativeFilePath(path, memoryPath) ?? path,
-                        );
-                        if (entry !== null) onOpenMemoryEntry(entry);
-                      }
-                    : undefined
-                }
-                className="text-sm"
-              />
-            ) : (
-              <pre className="text-xs whitespace-pre-wrap wrap-anywhere">{resource.data.text}</pre>
-            )
-          ) : resource.error ? (
-            <p className="text-sm text-error-foreground">{resource.error.message}</p>
-          ) : (
-            <Spinner />
-          )}
-        </DialogPanel>
-      </DialogPopup>
-    </Dialog>
+  const index = Math.max(
+    0,
+    selectedId === null ? 0 : questions.findIndex((candidate) => candidate.id === selectedId),
   );
-}
-
-function QuestionCard({
-  environmentId,
-  botId,
-  question,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly botId: string;
-  readonly question: BotQuestion;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const question = questions[index] ?? questions[0];
+  if (!question) return null;
+  const total = questions.length;
+  const busy = busyId === question.id;
   const [what, ...rest] = question.text.split("\n\n");
   const details = rest.join("\n\n");
   const answer = async (approve: boolean, settle = false) => {
-    setBusy(true);
+    setBusyId(question.id);
     setError(null);
     try {
       const outcome = await forkRequest<BotQuestionAnswer>(environmentId, "/bots/question/answer", {
@@ -2149,18 +2405,82 @@ function QuestionCard({
       });
       if (outcome?.ok === false) toastManager.add({ type: "error", title: outcome.output });
     } catch (cause) {
-      setError(errorText(cause));
-      setBusy(false);
+      setError({ questionId: question.id, text: errorText(cause) });
+      setBusyId(null);
     }
   };
+  const stepTo = (nextIndex: number) => {
+    const wrapped = (nextIndex + total) % total;
+    const next = questions[wrapped];
+    if (next) setSelectedId(next.id);
+  };
   return (
-    <BotCard
-      icon={<MessageSquareWarningIcon className="size-3.5" />}
-      title="Needs you"
-      meta={`Lapses ${new Date(question.expiresAt).toLocaleString()}`}
-      footerActions={
-        <>
+    <article
+      aria-label="Needs you"
+      data-bot-approval-dock=""
+      className={cn(SURFACE, "max-h-56 overflow-hidden")}
+    >
+      <header className="flex min-w-0 shrink-0 items-center gap-2 text-xs">
+        <MessageSquareWarningIcon
+          aria-hidden
+          className="size-3.5 shrink-0 text-warning-foreground"
+        />
+        <span className="text-2xs font-medium text-muted-foreground">Needs you</span>
+        {total > 1 ? (
+          <div className="flex items-center gap-0.5 text-2xs text-muted-foreground tabular-nums">
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label="Previous approval"
+              onClick={() => stepTo(index - 1)}
+            >
+              <ChevronLeftIcon />
+            </Button>
+            <span>
+              {index + 1} / {total}
+            </span>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label="Next approval"
+              onClick={() => stepTo(index + 1)}
+            >
+              <ChevronRightIcon />
+            </Button>
+          </div>
+        ) : null}
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onInspect(question)}
+            className={cn(INLINE_ACTION, "text-xs")}
+          >
+            Inspect
+          </button>
+        </div>
+      </header>
+      <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
+        <p className="shrink-0 text-sm">
+          Wants to <strong className="font-medium">{what}</strong>
+        </p>
+        {details ? (
+          <pre className="min-h-0 flex-1 overflow-y-auto text-xs whitespace-pre-wrap wrap-anywhere text-muted-foreground">
+            {details}
+          </pre>
+        ) : null}
+        {error?.questionId === question.id ? (
+          <p className="shrink-0 text-xs text-error-foreground">{error.text}</p>
+        ) : null}
+      </div>
+      <footer className="flex min-w-0 shrink-0 items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground/70 tabular-nums">
+          Lapses {new Date(question.expiresAt).toLocaleString()}
+        </span>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <Button
+            type="button"
             size="xs"
             variant="ghost-muted"
             disabled={busy}
@@ -2168,27 +2488,33 @@ function QuestionCard({
           >
             Decline
           </Button>
-          <Button size="xs" disabled={busy} onClick={() => void answer(true)}>
-            Approve
-          </Button>
           {question.canSettle ? (
-            <Button size="xs" disabled={busy} onClick={() => void answer(true, true)}>
-              Approve and settle
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void answer(true)}
+                className={cn(PILL, "inline-flex h-6 items-center px-2.5")}
+              >
+                Approve
+              </button>
+              <Button
+                type="button"
+                size="xs"
+                disabled={busy}
+                onClick={() => void answer(true, true)}
+              >
+                Approve and settle
+              </Button>
+            </>
+          ) : (
+            <Button type="button" size="xs" disabled={busy} onClick={() => void answer(true)}>
+              Approve
             </Button>
-          ) : null}
-        </>
-      }
-    >
-      <p className="text-sm">
-        Wants to <strong className="font-medium">{what}</strong>
-      </p>
-      {details ? (
-        <pre className="max-h-48 overflow-y-auto text-xs whitespace-pre-wrap wrap-anywhere text-muted-foreground">
-          {details}
-        </pre>
-      ) : null}
-      {error ? <p className="text-xs text-error-foreground">{error}</p> : null}
-    </BotCard>
+          )}
+        </div>
+      </footer>
+    </article>
   );
 }
 
@@ -2652,8 +2978,34 @@ type CardActions = {
   readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
   readonly onOpen: OpenBotThread;
   readonly onReopen: (itemId: number) => void;
+  readonly onSettleItem: (itemId: number) => void;
+  readonly onSettleThread: (threadId: string) => void;
   readonly busy: boolean;
 };
+
+type WorkSectionKind = "needs-you" | "ready" | "working" | "done";
+
+function AttentionBadge({ kind }: { readonly kind: BotWorkspaceAttentionKind | undefined }) {
+  if (kind === "input") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-current/10 px-1 text-xs leading-none font-medium sm:h-4 sm:text-3xs",
+          SIDEBAR_STATUS.input.className,
+        )}
+      >
+        <span aria-hidden className="size-1.5 rounded-full bg-current" />
+        Input
+      </span>
+    );
+  }
+  return (
+    <Badge size="sm" variant="warning">
+      <span aria-hidden className="size-1.5 rounded-full bg-current" />
+      {kind === "approval" ? "Approval" : BOT_WORKSPACE_ITEM_LABELS["needs-you"]}
+    </Badge>
+  );
+}
 
 function DoneGroups({
   cards,
@@ -2685,7 +3037,7 @@ function DoneGroup({
       <h4 className="px-3.5 text-xs font-medium text-muted-foreground">{group.title}</h4>
       <div className="flex flex-col gap-2.5">
         {shown.map((card) => (
-          <WorkspaceCard key={cardKey(card)} card={card} {...actions} />
+          <WorkspaceCard key={cardKey(card)} card={card} sectionKind="done" {...actions} />
         ))}
       </div>
       {toggle}
@@ -2696,10 +3048,17 @@ function DoneGroup({
 /** One piece of work: an item with the threads it ran, or a thread of no item on its own. */
 function WorkspaceCard({
   card,
+  sectionKind,
   onReopen,
+  onSettleItem,
+  onSettleThread,
   ...rest
-}: CardActions & { readonly card: BotWorkspaceCard }) {
+}: CardActions & {
+  readonly card: BotWorkspaceCard;
+  readonly sectionKind: WorkSectionKind;
+}) {
   if (card.kind === "thread") {
+    const settleable = sectionKind === "ready" && card.thread.settled !== true;
     return (
       <div className={CARD}>
         {card.routineTitle === undefined ? null : (
@@ -2708,14 +3067,22 @@ function WorkspaceCard({
         <ThreadLink
           thread={card.thread}
           liveState={rest.liveStates.get(card.thread.threadId)}
+          onSettle={settleable ? () => onSettleThread(card.thread.threadId) : undefined}
           {...rest}
         />
       </div>
     );
   }
-  const { item, status, threads } = card;
+  const { item, status, attentionKind, threads } = card;
   const settled = item.status === "done" || item.setAside;
   const reopenable = settled && canReopenBotItem(item);
+  const settleable = sectionKind === "ready" && !settled;
+  const actionLabel = reopenable ? "Reopen" : settleable ? "Settle" : null;
+  const onAction = reopenable
+    ? () => onReopen(item.id)
+    : settleable
+      ? () => onSettleItem(item.id)
+      : undefined;
   return (
     <div className={CARD}>
       <div className="group/item flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm">
@@ -2728,21 +3095,13 @@ function WorkspaceCard({
           {item.title}
         </span>
         {status === "needs-you" ? (
-          <Badge size="sm" variant="warning">
-            <span aria-hidden className="size-1.5 rounded-full bg-current" />
-            {BOT_WORKSPACE_ITEM_LABELS[status]}
-          </Badge>
-        ) : status ? (
-          <span
-            className={cn(
-              "shrink-0 text-xs",
-              status === "in-progress" ? "text-info-foreground" : "text-muted-foreground",
-            )}
-          >
-            {BOT_WORKSPACE_ITEM_LABELS[status]}
+          <AttentionBadge kind={attentionKind} />
+        ) : status === "waiting" ? (
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {BOT_WORKSPACE_ITEM_LABELS.waiting}
           </span>
         ) : null}
-        {/* Both share one cell, so the row keeps its width when Reopen replaces the time. */}
+        {/* Both share one cell, so the row keeps its width when Settle/Reopen replaces the time. */}
         <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end text-xs">
           <span
             className={cn(
@@ -2750,23 +3109,23 @@ function WorkspaceCard({
               item.setAside && item.status !== "done"
                 ? "text-muted-foreground"
                 : "text-muted-foreground/70",
-              reopenable &&
+              actionLabel !== null &&
                 "group-focus-within/item:invisible group-hover/item:invisible pointer-coarse:invisible",
             )}
           >
             {item.setAside && item.status !== "done" ? "Set aside" : shortSince(item.updatedAt)}
           </span>
-          {reopenable ? (
+          {actionLabel !== null && onAction ? (
             <button
               type="button"
               disabled={rest.busy}
-              onClick={() => onReopen(item.id)}
+              onClick={onAction}
               className={cn(
                 PILL,
                 "col-start-1 row-start-1 -my-0.5 opacity-0 group-hover/item:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
               )}
             >
-              Reopen
+              {actionLabel}
             </button>
           ) : null}
         </span>
@@ -2857,11 +3216,15 @@ function ThreadLink({
   liveState,
   environmentId,
   onOpen,
+  onSettle,
+  busy,
 }: {
   readonly thread: BotWorkspace["threads"][number];
   readonly liveState: BotWorkspaceThreadLiveState | undefined;
   readonly environmentId: EnvironmentId;
   readonly onOpen: OpenBotThread;
+  readonly onSettle?: (() => void) | undefined;
+  readonly busy?: boolean;
 }) {
   const trigger = useSideThreadTrigger();
   const ref = scopeThreadRef(environmentId, ThreadId.make(thread.threadId));
@@ -2873,7 +3236,7 @@ function ThreadLink({
   const { icon: Icon, className, label } = THREAD_STATUS[state];
   const startedAt = active ? liveState?.startedAt : null;
   return (
-    <div className={cn(CARD_ROW, "text-xs")}>
+    <div className={cn(CARD_ROW, "group/row text-xs")}>
       <Icon aria-hidden className={cn("size-3.5 shrink-0", className)} />
       <Tooltip>
         <TooltipTrigger
@@ -2893,12 +3256,33 @@ function ThreadLink({
         </TooltipTrigger>
         <TooltipPopup side="top">Wakes the bot {FOLLOW_LABELS[thread.follow]}</TooltipPopup>
       </Tooltip>
-      <span className="shrink-0 text-muted-foreground/70 tabular-nums">
-        {startedAt ? (
-          <ThreadRunDuration startedAt={startedAt} environmentId={environmentId} />
-        ) : (
-          shortSince(thread.createdAt)
-        )}
+      <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end text-xs">
+        <span
+          className={cn(
+            "col-start-1 row-start-1 text-muted-foreground/70 tabular-nums",
+            onSettle &&
+              "group-focus-within/row:invisible group-hover/row:invisible pointer-coarse:invisible",
+          )}
+        >
+          {startedAt ? (
+            <ThreadRunDuration startedAt={startedAt} environmentId={environmentId} />
+          ) : (
+            shortSince(thread.createdAt)
+          )}
+        </span>
+        {onSettle ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onSettle}
+            className={cn(
+              PILL,
+              "col-start-1 row-start-1 -my-0.5 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+            )}
+          >
+            Settle
+          </button>
+        ) : null}
       </span>
     </div>
   );

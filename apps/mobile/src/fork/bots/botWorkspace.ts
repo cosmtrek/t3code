@@ -30,6 +30,9 @@ export function botWorkspaceErrorInSection(
   switch (type) {
     case "reopen":
       return tab === "work" && view.done.length > 0;
+    case "settle-item":
+    case "settle-thread":
+      return tab === "work" && view.ready.length > 0;
     case "run":
     case "remove":
       return tab === "work" && view.routines.length > 0;
@@ -43,7 +46,9 @@ export function invalidatesBotWorkspace(event: ForkEvent, botId: string) {
 export type BotWorkspaceAction =
   | { readonly type: "run"; readonly routineId: number }
   | { readonly type: "remove"; readonly routineId: number }
-  | { readonly type: "reopen"; readonly itemId: number };
+  | { readonly type: "reopen"; readonly itemId: number }
+  | { readonly type: "settle-item"; readonly itemId: number }
+  | { readonly type: "settle-thread"; readonly threadId: string };
 
 export async function runBotWorkspaceAction(input: {
   readonly lock: { pending: boolean };
@@ -69,6 +74,12 @@ export async function runBotWorkspaceAction(input: {
         break;
       case "reopen":
         await post("/bots/item/reopen", { botId, itemId: action.itemId });
+        break;
+      case "settle-item":
+        await post("/bots/item/done", { botId, itemId: action.itemId });
+        break;
+      case "settle-thread":
+        await post("/bots/thread/settle", { botId, threadId: action.threadId });
         break;
     }
   } catch (cause) {

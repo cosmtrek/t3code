@@ -84,6 +84,8 @@ export class BotRuntime extends Context.Service<
     readonly ownedThreads: Map<string, string>;
     /** By bot: the latest line its work thread or a thread it follows `now` showed, in memory only. */
     readonly activity: Map<string, Activity>;
+    /** By bot: up to 5 recent distinct activity steps for the current working span, newest last. */
+    readonly recentActivity: Map<string, ReadonlyArray<Activity>>;
     readonly publish: (botId: string, scope?: BotScope) => void;
     readonly publishActivity: (botId: string, activity: Activity) => void;
     readonly subscribe: (listener: (event: BotEvent) => void) => () => void;
@@ -227,6 +229,7 @@ const make = Effect.gen(function* () {
   const scheduleMemory = makeMemoryScheduler(scope);
   const listeners = new Set<(event: BotEvent) => void>();
   const activity = new Map<string, Activity>();
+  const recentActivity = new Map<string, ReadonlyArray<Activity>>();
   let cliWritten = false;
 
   return {
@@ -266,12 +269,17 @@ const make = Effect.gen(function* () {
     workThreads,
     ownedThreads,
     activity,
+    recentActivity,
     publish: (botId, scope) => {
       const event = { type: "bots" as const, botId, ...(scope === undefined ? {} : { scope }) };
       for (const listener of listeners) listener(event);
     },
     publishActivity: (botId, latest) => {
       activity.set(botId, latest);
+      const prior = recentActivity.get(botId);
+      const sameSpan = prior && prior[0]?.since === latest.since ? prior : [];
+      const deduped = sameSpan.filter((entry) => entry.key !== latest.key);
+      recentActivity.set(botId, [...deduped, latest].slice(-5));
       const { threadId, text, step } = latest;
       for (const listener of listeners) {
         listener({
