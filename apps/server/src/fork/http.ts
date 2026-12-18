@@ -149,6 +149,7 @@ export const botErrorResponse = (error: BotRejection | BotOperationError) => {
       return errorResponse({ status: 400, code: "bad_request", field: "runtimeMode", detail });
     case "launch-owned-thread":
     case "send-to-owned-thread":
+    case "settle-owned-thread":
     case "read-owned-thread":
       return errorResponse({ status: 400, code: "tool_error", detail });
     default:

@@ -20,7 +20,7 @@ const writeCli = (botsDir: string, stateDir: string) =>
 
 let root: string;
 beforeEach(() => {
-  root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3bot-cli-"));
+  root = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3bot-cli-")));
 });
 afterEach(() => {
   NodeFS.rmSync(root, { recursive: true, force: true });
@@ -38,6 +38,30 @@ describe("writeCli", () => {
         `exec ${JSON.stringify(process.execPath)} __bot-tool ${JSON.stringify(botsDir)} ${JSON.stringify(root)} "$@"`,
       );
       expect(NodeFS.existsSync(NodePath.join(botsDir, "bin", "t3bot.mjs"))).toBe(false);
+    }).pipe(Effect.provide(BotFiles.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
+  );
+
+  it.live("shows standalone help without a bot token or server", () =>
+    Effect.gen(function* () {
+      const cliPath = yield* writeCli(NodePath.join(root, "bots"), root);
+      for (const args of [
+        ["--help"],
+        ["-h"],
+        ["help"],
+        ["--bot=", "--help"],
+        ["--bot", "", "-h"],
+      ]) {
+        const stdout = yield* Effect.promise(
+          () =>
+            new Promise<string>((resolve, reject) =>
+              NodeChildProcess.execFile(cliPath, args, (error, output) =>
+                error ? reject(error) : resolve(output),
+              ),
+            ),
+        );
+        expect(stdout).toContain("t3bot --bot <id> <command>");
+        expect(stdout).toContain("t3bot --bot <id> --help");
+      }
     }).pipe(Effect.provide(BotFiles.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
   );
 

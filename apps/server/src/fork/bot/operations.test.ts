@@ -131,6 +131,9 @@ interface Shell {
   readonly status: string;
   readonly title?: string;
   readonly archived?: boolean;
+  readonly deletedAt?: DateTime.Utc;
+  readonly pinnedAt?: DateTime.Utc;
+  readonly snoozedUntil?: DateTime.Utc;
   readonly deleted?: boolean;
   readonly settledOverride?: "settled" | "active";
   readonly group?: OrchestrationV2AppThread["group"];
@@ -165,7 +168,7 @@ interface Harness {
     input: ThreadManagement.ThreadManagementSendInput,
   ) => Effect.Effect<
     void | ThreadManagement.ThreadManagementSendResult,
-    OrchestratorCommandRejectedError
+    OrchestratorCommandRejectedError | ThreadManagement.ThreadManagementProjectionLoadError
   >;
   /** Every packet the bot was sent, launch or send, in order. */
   readonly packets: string[];
@@ -455,6 +458,22 @@ const harness = (
             message: { attachments: input.attachments },
           } as never;
         }),
+        settleThread: ({ threadId, commandId, byOwnAgent }) => {
+          expect(byOwnAgent).toBe(false);
+          const shell = shells.get(threadId)!;
+          if (shell.archived) {
+            return Effect.fail(
+              new OrchestratorCommandRejectedError({
+                commandId,
+                commandType: "thread.settle",
+                cause: "The thread is archived.",
+              }),
+            );
+          }
+          expect(shell.settledOverride).not.toBe("settled");
+          shells.set(threadId, { ...shell, settledOverride: "settled" });
+          return Effect.succeed({ sequence: 1 });
+        },
         interruptThread: ({ runId }) => {
           runStatus.set(runId!, "interrupted");
           return Effect.succeed({ type: "interrupt_requested" } as never);
@@ -472,7 +491,12 @@ const harness = (
           const runtimeMode = threadModes.get(threadId);
           if (shell === undefined && runtimeMode === undefined)
             return Effect.fail("missing" as never);
-          return Effect.succeed({ ...shell, runtimeMode, pendingRuntimeRequest: null } as never);
+          return Effect.succeed({
+            ...shell,
+            archivedAt: shell?.archived ? DateTime.makeUnsafe(0) : null,
+            runtimeMode,
+            pendingRuntimeRequest: null,
+          } as never);
         },
         getThreadRecords: (_threadId, _fields, filter) =>
           Effect.succeed({
@@ -3636,9 +3660,39 @@ describe("bot turns", () => {
         expect((yield* httpFailure(tool("example", "unread"))).detail).toBe(
           "Example is off for you; the user can turn it on in your settings.",
         );
+        expect((yield* httpFailure(tool("example", "--help"))).detail).toContain("is off for you");
         yield* save(true, "ask", "-- {bot}");
         const help = yield* tool("help");
         expect(help).toContain("example send <conversation>");
+        for (const flag of ["--help", "-h"]) {
+          expect(yield* tool("example", flag)).toContain("example unread");
+          const sendHelp = yield* tool("example", "send", flag);
+          expect(sendHelp).toContain("example send <conversation>");
+          expect(sendHelp).not.toContain("example unread");
+        }
+        expect(yield* tool("help", "example", "unread")).toContain("example unread");
+        expect(yield* tool("help", "example", "unknown")).toBe(help);
+        const inbox = yield* InboxRuntime;
+        const downInbox = {
+          ...inbox,
+          hub: {
+            ...inbox.hub,
+            list: () =>
+              inbox.hub.list().map((channel) => ({
+                ...channel,
+                status: "token_missing" as const,
+              })),
+          },
+        };
+        expect(
+          yield* tool("example", "send", "-h").pipe(Effect.provideService(InboxRuntime, downInbox)),
+        ).toContain("example send <conversation>");
+        expect(
+          (yield* httpFailure(
+            tool("example", "unread").pipe(Effect.provideService(InboxRuntime, downInbox)),
+          )).detail,
+        ).toContain("cannot be used now");
+        expect(yield* store.openQuestions(botId)).toEqual([]);
         expect((yield* httpFailure(tool("chat", "unread"))).detail).toContain(
           "`example …` for Example",
         );
@@ -5017,11 +5071,20 @@ describe("bot turns", () => {
           });
           const send = h.bot.runTool({
             bot: botId,
-            argv: ["thread", "send", "--attach", source, "racing-worker", "Bot instruction"],
+            argv: [
+              "thread",
+              "send",
+              "--follow=now",
+              "--attach",
+              source,
+              "racing-worker",
+              "Bot instruction",
+            ],
             stdin: "",
           });
           const sending = yield* httpFailure(send).pipe(Effect.forkChild);
           yield* Deferred.await(ready);
+          expect((yield* store.getThread("racing-worker"))?.follow).toBe("now");
           expect(yield* files()).toHaveLength(2);
           h.runStatus.set("direct", kind === "running" ? "running" : "completed");
           if (kind === "unread-steer")
@@ -5050,6 +5113,7 @@ describe("bot turns", () => {
 
           h.beforeOwnedSend = () => Effect.die("The early guard must refuse before intake");
           expect((yield* httpFailure(send)).detail).toBe(BOT_USER_TURN_BUSY);
+          expect((yield* store.getThread("racing-worker"))?.follow).toBe("routine");
           expect(yield* files()).toEqual([]);
         }),
       ),
@@ -5393,6 +5457,287 @@ describe("thread prompts and attachments", () => {
         h.bot.runTool({ bot: botId, argv, stdin });
       return { botId, store, tool };
     });
+
+  it.effect("shows core help without executing a command", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { tool } = yield* setUp(h);
+        const full = yield* tool([]);
+        expect(full).not.toMatch(/\{connectors\}|\{threadModel\}/);
+        for (const flag of ["--help", "-h", "help"]) {
+          expect(yield* tool([flag])).toBe(full);
+        }
+        expect(yield* tool(["help", "unknown"])).toBe(full);
+        expect(yield* tool(["help", "thread", "unknown"])).toBe(full);
+        for (const command of [
+          "render",
+          "say",
+          "workspace",
+          "instructions",
+          "instructions add",
+          "instructions edit",
+          "memory",
+          "memory flush",
+          "item",
+          "item add",
+          "item edit",
+          "item done",
+          "item list",
+          "routine",
+          "routine add",
+          "routine edit",
+          "routine remove",
+          "routine list",
+          "thread",
+          "thread start",
+          "thread send",
+          "thread settle",
+          "thread read",
+          "thread list",
+        ]) {
+          const words = command.split(" ");
+          const usage = yield* tool(["help", ...words]);
+          expect(usage.trim()).toMatch(new RegExp(`^${command}\\b`));
+          expect(yield* tool([...words, "--help"])).toBe(usage);
+          expect(yield* tool([...words, "-h"])).toBe(usage);
+        }
+        for (const [command, args] of [
+          [
+            ["thread", "send"],
+            ["t1", "--help"],
+          ],
+          [
+            ["thread", "send"],
+            ["--fresh", "-h"],
+          ],
+          [
+            ["thread", "send"],
+            ["t1", "run", "--help", "first"],
+          ],
+          [
+            ["thread", "start"],
+            ["--project", "Repo", "--help"],
+          ],
+          [
+            ["thread", "start"],
+            ["--project", "Repo", "-h"],
+          ],
+          [
+            ["thread", "settle"],
+            ["t1", "--help"],
+          ],
+          [["render"], ["--title", "Foo", "--help"]],
+          [["render"], ["--title", "Foo", "-h"]],
+        ] as const) {
+          expect(yield* tool([...command, ...args])).toBe(yield* tool(["help", ...command]));
+        }
+        expect(h.sends).toEqual([]);
+        expect(h.shells.get("t1")?.settledOverride).toBeUndefined();
+        expect((yield* httpFailure(tool(["render", "--bogus"]))).detail).toContain(
+          "render has no --bogus flag",
+        );
+        expect(h.packets).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("keeps literal help words in flags, free text, and after a bare --", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId, store, tool } = yield* setUp(h);
+        yield* tool(["item", "add", "--note", "-h", "fix", "--help", "bug"]);
+        expect((yield* store.listItems(botId))[0]).toMatchObject({
+          title: "fix --help bug",
+          note: "-h",
+        });
+        for (const argv of [
+          ["--", "--help"],
+          ["--", "-h"],
+          ["Check", "ls", "-h"],
+        ]) {
+          yield* tool(["thread", "send", "t1", ...argv]);
+          expect(h.packets.at(-1)).toBe((argv[0] === "--" ? argv.slice(1) : argv).join(" "));
+        }
+        yield* tool([
+          "thread",
+          "start",
+          "--project=Repo",
+          "--new-item=Literal",
+          "--prompt",
+          "--help",
+        ]);
+        expect(h.packets.at(-1)?.endsWith("</bot_context>\n\n--help")).toBe(true);
+        for (const argv of [
+          ["--", "--help"],
+          ["--", "-h"],
+          ["run", "--help", "first"],
+        ]) {
+          expect(yield* tool(["say", ...argv])).toBe("Posted.");
+          expect((yield* store.recentChat(botId, 1))[0]?.text).toBe(
+            (argv[0] === "--" ? argv.slice(1) : argv).join(" "),
+          );
+        }
+        expect(
+          (yield* httpFailure(tool(["render", "--title=--help", "-"], "<p>Chart</p>"))).detail,
+        ).toBe("Render requires an active bot turn.");
+      }),
+    ),
+  );
+
+  it.effect("settles owned workers, protecting user organization before checking idempotence", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { store, tool } = yield* setUp(h);
+        const settle = ["thread", "settle", "t1"];
+        expect((yield* httpFailure(tool([...settle, "extra"]))).detail).toBe(
+          "Use thread settle <thread>.",
+        );
+        expect((yield* httpFailure(tool(["thread", "settle", "unowned"]))).detail).toBe(
+          "You can only settle threads you started.",
+        );
+        const other = yield* h.bot.createBot({ name: "Other", modelSelection: MODEL });
+        yield* store.addThread({
+          threadId: "other-worker",
+          botId: other.botId,
+          itemId: null,
+          projectId: "p1",
+          follow: "attention",
+          createdAt: "t0",
+        });
+        expect((yield* httpFailure(tool(["thread", "settle", "other-worker"]))).detail).toBe(
+          "You can only settle threads you started.",
+        );
+        expect((yield* httpFailure(tool([...settle, "--bogus"]))).detail).toContain(
+          "thread settle has no --bogus flag",
+        );
+        const shell = h.shells.get("t1")!;
+        for (const organized of [
+          { pinnedAt: DateTime.makeUnsafe(0) },
+          { group: { id: "user-group", name: "User group" } },
+          { snoozedUntil: DateTime.makeUnsafe(1) },
+        ]) {
+          h.shells.set("t1", { ...shell, ...organized, settledOverride: "settled" });
+          expect((yield* httpFailure(tool(settle))).detail).toContain("The user took over");
+        }
+        h.shells.set("t1", { ...shell, deletedAt: DateTime.makeUnsafe(0) });
+        expect((yield* httpFailure(tool(settle))).detail).toBe("No thread t1.");
+        h.shells.delete("t1");
+        expect((yield* httpFailure(tool(settle))).detail).toBe("No thread t1.");
+        const archivedFailure = {
+          status: 400,
+          code: "tool_error",
+          detail: expect.stringMatching(
+            /^Cannot settle it: Orchestration command thread\.settle .* was rejected before commit\.$/,
+          ),
+        };
+        h.shells.set("t1", { ...shell, archived: true });
+        expect(yield* httpFailure(tool(settle))).toMatchObject(archivedFailure);
+        h.shells.set("t1", { ...shell, archived: true, settledOverride: "settled" });
+        expect(yield* httpFailure(tool(settle))).toMatchObject(archivedFailure);
+        h.shells.set("t1", { ...shell, snoozedUntil: DateTime.makeUnsafe(-1) });
+        expect(yield* tool(settle)).toBe("Thread t1 settled.");
+        expect(yield* tool(settle)).toBe("Thread t1 is already settled.");
+      }),
+    ),
+  );
+
+  it.effect("sets follow before dispatch and rolls back only definite rejections", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId, store, tool } = yield* setUp(h);
+        const follow = Effect.map(store.getThread("t1"), (thread) => thread?.follow);
+        const send = (...flags: string[]) => tool(["thread", "send", ...flags, "t1", "Continue"]);
+        expect((yield* httpFailure(send("--follow=invalid"))).detail).toBe(
+          "--follow is now, attention or routine.",
+        );
+        expect((yield* httpFailure(send("--follow"))).detail).toBe(
+          "--follow is now, attention or routine.",
+        );
+        expect((yield* httpFailure(send("--follow=attention", "--follow=routine"))).detail).toBe(
+          "Give --follow once.",
+        );
+        expect(h.sends).toEqual([]);
+        expect(yield* follow).toBe("now");
+        expect(yield* store.workingSince(botId)).toBe("t0");
+
+        h.beforeOwnedSend = () =>
+          Effect.map(Effect.orDie(follow), (value) => {
+            expect(value).toBe("routine");
+          });
+        expect(yield* send("--follow=routine")).toBe("Sent (queued).");
+        expect(yield* store.workingSince(botId)).toBeNull();
+        expect(yield* send()).toBe("Sent (queued).");
+
+        const reject = (input: ThreadManagement.ThreadManagementSendInput) =>
+          Effect.fail(
+            new OrchestratorCommandRejectedError({
+              commandId: input.commandId,
+              commandType: "message.dispatch",
+              cause: BOT_USER_TURN_BUSY,
+            }),
+          );
+        h.beforeOwnedSend = reject;
+        expect((yield* httpFailure(send("--follow=now"))).detail).toBe(BOT_USER_TURN_BUSY);
+        expect(yield* follow).toBe("routine");
+
+        h.beforeOwnedSend = (input) =>
+          store
+            .updateThread("t1", { follow: "attention" }, "t0")
+            .pipe(Effect.orDie, Effect.andThen(reject(input)));
+        yield* httpFailure(send("--follow=now"));
+        expect(yield* follow).toBe("attention");
+
+        h.beforeOwnedSend = (input) =>
+          Effect.fail(
+            new ThreadManagement.ThreadManagementProjectionLoadError({
+              projectId: input.projectId,
+              threadId: input.threadId,
+              cause: "Unable to read the accepted message",
+            }),
+          );
+        yield* httpFailure(send("--follow=now"));
+        expect(yield* follow).toBe("now");
+      }),
+    ),
+  );
+
+  it.effect("restores the follow mode another send committed during preparation", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { store, tool } = yield* setUp(h);
+        yield* store.updateThread("t1", { follow: "attention" }, "t0");
+        const ready = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const first = tool(["thread", "send", "--follow=now", "t1", "First"]).pipe(
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            ...threads,
+            getThreadShell: (id) =>
+              threads.getThreadShell(id).pipe(
+                Effect.tap(() => Deferred.succeed(ready, undefined)),
+                Effect.tap(() => Deferred.await(resume)),
+              ),
+          }),
+        );
+        const sending = yield* httpFailure(first).pipe(Effect.forkChild);
+        yield* Deferred.await(ready);
+        expect(yield* tool(["thread", "send", "--follow=routine", "t1", "Second"])).toBe(
+          "Sent (queued).",
+        );
+        h.beforeOwnedSend = (input) =>
+          Effect.fail(
+            new OrchestratorCommandRejectedError({
+              commandId: input.commandId,
+              commandType: "message.dispatch",
+              cause: BOT_USER_TURN_BUSY,
+            }),
+          );
+        yield* Deferred.succeed(resume, undefined);
+        expect((yield* Fiber.join(sending)).detail).toBe(BOT_USER_TURN_BUSY);
+        expect((yield* store.getThread("t1"))?.follow).toBe("routine");
+      }),
+    ),
+  );
 
   it.effect("takes the prompt from stdin, --prompt or --message, backticks intact", () =>
     withHarness((h) =>

@@ -6,7 +6,11 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
-import { BOT_MEMORY_INDEX } from "@t3tools/fork-client/bots";
+import {
+  BOT_MEMORY_INDEX,
+  isBotThreadGraduated,
+  isBotThreadSettled,
+} from "@t3tools/fork-client/bots";
 import {
   ChatAttachmentId,
   ChatFileAttachment,
@@ -68,6 +72,7 @@ import { describeSchedule, nextDueAt, parseSchedule } from "./routines.ts";
 import {
   connectorSettings,
   followUpKey,
+  type BotStoreError,
   type FollowUp,
   type Item,
   type ItemStatus,
@@ -116,36 +121,54 @@ const FLAGS: Readonly<Record<string, FlagSpec>> = {
     strict: true,
   },
   "thread send": {
-    values: [...TEXT_FLAGS, "attach"],
+    values: [...TEXT_FLAGS, "attach", "follow"],
     lists: ["attach"],
     booleans: ["fresh"],
     strict: true,
   },
+  "thread settle": { strict: true },
   "thread read": { values: ["limit"] },
 };
 
-export const HELP = `t3bot <command> - everything you do goes through these.
-
-  render --title <title> [--height <px>] [- | --file <path>]
+const CORE_HELP = new Map([
+  [
+    "render",
+    `  render --title <title> [--height <px>] [- | --file <path>]
   render --from-thread <workerThreadId> [--attachment <attachmentId>] [--title <title>]
-                                 prepare HTML pages for the next chat post (512,000 UTF-8 bytes)
-  say <text> | say -             post to your chat with the user (- reads stdin)
-  workspace                      print your items, threads, routines, and the memory index
-  instructions                   print your instructions
-  instructions add <rule>        append one rule the user gave you
-  instructions edit -            replace all instructions from stdin when the user asks
-  memory flush -                 queue a memory update with the user's exact words on stdin
-
-  item add [--note <next step>] <title>
-  item edit <id> [--title t] [--status open|waiting|done] [--note t]
-  item done <id> [--note t]
-  item list [--all]              --all includes done and set-aside items
-
-  routine add --title <t> (--daily HH:MM [--weekdays 1-5] | --every <minutes>) <prompt>
-  routine edit <id> [--title t] [--daily HH:MM [--weekdays ..] | --every <min>] [prompt]
-  routine remove <id> | routine list
-
-  thread start --project <path|name|id> (--item <id> | --new-item <title> | --routine <id>)
+                                 prepare HTML pages for the next chat post (512,000 UTF-8 bytes)`,
+  ],
+  ["say", `  say <text> | say -             post to your chat with the user (- reads stdin)`],
+  [
+    "workspace",
+    `  workspace                      print your items, threads, routines, and the memory index`,
+  ],
+  ["instructions", `  instructions                   print your instructions`],
+  ["instructions add", `  instructions add <rule>        append one rule the user gave you`],
+  [
+    "instructions edit",
+    `  instructions edit -            replace all instructions from stdin when the user asks`,
+  ],
+  [
+    "memory flush",
+    `  memory flush -                 queue a memory update with the user's exact words on stdin`,
+  ],
+  ["item add", `  item add [--note <next step>] <title>`],
+  ["item edit", `  item edit <id> [--title t] [--status open|waiting|done] [--note t]`],
+  ["item done", `  item done <id> [--note t]`],
+  ["item list", `  item list [--all]              --all includes done and set-aside items`],
+  [
+    "routine add",
+    `  routine add --title <t> (--daily HH:MM [--weekdays 1-5] | --every <minutes>) <prompt>`,
+  ],
+  [
+    "routine edit",
+    `  routine edit <id> [--title t] [--daily HH:MM [--weekdays ..] | --every <min>] [prompt]`,
+  ],
+  ["routine remove", `  routine remove <id>`],
+  ["routine list", `  routine list`],
+  [
+    "thread start",
+    `  thread start --project <path|name|id> (--item <id> | --new-item <title> | --routine <id>)
                [--follow now|attention|routine]
                [--worktree] [--provider <instance>] [--model <model>] [--title t]
                [--attach <file>]... <prompt> | - | --prompt-file <file>
@@ -154,21 +177,52 @@ export const HELP = `t3bot <command> - everything you do goes through these.
                with a title in the user's language, or name the routine this work serves
                starts a thread that works for you; it wakes you as --follow says:
                now = when it stops, attention (default) = when it fails or needs someone,
-               routine = never, read it on your next routine
-  thread send [--fresh] [--attach <file>]... <thread> <text> | -
-              | --prompt-file <file>
+               routine = never, read it on your next routine`,
+  ],
+  [
+    "thread send",
+    `  thread send [--fresh] [--follow now|attention|routine] [--attach <file>]... <thread>
+              <text> | - | --prompt-file <file>
                                  message a thread you own, unless the user took it over;
+               --follow changes how it wakes you; omit it to keep the current mode.
                --fresh starts it on a clean context, keeping its folder, branch and history
                in T3, so the text must stand on its own: the goal, what is done, the branch
                and files that matter, and the next step. It can read its earlier work with
                t3_thread_read on its own thread when its tools have it.
                --attach sends a file or image with the message, as if the user attached it in
                that thread: give its path, such as the one an [attachment: ...] line in your
-               chat shows. Repeat it for each file. Text is optional on send when you attach.
-  thread read <thread> [--limit n]
-                                 its messages, and how full its context is
-  thread list
+               chat shows. Repeat it for each file. Text is optional on send when you attach.`,
+  ],
+  [
+    "thread settle",
+    `  thread settle <thread>
+                                 settle a worker you started, unless the user took it over`,
+  ],
+  [
+    "thread read",
+    `  thread read <thread> [--limit n]
+                                 its messages, and how full its context is`,
+  ],
+  ["thread list", `  thread list`],
+]);
+
+function coreHelp(command: string, sub: string | undefined) {
+  if (sub !== undefined) return CORE_HELP.get(`${command} ${sub}`);
+  const lines = [...CORE_HELP].flatMap(([key, usage]) =>
+    key === command || key.startsWith(`${command} `) ? [usage] : [],
+  );
+  return lines.length === 0 ? undefined : lines.join("\n");
+}
+
+const isHelpFlag = (arg: string | undefined) => arg === "--help" || arg === "-h";
+
+const HELP_GROUP_STARTS = new Set(["item add", "routine add", "thread start"]);
+
+export const HELP = `t3bot <command> - everything you do goes through these.
+
+${[...CORE_HELP].map(([command, usage]) => (HELP_GROUP_STARTS.has(command) ? `\n${usage}` : usage)).join("\n")}
 {connectors}
+Use --help or -h after a command, or help <command> [subcommand], for its usage.
 Flags take --name value or --name=value. Text that itself starts with -- goes after a bare --.
 thread start and thread send refuse flags they do not take; their text may also be given as
 --prompt <text> or --message <text>.
@@ -195,6 +249,7 @@ interface Parsed {
   readonly all: ReadonlyMap<string, ReadonlyArray<string>>;
   /** `--word`s a strict spec does not take. */
   readonly unknown: ReadonlyArray<string>;
+  readonly shortHelpFlags: number;
 }
 
 /** `spec` defaults to the core command's; a connector passes its operation's. */
@@ -211,6 +266,7 @@ export function parseArgs(
   const flags = new Map<string, string>();
   const all = new Map<string, string[]>();
   const unknown: string[] = [];
+  let shortHelpFlags = 0;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
     if (arg === "--") {
@@ -226,18 +282,28 @@ export function parseArgs(
       const next = argv[index + 1];
       const missingValue =
         spec.strict &&
-        (argv[0] === "render" || THREAD_CONTAINER_FLAGS.includes(name)) &&
-        next?.startsWith("--");
+        (next === "--" ||
+          ((argv[0] === "render" || THREAD_CONTAINER_FLAGS.includes(name)) &&
+            next?.startsWith("--") &&
+            !isHelpFlag(next)));
       const value = inline ?? (missingValue ? "" : (next ?? ""));
       if (inline === undefined && !missingValue) index += 1;
       const earlier = spec.lists?.includes(name) ? flags.get(name) : undefined;
       flags.set(name, earlier === undefined ? value : `${earlier},${value}`);
       all.set(name, [...(all.get(name) ?? []), value]);
-    } else if (name !== undefined && spec.strict === true) unknown.push(`--${name}`);
-    else positional.push(arg);
+    } else if (name !== undefined && spec.strict === true) {
+      unknown.push(name === "help" ? arg : `--${name}`);
+    } else {
+      if (spec.strict && arg === "-h") shortHelpFlags += 1;
+      positional.push(arg);
+    }
   }
-  return { positional, flags, all, unknown };
+  return { positional, flags, all, unknown, shortHelpFlags };
 }
+
+const sendWasNotAccepted = (
+  cause: BotStoreError | Parameters<typeof ThreadMessageIntake.dispatchWasNotAccepted>[0],
+) => cause._tag === "BotStoreError" || ThreadMessageIntake.dispatchWasNotAccepted(cause);
 
 const fail = toolError;
 
@@ -628,6 +694,16 @@ const connectorCommand = Effect.fn("ForkBot.connectorCommand")(function* (call: 
       `${instance.name} is off for you; the user can turn it on in your settings.`,
     );
   }
+  const help =
+    isHelpFlag(operation) && call.argv.length === 2
+      ? connector.help(instance)
+      : operation !== undefined &&
+          Object.hasOwn(connector.flags, operation) &&
+          isHelpFlag(call.argv[2]) &&
+          call.argv.length === 3
+        ? connector.help(instance, operation)
+        : undefined;
+  if (help !== undefined) return help;
   if (instance.status === "down" && call.approvedConversationId === undefined) {
     return yield* fail(`${instance.name} cannot be used now: ${instance.reason ?? "it is down"}.`);
   }
@@ -691,13 +767,69 @@ export const makeToolOperations = (
   >,
   renderer: HtmlRender.HtmlRender["Service"],
 ) => {
+  const showHelp = Effect.fn("ForkBot.showHelp")(function* (
+    botId: string,
+    command: string | undefined,
+    sub: string | undefined,
+  ) {
+    const store = yield* (yield* BotRuntime).store;
+    const bot = (yield* store.getBot(botId))!;
+    if (command !== undefined) {
+      const usage = coreHelp(command, sub);
+      if (usage !== undefined) {
+        return usage.includes("{threadModel}")
+          ? usage.replace("{threadModel}", modelFlags(yield* threadModelFor(bot)))
+          : usage;
+      }
+      if (!RESERVED_COMMANDS.has(command)) {
+        const entry = (yield* enabledFor(bot)).find(({ instance }) => instance.id === command);
+        if (
+          entry !== undefined &&
+          (sub === undefined || Object.hasOwn(entry.connector.flags, sub))
+        ) {
+          return entry.connector.help(entry.instance, sub);
+        }
+      }
+    }
+    return HELP.replace("{connectors}", yield* helpFor(bot)).replace(
+      "{threadModel}",
+      modelFlags(yield* threadModelFor(bot)),
+    );
+  });
+
   const runTool = Effect.fn("ForkBot.runTool")(function* (input: ToolCall) {
-    if (input.argv[0] !== undefined && !RESERVED_COMMANDS.has(input.argv[0])) {
+    const [head, subject, topic] = input.argv;
+    if (head === undefined || head === "help" || isHelpFlag(head)) {
+      return yield* showHelp(
+        input.bot,
+        head === "help" ? subject : undefined,
+        head === "help" ? topic : undefined,
+      );
+    }
+    if (!RESERVED_COMMANDS.has(head)) {
       return yield* connectorCommand(input);
+    }
+    const usage =
+      input.argv.length === 2 && isHelpFlag(subject)
+        ? coreHelp(head, undefined)
+        : input.argv.length === 3 && subject !== undefined && isHelpFlag(topic)
+          ? coreHelp(head, subject)
+          : undefined;
+    if (usage !== undefined) {
+      if (!usage.includes("{threadModel}")) return usage;
+      return yield* showHelp(input.bot, head, input.argv.length === 3 ? subject : undefined);
     }
     const parsed = parseArgs(input.argv);
     const { positional, flags } = parsed;
     const [command, sub, ...rest] = positional;
+    const strictCommandWords = head === "render" ? 1 : 2;
+    if (
+      parsed.unknown.includes("--help") ||
+      (parsed.shortHelpFlags > 0 &&
+        positional.length === strictCommandWords + parsed.shortHelpFlags)
+    ) {
+      return yield* showHelp(input.bot, head, head === "render" ? undefined : subject);
+    }
     if (parsed.unknown.includes("--context")) {
       return yield* fail(
         "--context was removed. The memory index and skill references are always included in thread start and thread send --fresh.",
@@ -709,7 +841,7 @@ export const makeToolOperations = (
       return yield* fail(
         spec.booleans?.includes(flag.slice(2))
           ? `${flag} takes no value.`
-          : `${command} ${sub} has no ${flag} flag; it takes ${[...(spec.values ?? []), ...(spec.booleans ?? [])].map((name) => `--${name}`).join(", ")}. Nothing was sent. Text that starts with -- goes after a bare --.`,
+          : `${command === "render" ? command : `${command} ${sub}`} has no ${flag} flag; it takes ${[...(spec.values ?? []), ...(spec.booleans ?? [])].map((name) => `--${name}`).join(", ")}. Nothing was sent. Text that starts with -- goes after a bare --.`,
       );
     }
     const botId = input.bot;
@@ -722,14 +854,6 @@ export const makeToolOperations = (
     };
 
     switch (command) {
-      case undefined:
-      case "help": {
-        const bot = (yield* store.getBot(botId))!;
-        return HELP.replace("{connectors}", yield* helpFor(bot)).replace(
-          "{threadModel}",
-          modelFlags(yield* threadModelFor(bot)),
-        );
-      }
       case "render": {
         const title = flags.get("title")?.trim();
         const fromThread = flags.get("from-thread");
@@ -1228,10 +1352,56 @@ export const makeToolOperations = (
       );
     }
 
+    if (sub === "settle") {
+      const threadId = rest[0];
+      if (threadId === undefined || rest.length > 1)
+        return yield* fail("Use thread settle <thread>.");
+      const registered = yield* store.getThread(threadId);
+      if (registered?.botId !== botId)
+        return yield* fail("You can only settle threads you started.");
+      const id = ThreadId.make(threadId);
+      const shell = yield* threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null));
+      if (shell === null || shell.deletedAt != null) return yield* fail(`No thread ${threadId}.`);
+      if (isBotThreadGraduated(shell, yield* Clock.currentTimeMillis)) {
+        return yield* fail(
+          `The user took over thread ${threadId} by pinning, grouping, or snoozing it.`,
+        );
+      }
+      if (shell.archivedAt == null && isBotThreadSettled(shell)) {
+        return `Thread ${threadId} is already settled.`;
+      }
+      yield* threads
+        .settleThread({
+          threadId: id,
+          commandId: CommandId.make(newId("fork-bot")),
+          byOwnAgent: false,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) => new BotOperationError({ stage: "settle-owned-thread", cause }),
+          ),
+        );
+      runtime.publish(botId, "profile");
+      return `Thread ${threadId} settled.`;
+    }
+
+    if (sub !== "send" && sub !== "read")
+      return yield* fail("thread start | send | settle | read | list");
+
     const threadId = rest[0];
     if (threadId === undefined) return yield* fail("Name the thread.");
 
     if (sub === "send") {
+      const follow = flags.get("follow");
+      if ((parsed.all.get("follow")?.length ?? 0) > 1) return yield* fail("Give --follow once.");
+      if (
+        follow !== undefined &&
+        follow !== "now" &&
+        follow !== "attention" &&
+        follow !== "routine"
+      ) {
+        return yield* fail("--follow is now, attention or routine.");
+      }
       const registered = yield* store.getThread(threadId);
       if (registered?.botId !== botId)
         return yield* fail("You can only message threads you started.");
@@ -1285,7 +1455,7 @@ export const makeToolOperations = (
             yield* nowIso,
           );
         }
-        return yield* ThreadMessageIntake.sendToThread({
+        const send = ThreadMessageIntake.sendToThread({
           projectId: ProjectId.make(owned.projectId),
           commandId: CommandId.make(newId("fork-bot")),
           threadId: ThreadId.make(threadId),
@@ -1298,12 +1468,34 @@ export const makeToolOperations = (
           createdBy: "system",
           creationSource: "server",
         });
+        if (follow === undefined) return yield* send;
+        const previousFollow = yield* store.updateThread(threadId, { follow }, yield* nowIso);
+        if (previousFollow === null || previousFollow === follow) return yield* send;
+        const sent = yield* send.pipe(
+          Effect.tapError((cause) =>
+            sendWasNotAccepted(cause)
+              ? nowIso.pipe(
+                  Effect.flatMap((now) =>
+                    store.updateThread(threadId, { follow: previousFollow }, now, follow),
+                  ),
+                  Effect.orDie,
+                )
+              : Effect.void,
+          ),
+        );
+        runtime.publish(
+          botId,
+          follow === "now" || previousFollow === "now" ? undefined : "profile",
+        );
+        return sent;
       }).pipe(
         Effect.onError(() =>
           resetRoutineBeforeSend
             ? nowIso.pipe(
                 Effect.flatMap((now) =>
-                  store.updateThread(threadId, { routineMessageId: owned.routineMessageId }, now),
+                  store
+                    .updateThread(threadId, { routineMessageId: owned.routineMessageId }, now)
+                    .pipe(Effect.asVoid),
                 ),
                 Effect.orDie,
               )
@@ -1319,8 +1511,7 @@ export const makeToolOperations = (
         ),
         Effect.catch((cause): Effect.Effect<never, BotOperationError | BotRejection> => {
           const forget =
-            nextRoutineMessageId !== null &&
-            (cause._tag === "BotStoreError" || ThreadMessageIntake.dispatchWasNotAccepted(cause))
+            nextRoutineMessageId !== null && sendWasNotAccepted(cause)
               ? store.recordRoutineWorkerMessage(threadId, messageId, null).pipe(Effect.orDie)
               : Effect.void;
           const rejection =
@@ -1356,54 +1547,50 @@ export const makeToolOperations = (
         : `${status} ${contextLine(fill)}`;
     }
 
-    if (sub === "read") {
-      // Another bot's work thread is its private workspace, not something in scope.
-      const workOf = runtime.workThreads.get(threadId);
-      if (workOf !== undefined && workOf !== botId) return yield* fail(`No thread ${threadId}.`);
-      const shell = yield* threads
-        .getThreadShell(ThreadId.make(threadId))
-        .pipe(Effect.orElseSucceed(() => null));
-      if (shell === null) return yield* fail(`No thread ${threadId}.`);
-      const limit = Math.min(Number(flags.get("limit") ?? READ_LIMIT) || READ_LIMIT, 100);
-      const records = yield* threads
-        .getProjectThreadRecords(
-          { projectId: shell.projectId, threadId: ThreadId.make(threadId) },
-          ["messages", "runs", "providerTurns"],
-          { messageRoles: ["user", "assistant"] },
-        )
-        .pipe(
-          Effect.mapError((cause) => new BotOperationError({ stage: "read-owned-thread", cause })),
-        );
-      const latestRun = records.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
-      const owned = yield* store.getThread(threadId);
-      const hints =
-        owned?.botId === botId && latestRun?.status === "completed"
-          ? yield* workerRenderHints(toolCommand(runtime, botId), shell.projectId, threadId, [
-              latestRun.id,
-            ])
-          : [];
-      const messages = records.messages
-        .filter((message) => message.text.trim() !== "")
-        .toSorted(
-          (left, right) =>
-            DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
-        )
-        .slice(-limit);
-      return [
-        `"${shell.title}" - latest run ${latestRun?.status ?? "none"}. ${contextLine(contextFill(records))}`,
-        ...messages.map(
-          (message) =>
-            `[${message.role}${message.role === "user" && message.createdBy !== "user" ? ` (${message.createdBy})` : ""}] ${
-              message.text.length > READ_CHARS
-                ? `${message.text.slice(0, READ_CHARS)}… (cut)`
-                : message.text
-            }`,
-        ),
-        ...hints,
-      ].join("\n\n");
-    }
-
-    return yield* fail("thread start | send | read | list");
+    // Another bot's work thread is its private workspace, not something in scope.
+    const workOf = runtime.workThreads.get(threadId);
+    if (workOf !== undefined && workOf !== botId) return yield* fail(`No thread ${threadId}.`);
+    const shell = yield* threads
+      .getThreadShell(ThreadId.make(threadId))
+      .pipe(Effect.orElseSucceed(() => null));
+    if (shell === null) return yield* fail(`No thread ${threadId}.`);
+    const limit = Math.min(Number(flags.get("limit") ?? READ_LIMIT) || READ_LIMIT, 100);
+    const records = yield* threads
+      .getProjectThreadRecords(
+        { projectId: shell.projectId, threadId: ThreadId.make(threadId) },
+        ["messages", "runs", "providerTurns"],
+        { messageRoles: ["user", "assistant"] },
+      )
+      .pipe(
+        Effect.mapError((cause) => new BotOperationError({ stage: "read-owned-thread", cause })),
+      );
+    const latestRun = records.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
+    const owned = yield* store.getThread(threadId);
+    const hints =
+      owned?.botId === botId && latestRun?.status === "completed"
+        ? yield* workerRenderHints(toolCommand(runtime, botId), shell.projectId, threadId, [
+            latestRun.id,
+          ])
+        : [];
+    const messages = records.messages
+      .filter((message) => message.text.trim() !== "")
+      .toSorted(
+        (left, right) =>
+          DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+      )
+      .slice(-limit);
+    return [
+      `"${shell.title}" - latest run ${latestRun?.status ?? "none"}. ${contextLine(contextFill(records))}`,
+      ...messages.map(
+        (message) =>
+          `[${message.role}${message.role === "user" && message.createdBy !== "user" ? ` (${message.createdBy})` : ""}] ${
+            message.text.length > READ_CHARS
+              ? `${message.text.slice(0, READ_CHARS)}… (cut)`
+              : message.text
+          }`,
+      ),
+      ...hints,
+    ].join("\n\n");
   });
 
   /**
