@@ -1,4 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { ThreadId, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import {
   CircleAlertIcon,
@@ -14,7 +15,7 @@ import { cn } from "../../lib/utils";
 import { useQuietThreadShell, useThreadShell } from "../../state/entities";
 import { resolveForkThreadStatus, type ForkThreadStatus } from "../threadStatus";
 import type { InboxDelegation, LinkedThread } from "../types";
-import type { FollowUpMarkerState } from "./inboxView";
+import type { FollowUpMarkerState, OpenFollowUpState } from "./inboxView";
 
 /** The sidebar row's status words, icons and colors, so a thread reads the same in both places. */
 export const SIDEBAR_STATUS: Readonly<
@@ -41,6 +42,8 @@ export const FOLLOW_UP_STATE_WORDS: Readonly<Record<FollowUpMarkerState, string>
   limited: SIDEBAR_STATUS.limited.label,
   failed: SIDEBAR_STATUS.failed.label,
   working: "Working",
+  ready: "Ready",
+  replied: "Replied",
   done: "Done",
   delegated: "Delegated",
 };
@@ -52,9 +55,38 @@ export const FOLLOW_UP_STATE_CLASS: Readonly<Record<FollowUpMarkerState, string>
   limited: SIDEBAR_STATUS.limited.className,
   failed: SIDEBAR_STATUS.failed.className,
   working: SIDEBAR_STATUS.working.className,
+  ready: "text-success-foreground",
+  replied: "text-success-foreground",
   done: "text-muted-foreground",
   delegated: "text-muted-foreground",
 };
+
+export const FOLLOW_UP_DOT_CLASS: Readonly<Record<OpenFollowUpState, string>> = {
+  approval: "bg-warning",
+  input: "bg-indigo-500 dark:bg-indigo-400",
+  failed: "bg-error",
+  limited: "bg-warning",
+  request: "bg-guest",
+  working: "bg-info",
+  ready: "bg-success",
+  replied: "bg-success",
+  delegated: "bg-muted-foreground/50",
+};
+
+export function resolveFollowUpThreadStatus(
+  delegation: Pick<InboxDelegation, "handler" | "thread">,
+  shell: EnvironmentThreadShell | null | undefined,
+): ForkThreadStatus | null {
+  const { handler, thread } = delegation;
+  const openable = !handler && thread !== null && thread.status !== "deleted";
+  const current = openable && thread.detachedAt === null;
+  if (!current) return null;
+  const shellStatus = shell ? resolveForkThreadStatus(shell) : null;
+  return thread.status === "failed" &&
+    (shellStatus === null || shellStatus === "ready" || shellStatus === "waiting")
+    ? "failed"
+    : (shellStatus ?? (thread.status === "running" ? "working" : null));
+}
 
 export function useFollowUpThreadInfo(
   environmentId: EnvironmentId,
@@ -62,17 +94,10 @@ export function useFollowUpThreadInfo(
 ) {
   const { handler, thread } = delegation;
   const openable = !handler && thread !== null && thread.status !== "deleted";
-  const current = openable && thread.detachedAt === null;
   const shell = useQuietThreadShell(
     openable ? scopeThreadRef(environmentId, ThreadId.make(thread.threadId)) : null,
   );
-  const shellStatus = current && shell ? resolveForkThreadStatus(shell) : null;
-  const status: ForkThreadStatus | null =
-    current &&
-    thread.status === "failed" &&
-    (shellStatus === null || shellStatus === "ready" || shellStatus === "waiting")
-      ? "failed"
-      : (shellStatus ?? (current && thread.status === "running" ? "working" : null));
+  const status = resolveFollowUpThreadStatus(delegation, shell);
   const title = shell?.title.trim() || thread?.title?.trim() || null;
   const deleted = !handler && thread?.status === "deleted";
   return { status, title, deleted };

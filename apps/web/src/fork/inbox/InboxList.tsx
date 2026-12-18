@@ -8,7 +8,14 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn } from "../../lib/utils";
 import { UnreadCount } from "../presentation";
 import type { InboxConversation } from "../types";
-import { agoLabel, lastMessageLine, minuteToMs, nameOrUnknown } from "./inboxView";
+import { FOLLOW_UP_DOT_CLASS, FOLLOW_UP_STATE_WORDS } from "./followUpStatus";
+import {
+  agoLabel,
+  lastMessageLine,
+  minuteToMs,
+  nameOrUnknown,
+  type OpenFollowUpState,
+} from "./inboxView";
 import { copyConversationId } from "./itemActions";
 
 export interface ConversationHandlers {
@@ -44,17 +51,20 @@ export function ConversationMenu({ conversation }: { readonly conversation: Inbo
 
 function ConversationRow({
   conversation,
+  followUpState,
   now,
   selected,
   handlers,
 }: {
   readonly conversation: InboxConversation;
+  readonly followUpState: OpenFollowUpState | null;
   readonly now: number;
   readonly selected: boolean;
   readonly handlers: ConversationHandlers;
 }) {
   // An unread conversation with an unknown count still has at least one unread message.
   const badge = conversation.unread ? Math.max(conversation.unreadCount ?? 1, 1) : 0;
+  const followUpLabel = followUpState ? `Follow-up: ${FOLLOW_UP_STATE_WORDS[followUpState]}` : null;
   return (
     <div className="relative mx-1.5 rounded-lg">
       <div
@@ -76,6 +86,16 @@ function ConversationRow({
               {nameOrUnknown(conversation.name)}
             </span>
             <span className="ms-auto flex shrink-0 items-center gap-1.5">
+              {followUpState && followUpLabel ? (
+                <span
+                  role="img"
+                  aria-label={followUpLabel}
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    FOLLOW_UP_DOT_CLASS[followUpState],
+                  )}
+                />
+              ) : null}
               {conversation.muted && badge > 0 ? (
                 <span
                   role="img"
@@ -113,6 +133,7 @@ export type ConversationListItem =
   | {
       readonly type: "conversation";
       readonly conversation: InboxConversation;
+      readonly followUpState?: OpenFollowUpState | null;
     };
 
 export function ConversationList({
@@ -142,6 +163,7 @@ export function ConversationList({
         ) : (
           <ConversationRow
             conversation={item.conversation}
+            followUpState={item.followUpState ?? null}
             now={now}
             selected={item.conversation.id === selectedId}
             handlers={handlers}

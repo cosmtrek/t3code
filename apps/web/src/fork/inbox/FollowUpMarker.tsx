@@ -74,16 +74,17 @@ function FollowUpPreviewContent({
   const item = profile.data?.items.findLast(
     (entry) => entry.followUp?.delegationId === delegation.id,
   );
-  const agentReply = useAgentPreviewReply(environmentId, delegation, state === "done");
+  const hasResult = state === "done" || state === "ready" || state === "replied";
+  const agentReply = useAgentPreviewReply(environmentId, delegation, hasResult);
   const note = item?.note.trim();
   const instructions = item?.initialInstructions?.trim();
   const summary = deleted
     ? "The thread was deleted."
     : handler
-      ? (state === "done" ? (note !== instructions ? note : null) : note || instructions) ||
+      ? (hasResult ? (note !== instructions ? note : null) : note || instructions) ||
         profile.error?.message ||
         delegation.preview
-      : (state === "done" ? agentReply : null) || delegation.preview;
+      : (hasResult ? agentReply : null) || delegation.preview;
   const activityAt = followUpActivityAt(delegation, item?.updatedAt);
   const activeSidebar =
     !deleted && state !== "done" && status && status !== "ready"
@@ -104,7 +105,12 @@ function FollowUpPreviewContent({
         {activeSidebar ? (
           <StatusLabel {...activeSidebar} />
         ) : (
-          <span className="shrink-0 text-xs text-muted-foreground">
+          <span
+            className={cn(
+              "shrink-0 text-xs",
+              deleted ? "text-muted-foreground" : FOLLOW_UP_STATE_CLASS[state],
+            )}
+          >
             {deleted ? "Deleted" : FOLLOW_UP_STATE_WORDS[state]}
           </span>
         )}

@@ -75,7 +75,7 @@ const ROW_RADIUS = Platform.OS === "android" ? 20 : 0;
 const DOT_CLASS_NAME = {
   attention: "bg-warning-foreground",
   failed: "bg-danger-foreground",
-  unread: "bg-adaptive-emerald-600-400",
+  unread: "bg-primary",
   working: "bg-adaptive-sky-600-400",
 } as const satisfies Record<BotAttention, string>;
 const AVATAR_SIZE = 32;

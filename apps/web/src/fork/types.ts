@@ -77,6 +77,13 @@ export interface ChannelAccess {
   readonly stale: boolean;
 }
 
+export interface ChannelAttentionFollowUp {
+  readonly delegationId: string;
+  readonly conversationId: string;
+  readonly threadId: string | null;
+  readonly awaitingApproval?: boolean;
+}
+
 export interface InboxChannelSummary {
   readonly id: string;
   readonly name: string;
@@ -90,9 +97,11 @@ export interface InboxChannelSummary {
   readonly capabilities: ReadonlyArray<string>;
   /** Unread DMs and conversations that mention me. */
   readonly unreadCount: number | null;
-  /** Conversations with unread DMs or mentions; null until the listing is read. */
+  /** Conversations with unread DMs or mentions, plus open follow-ups; null until the listing is read. */
   readonly attention: {
     readonly conversations: ReadonlyArray<InboxConversation>;
+    readonly followUps?: ReadonlyArray<ChannelAttentionFollowUp>;
+    readonly followUpConversations?: ReadonlyArray<InboxConversation>;
   } | null;
   readonly error: string | null;
 }
@@ -158,6 +167,8 @@ export interface InboxDelegation {
   readonly thread: LinkedThread | null;
   readonly handler?: { readonly kind: "bot"; readonly id: string; readonly name: string } | null;
   readonly handlerStatus?: BotWorkspace["items"][number]["status"] | null;
+  /** True when an open Bot follow-up has a pending approval question for this conversation. */
+  readonly awaitingApproval?: boolean;
   /** The thread finished a run after the user last looked. */
   readonly agentUnseen: boolean;
   /** When the user last replied from this delegation; null before the first reply. */

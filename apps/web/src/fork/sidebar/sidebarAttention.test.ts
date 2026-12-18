@@ -2,7 +2,7 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { InboxConversation } from "../types";
-import { attentionItems, type AttentionInbox } from "./sidebarAttention";
+import { attentionItems, erroredInboxChannels, type AttentionInbox } from "./sidebarAttention";
 
 const ENV = EnvironmentId.make("env");
 
@@ -44,5 +44,74 @@ describe("attentionItems", () => {
     expect(
       attentionItems([{ environmentId: ENV, channels: [{ id: "ch", attention: null }] }]),
     ).toEqual([]);
+  });
+
+  it("ranks open follow-ups waiting on approval or input ahead of unread DMs and ignores working follow-ups", () => {
+    const dm = conversation("dm", 5, { kind: "dm", unread: true });
+    const approvalGroup = conversation("approval-group", 1, {});
+    const inputGroup = conversation("input-group", 2, {});
+    const workingGroup = conversation("working-group", 3, {});
+    const items = attentionItems(
+      [
+        {
+          environmentId: ENV,
+          channels: [
+            {
+              id: "ch",
+              attention: {
+                conversations: [dm],
+                followUps: [
+                  {
+                    delegationId: "d1",
+                    conversationId: "approval-group",
+                    threadId: null,
+                    awaitingApproval: true,
+                  },
+                  { delegationId: "d2", conversationId: "input-group", threadId: "t-input" },
+                  { delegationId: "d3", conversationId: "working-group", threadId: "t-working" },
+                ],
+                followUpConversations: [approvalGroup, inputGroup, workingGroup],
+              },
+            },
+          ],
+        },
+      ],
+      new Map([
+        [`${ENV}:t-input`, "input"],
+        [`${ENV}:t-working`, "working"],
+      ]),
+    );
+    expect(ids(items)).toEqual(["input-group", "approval-group", "dm"]);
+    expect(items.map((item) => item.followUpState)).toEqual(["input", "approval", null]);
+  });
+});
+
+describe("erroredInboxChannels", () => {
+  it("collects offline and errored channels while ignoring healthy online channels", () => {
+    expect(
+      erroredInboxChannels([
+        {
+          environmentId: ENV,
+          channels: [
+            { id: "ok", name: "Feishu", status: "online", error: null, attention: null },
+            {
+              id: "down",
+              name: "Slack",
+              status: "unreachable",
+              error: "connection refused",
+              attention: null,
+            },
+          ],
+        },
+      ]),
+    ).toEqual([
+      {
+        environmentId: ENV,
+        channelId: "down",
+        name: "Slack",
+        status: "unreachable",
+        error: "connection refused",
+      },
+    ]);
   });
 });

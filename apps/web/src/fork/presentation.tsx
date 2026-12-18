@@ -18,10 +18,10 @@ export const CHANNEL_STATUS_LABELS: Readonly<Record<ChannelStatus, string>> = {
 
 const DOT_CLASS: Readonly<Record<ChannelStatus, string>> = {
   disabled: "bg-muted-foreground/40",
-  token_missing: "bg-destructive",
-  unauthorized: "bg-destructive",
-  incompatible: "bg-destructive",
-  needs_login: "bg-warning",
+  token_missing: "bg-error",
+  unauthorized: "bg-error",
+  incompatible: "bg-error",
+  needs_login: "bg-error",
   unreachable: "bg-warning",
   collector_stopped: "bg-warning",
   online: "bg-success",

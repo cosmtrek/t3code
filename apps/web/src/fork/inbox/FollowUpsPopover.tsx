@@ -1,6 +1,6 @@
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { BotIcon, ChevronDownIcon, MessagesSquareIcon } from "lucide-react";
+import { ChevronDownIcon, ListTodoIcon, MessagesSquareIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -172,7 +172,7 @@ export function FollowUpsPopover({
             <PopoverTrigger
               render={
                 <Button
-                  size="icon-xs"
+                  size={openItems.length > 0 ? "xs" : "icon-xs"}
                   variant="ghost-muted"
                   aria-label="Follow-ups"
                   data-pressed={open ? "" : undefined}
@@ -181,9 +181,12 @@ export function FollowUpsPopover({
             />
           }
         >
-          <BotIcon />
+          <ListTodoIcon />
+          {openItems.length > 0 ? <span className="tabular-nums">{openItems.length}</span> : null}
         </TooltipTrigger>
-        <TooltipPopup side="top">Follow-ups</TooltipPopup>
+        <TooltipPopup side="top">
+          {openItems.length > 0 ? `Follow-ups (${openItems.length} open)` : "Follow-ups"}
+        </TooltipPopup>
       </Tooltip>
       <PopoverPopup align="end" width="md" padding="compact" aria-label="Follow-ups">
         <div className="flex flex-col gap-3">
