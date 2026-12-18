@@ -26,6 +26,10 @@ export async function runBotTool(
     process.stderr.write(`t3bot: ${message}\n`);
     process.exit(1);
   };
+  if (!bot && (args[0] === "--help" || args[0] === "-h" || args[0] === "help")) {
+    process.stdout.write("Usage: t3bot --bot <id> <command>\n       t3bot --bot <id> --help\n");
+    return;
+  }
   if (!bot) return fail("missing --bot <id>");
   let token: string;
   let origin: string;

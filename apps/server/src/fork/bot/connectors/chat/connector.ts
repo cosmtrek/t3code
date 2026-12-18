@@ -62,19 +62,42 @@ const toInstance = (channel: ChannelView): Omit<Instance, "kind"> => {
 
 const pad = (words: string) => `  ${words.padEnd(31)}`;
 
-const help = (instance: Instance) => {
+const help = (instance: Instance, operation?: string) => {
   const id = instance.id;
-  return [
-    `  ${id}: ${instance.name}, the user's chat app; everything you send there is the user's message`,
-    `${pad(`${id} unread`)}conversations with unread messages or mentions of the user`,
-    `${pad(`${id} list [--query <name>]`)}recent conversations; each line starts with its id`,
-    `  ${id} read <conversation> [--limit n] [--before <cursor>] [--root <message>]`,
-    `${pad("")}newest messages, oldest first; --root reads one reply thread`,
-    `  ${id} send <conversation> [--reply-to <message>] <text> | -`,
-    `${pad("")}sends as the user, in that message's thread with --reply-to;`,
-    `${pad("")}@Name of someone in the conversation notifies them`,
-    `${pad("")}<conversation> is an id or an exact name; open follow-ups always require approval`,
-  ].join("\n");
+  const operations = new Map([
+    [
+      "unread",
+      [`${pad(`${id} unread`)}conversations with unread messages or mentions of the user`],
+    ],
+    [
+      "list",
+      [`${pad(`${id} list [--query <name>]`)}recent conversations; each line starts with its id`],
+    ],
+    [
+      "read",
+      [
+        `  ${id} read <conversation> [--limit n] [--before <cursor>] [--root <message>]`,
+        `${pad("")}newest messages, oldest first; --root reads one reply thread`,
+      ],
+    ],
+    [
+      "send",
+      [
+        `  ${id} send <conversation> [--reply-to <message>] <text> | -`,
+        `${pad("")}sends as the user, in that message's thread with --reply-to;`,
+        `${pad("")}@Name of someone in the conversation notifies them`,
+        `${pad("")}<conversation> is an id or an exact name; open follow-ups always require approval`,
+      ],
+    ],
+  ]);
+  return (
+    operation === undefined
+      ? [
+          `  ${id}: ${instance.name}, the user's chat app; everything you send there is the user's message`,
+          ...[...operations.values()].flat(),
+        ]
+      : (operations.get(operation) ?? [])
+  ).join("\n");
 };
 
 const brief: Connector["brief"] = (instance, settings) => {
@@ -379,6 +402,7 @@ export const chatConnector: Connector = {
     Effect.map((channels) => channels.map(toInstance)),
   ),
   flags: {
+    unread: {},
     list: { values: ["query"] },
     read: { values: ["limit", "before", "root"] },
     send: { values: ["reply-to"] },

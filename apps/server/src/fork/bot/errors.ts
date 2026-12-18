@@ -32,6 +32,7 @@ export class BotOperationError extends Schema.TaggedError<
     "set-runtime-mode",
     "launch-owned-thread",
     "send-to-owned-thread",
+    "settle-owned-thread",
     "read-owned-thread",
     "list-owned-threads",
     "read-worker-user-messages",
@@ -54,6 +55,8 @@ export const describeBotError = (error: BotOperationError | BotRejection): strin
       return `The thread did not start: ${causeText(error.cause)}`;
     case "send-to-owned-thread":
       return `Not sent: ${causeText(error.cause)}`;
+    case "settle-owned-thread":
+      return `Cannot settle it: ${causeText(error.cause)}`;
     case "read-owned-thread":
       return `Cannot read it: ${causeText(error.cause)}`;
     case "set-runtime-mode":

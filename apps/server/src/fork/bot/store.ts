@@ -2179,19 +2179,21 @@ class BotDatabase {
         | "handedBackAt"
         | "routineMessageId"
         | "projectId"
+        | "follow"
         | "heldUserInput"
         | "heldSourceRunId"
         | "heldRoutineFiring"
       >
     >,
     at: string,
+    expectedFollow?: FollowUp,
   ) {
     const thread = this.getThread(threadId);
-    if (thread === null) return;
+    if (thread === null) return null;
     const next = { ...thread, ...patch };
-    this.db
+    const result = this.db
       .prepare(
-        "UPDATE threads SET status = ?, last_run_key = ?, last_request_id = ?, taken_over = ?, handed_back_at = ?, routine_message_id = ?, held_user_input = ?, held_source_run_id = ?, held_routine_firing = ?, project_id = ? WHERE thread_id = ?",
+        `UPDATE threads SET status = ?, last_run_key = ?, last_request_id = ?, taken_over = ?, handed_back_at = ?, routine_message_id = ?, held_user_input = ?, held_source_run_id = ?, held_routine_firing = ?, project_id = ?${patch.follow === undefined ? "" : ", follow = ?"} WHERE thread_id = ?${expectedFollow === undefined ? "" : " AND follow = ?"}`,
       )
       .run(
         next.status,
@@ -2204,9 +2206,13 @@ class BotDatabase {
         next.heldSourceRunId,
         next.heldRoutineFiring,
         next.projectId,
+        ...(patch.follow === undefined ? [] : [patch.follow]),
         threadId,
+        ...(expectedFollow === undefined ? [] : [expectedFollow]),
       );
+    if (Number(result.changes) === 0) return null;
     this.syncWorking(thread.botId, at);
+    return thread.follow;
   }
 
   listActiveItemIds(): ReadonlyArray<number> {

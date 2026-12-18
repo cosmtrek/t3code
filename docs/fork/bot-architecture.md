@@ -294,6 +294,8 @@ that is not known when the fork layer is built. So the CLI always matches the ru
 needs no configuration. It calls `/api/fork/bots/*` with `Authorization: Bearer <bots/<id>/token>`.
 
 ```text
+t3bot --help                           list commands and enabled connectors
+t3bot help <command> [subcommand]      show usage for a command or connector
 t3bot say <text>                        reply in the chat with the user
 t3bot ask <question> [--action <json>]  ask the user; with an action, approving runs it
 t3bot workspace                        print items, threads, routines, and the memory index
@@ -307,13 +309,27 @@ t3bot thread start --project P (--item N | --new-item T | --routine N)
                    [--follow now|attention|routine]
                    [--worktree] [--provider I] [--model M] [--title T]
                    [--attach <file>]... <text> | - | --prompt-file <file>
-t3bot thread send [--fresh] [--attach <file>]... <thread>
+t3bot thread send [--fresh] [--follow now|attention|routine] [--attach <file>]... <thread>
                    <text> | - | --prompt-file <file>
-t3bot thread interrupt|settle <thread>
-t3bot thread read <thread> [--page]     any thread in scope, paged
+t3bot thread settle <thread>           settle a worker the bot started
+t3bot thread read <thread> [--limit n]  recent messages in a thread in scope
+t3bot thread list
 t3bot <instance> <operation> …         a connector, such as a chat channel by its id:
                                         lark unread | list | read | send; see bot-connectors.md
 ```
+
+The examples use the bot identity supplied in the wake packet. For a direct invocation, pass
+`--bot <id>` before the command. Without it, `t3bot --help` or `t3bot -h` prints a short
+standalone usage message. With it, `t3bot --bot <id> --help` lists the full command set and
+enabled connectors. Append `--help` or `-h` to a command or subcommand to show its usage.
+To send either flag as literal text, put it after a bare `--`.
+
+`thread settle` is safe to repeat. It refuses workers the user has pinned, grouped, or
+snoozed. An expired snooze leaves the worker eligible for settlement.
+
+`thread send --follow` changes when the worker wakes the bot. Use `now` to wake when the worker
+stops, `attention` to wake when it fails or needs someone, or `routine` to check it on a later
+routine without a wake. Omit the flag to keep the current mode.
 
 Each worker starts under one item or routine. The bot names the routine explicitly because a wake
 can combine routine events and user requests. Existing unlinked workers remain usable. Starting

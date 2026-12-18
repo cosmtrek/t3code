@@ -107,7 +107,7 @@ export interface Connector {
   readonly instances: Effect.Effect<ReadonlyArray<Omit<Instance, "kind">>>;
   /** The flags each operation takes; any other `--word` is text. */
   readonly flags: Readonly<Record<string, FlagSpec>>;
-  readonly help: (instance: Instance) => string;
+  readonly help: (instance: Instance, operation?: string) => string;
   /** Lines for the wake packet's brief, for a bot that has the instance on. */
   readonly brief: (instance: Instance, settings: ConnectorSettings) => ReadonlyArray<string>;
   readonly resolve: (
