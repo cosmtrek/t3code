@@ -1099,6 +1099,7 @@ const ConversationInput = Schema.Struct({
   channelId: Schema.String,
   conversationId: Schema.String,
   cursor: Schema.optional(Schema.String),
+  root: Schema.optional(Schema.String),
 });
 const decodeConversationInput = Schema.decodeUnknownEffect(ConversationInput);
 
@@ -1110,6 +1111,15 @@ const readConversation = Effect.fn("ForkInbox.readConversation")(function* (
   const input = yield* decodeConversationInput(Object.fromEntries(query)).pipe(
     Effect.mapError((cause) => badRequest("Name the channel and conversation.", undefined, cause)),
   );
+  if (input.root !== undefined) {
+    const chain = yield* readChain(input.channelId, input.conversationId, input.root, { cacheMs });
+    return {
+      messages: chain.messages,
+      nextCursor: null,
+      stale: chain.stale,
+      skipped: chain.skipped,
+    };
+  }
   const { hub } = yield* InboxRuntime;
   const page = yield* hub
     .getJson(

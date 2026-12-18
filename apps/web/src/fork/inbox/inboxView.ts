@@ -27,7 +27,47 @@ const FILTER_NOUNS: Readonly<Record<InboxFilter, string>> = {
 };
 
 /** "No conversations", or "No DMs" when a filter is what empties the list. */
-export const emptyListTitle = (filter: InboxFilter) => `No ${FILTER_NOUNS[filter]}`;
+export function emptyListTitle(
+  filter: InboxFilter,
+  options?: { readonly hasSearch?: boolean; readonly onlyOpenFollowUp?: boolean },
+): string {
+  if (options?.hasSearch) return "No matching conversations";
+  if (options?.onlyOpenFollowUp) {
+    return filter === "all"
+      ? "No conversations with open follow-ups"
+      : `No ${FILTER_NOUNS[filter]} with open follow-ups`;
+  }
+  return `No ${FILTER_NOUNS[filter]}`;
+}
+
+const CONVERSATION_KIND_LABELS: Readonly<Record<ConversationKind, string>> = {
+  dm: "DM",
+  group: "Group",
+  topic_group: "Topic group",
+};
+
+/** Compact header subtitle: `Channel · Kind`, plus `Environment` when more than one is connected. */
+export function conversationContextLabel(
+  channelName: string,
+  kind: ConversationKind,
+  environmentLabel?: string | null,
+): string {
+  const base = `${channelName} · ${CONVERSATION_KIND_LABELS[kind]}`;
+  return environmentLabel ? `${base} · ${environmentLabel}` : base;
+}
+
+/** Local case-insensitive match against conversation title, last message preview, or unsent draft. */
+export function matchesSearch(
+  conversation: Pick<InboxConversation, "kind" | "name" | "lastMessage">,
+  query: string,
+  draft?: string | null,
+): boolean {
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0) return true;
+  if (nameOrUnknown(conversation.name).toLowerCase().includes(needle)) return true;
+  if (lastMessageLine(conversation).toLowerCase().includes(needle)) return true;
+  return draft ? draft.toLowerCase().includes(needle) : false;
+}
 
 /** "3 items from the adapter could not be read." */
 export function skippedNotice(skipped: number): string | null {
@@ -228,6 +268,62 @@ export function conversationRows(
     else threads.set(rootId, [...(threads.get(rootId) ?? []), row]);
   }
   return timeline.map((row) => ({ ...row, thread: threads.get(row.message.id) ?? [] }));
+}
+
+/**
+ * Merges thread replies loaded on demand with any replies already on the conversation timeline,
+ * dropping the root message itself and keeping each reply once in chronological order.
+ */
+export function mergeThreadReplies(
+  rootId: string,
+  loaded: ReadonlyArray<ConversationRow>,
+  fetched: ReadonlyArray<InboxMessage> | null,
+  delegations: ReadonlyArray<InboxDelegation>,
+  timelineMessages: ReadonlyArray<InboxMessage>,
+): ReadonlyArray<ConversationRow> {
+  if (fetched === null) return loaded;
+  const byId = new Map<string, InboxMessage>();
+  for (const message of timelineMessages) byId.set(message.id, message);
+  const repliesById = new Map<string, InboxMessage>();
+  for (const message of fetched) {
+    byId.set(message.id, message);
+    if (message.id !== rootId) repliesById.set(message.id, message);
+  }
+  for (const row of loaded) {
+    byId.set(row.message.id, row.message);
+    if (row.message.id !== rootId) repliesById.set(row.message.id, row.message);
+  }
+  const byAnchor = new Map<string, InboxDelegation[]>();
+  for (const delegation of delegations) {
+    const list = byAnchor.get(delegation.anchorMessageId) ?? [];
+    list.push(delegation);
+    byAnchor.set(delegation.anchorMessageId, list);
+  }
+  const ordered = [...repliesById.values()].toSorted(
+    (left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt),
+  );
+  return ordered.map((message) => {
+    const replyTo = message.replyTo ?? null;
+    const answered = replyTo === null ? undefined : byId.get(replyTo.id);
+    const quote =
+      replyTo === null
+        ? null
+        : answered
+          ? quoteOfMessage(answered)
+          : replyTo.preview !== null
+            ? quoteOf(replyTo.authorName, replyTo.preview)
+            : "An earlier message";
+    const image = answered?.attachments.find((attachment) => attachment.kind === "image");
+    const quoteImage =
+      answered && image ? { messageId: answered.id, key: image.key, name: image.name } : null;
+    return {
+      message,
+      quote,
+      quoteImage,
+      delegations: byAnchor.get(message.id) ?? [],
+      thread: [],
+    };
+  });
 }
 
 /** A topic group's topic: its post, or only its replies when the post is older than the pages read. */

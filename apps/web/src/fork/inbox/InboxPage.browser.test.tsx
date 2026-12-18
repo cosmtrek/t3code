@@ -1,7 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../../test/render";
@@ -14,6 +14,7 @@ import type {
 } from "../types";
 import { useForkResource } from "../useForkResource";
 import { InboxPage } from "./InboxPage";
+import { replyDraftKey, saveReply } from "./replyDrafts";
 import { useInboxOverviews } from "./useInboxOverviews";
 
 vi.mock(import("@tanstack/react-router"), async (original) => ({
@@ -339,5 +340,113 @@ describe("Inbox follow-ups", () => {
     const popover = page.getByRole("dialog", { name: "Follow-ups" });
     await expect.element(popover.getByText("Ready", { exact: true })).toBeVisible();
     await expect.element(popover.getByText("Done", { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("declutters single-channel header, filters by search/draft/open follow-up, and shows context subtitle", async () => {
+    localStorage.clear();
+    await page.viewport(1280, 800);
+    const testId = "inbox-search-filter";
+    setup(testId, [followUp]);
+    saveReply(replyDraftKey(testId, conversation.channelId, other.id), {
+      text: "Drafting release notes",
+      replyTo: null,
+    });
+    await using screen = await render(<InboxPage />, { container: inboxContainer(1150) });
+
+    // Single channel renders clean header without redundant channel/environment dropdowns.
+    await expect.element(screen.getByRole("heading", { name: "Example" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Channel" })).not.toBeInTheDocument();
+
+    const list = screen.getByRole("region", { name: "Conversations" });
+    await expect.element(list.getByText("[Draft]", { exact: false })).toBeVisible();
+
+    // Local search matches saved draft text as well as titles/previews.
+    const search = screen.getByRole("searchbox", { name: "Search conversations" });
+    await userEvent.fill(search, "release notes");
+    await expect.element(list.getByRole("button", { name: /\bOther\b/ })).toBeVisible();
+    await expect.element(list.getByRole("button", { name: /\bTeam\b/ })).not.toBeInTheDocument();
+
+    await screen.getByRole("button", { name: "Clear search" }).click();
+    await expect.element(list.getByRole("button", { name: /\bTeam\b/ })).toBeVisible();
+
+    // Filters menu supports Has open follow-up and marks the trigger active.
+    await screen.getByRole("button", { name: "Filters" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Has open follow-up" }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(list.getByRole("button", { name: /\bTeam\b/ })).toBeVisible();
+    await expect.element(list.getByRole("button", { name: /\bOther\b/ })).not.toBeInTheDocument();
+    expect(screen.container.querySelector("[data-filter-active='true']")).toBeInTheDocument();
+
+    // Opening the conversation displays its Channel · Kind header subtitle.
+    await list.getByRole("button", { name: /\bTeam\b/ }).click();
+    await expect.element(screen.getByText("Example · Group")).toBeVisible();
+    localStorage.clear();
+  });
+
+  it("merges multi-environment channels into one switcher with attention cue", async () => {
+    localStorage.clear();
+    await page.viewport(1280, 800);
+    const access = { read: true, send: true, stale: false };
+    const envA = EnvironmentId.make("inbox-multi-a");
+    const envB = EnvironmentId.make("inbox-multi-b");
+    setup("inbox-multi-a", []);
+    vi.mocked(useInboxOverviews).mockReturnValue([
+      {
+        environmentId: envA,
+        label: "Work Mac",
+        unreadCount: 0,
+        channels: [
+          {
+            id: "ch1",
+            kind: "example",
+            name: "Feishu",
+            status: "online",
+            statusSince: when,
+            lastSyncAt: when,
+            selfName: null,
+            access,
+            capabilities: [],
+            unreadCount: 0,
+            attention: null,
+            error: null,
+          },
+        ],
+      },
+      {
+        environmentId: envB,
+        label: "Home Linux",
+        unreadCount: 2,
+        channels: [
+          {
+            id: "ch2",
+            kind: "example",
+            name: "Slack",
+            status: "online",
+            statusSince: when,
+            lastSyncAt: when,
+            selfName: null,
+            access,
+            capabilities: [],
+            unreadCount: 2,
+            attention: null,
+            error: null,
+          },
+        ],
+      },
+    ]);
+
+    await using screen = await render(<InboxPage />, { container: inboxContainer(1150) });
+    const switcher = screen.getByRole("button", { name: "Channel" });
+    await expect.element(switcher).toBeVisible();
+    expect(switcher.element().querySelector('[aria-label="Other channels need you"]')).toBeTruthy();
+
+    await switcher.click();
+    await expect.element(page.getByText("Work Mac")).toBeVisible();
+    await expect.element(page.getByText("Home Linux")).toBeVisible();
+    await page.getByRole("menuitemradio", { name: /Slack/ }).click();
+    await expect
+      .element(screen.getByRole("button", { name: "Channel" }))
+      .toHaveTextContent("Slack");
+    localStorage.clear();
   });
 });

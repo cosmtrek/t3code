@@ -3,15 +3,25 @@ import { invalidatesInbox } from "@t3tools/fork-client/sse";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   CableIcon,
+  ChevronDownIcon,
   ListFilterIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
+  SearchIcon,
+  TriangleAlertIcon,
   UnplugIcon,
+  XIcon,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useEffectEvent,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
 import { RightPanelResizeHandle } from "../../components/preview/RightPanelResizeHandle";
-import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import {
   Empty,
@@ -20,28 +30,26 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "../../components/ui/empty";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../../components/ui/input-group";
 import {
   Menu,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
   MenuRadioItemIndicator,
+  MenuSeparator,
   MenuTrigger,
 } from "../../components/ui/menu";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
 import { SidebarInset } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { RESIZABLE_WIDTH_PROPERTY, useResizableWidth } from "../../hooks/useResizableWidth";
 import { cn } from "../../lib/utils";
 import { useQuietThreadShells } from "../../state/entities";
 import { rememberBot } from "../bot/BotsPage";
-import { CHANNEL_STATUS_LABELS, ChannelStatusDot, formatSince } from "../presentation";
+import { CHANNEL_STATUS_LABELS, ChannelStatusDot, UnreadCount, formatSince } from "../presentation";
 import type { InboxConversation, InboxDelegation, InboxResponse } from "../types";
 import { useForkResource } from "../useForkResource";
 import { ConversationPane, forgetPlace, type FocusRequest } from "./ConversationPane";
@@ -52,9 +60,11 @@ import { ConversationList, type ConversationListItem } from "./InboxList";
 import {
   INBOX_FILTERS,
   channelBanner,
+  conversationContextLabel,
   emptyListTitle,
   followUpMarkerState,
   matchesFilter,
+  matchesSearch,
   mostPressingFollowUpState,
   needsYou,
   skippedNotice,
@@ -62,6 +72,7 @@ import {
   type OpenFollowUpState,
 } from "./inboxView";
 import { markDelegationSeen, setConversationRead, settleDelegation } from "./itemActions";
+import { useChannelReplyDrafts } from "./replyDrafts";
 import { useInboxOverviews, type EnvironmentInbox } from "./useInboxOverviews";
 
 const ENVIRONMENT_STORAGE_KEY = "t3code:fork-inbox-environment";
@@ -85,6 +96,7 @@ function storeEnvironment(environmentId: string) {
 interface RememberedView {
   readonly channelId: string | null;
   readonly filter: InboxFilter;
+  readonly onlyOpenFollowUp: boolean;
   readonly conversationId: string | null;
   readonly opened: { readonly id: string; readonly newSince: string | null };
   readonly heldId: string | null;
@@ -130,6 +142,13 @@ export function InboxPage() {
     inboxes[0] ??
     null;
 
+  const selectEnvironmentChannel = (nextEnvironmentId: EnvironmentId, nextChannelId: string) => {
+    const previous = rememberedViews.get(nextEnvironmentId) ?? {};
+    rememberedViews.set(nextEnvironmentId, { ...previous, channelId: nextChannelId });
+    setChosenEnvironment(nextEnvironmentId);
+    storeEnvironment(nextEnvironmentId);
+  };
+
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -137,30 +156,8 @@ export function InboxPage() {
           <EnvironmentInboxView
             key={inbox.environmentId}
             inbox={inbox}
-            environmentPicker={
-              inboxes.length > 1 ? (
-                <Select
-                  value={inbox.environmentId}
-                  onValueChange={(value) => {
-                    if (!value) return;
-                    setChosenEnvironment(value);
-                    storeEnvironment(value);
-                  }}
-                >
-                  <SelectTrigger aria-label="Environment" size="xs" className="w-auto min-w-0">
-                    <SelectValue>{inbox.label}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {inboxes.map((candidate) => (
-                      <SelectItem key={candidate.environmentId} value={candidate.environmentId}>
-                        {candidate.label}
-                        {candidate.unreadCount > 0 ? ` (${candidate.unreadCount})` : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              ) : null
-            }
+            inboxes={inboxes}
+            onSelectEnvironmentChannel={selectEnvironmentChannel}
           />
         ) : (
           <>
@@ -212,10 +209,15 @@ function InboxEmpty({
 
 function EnvironmentInboxView({
   inbox,
-  environmentPicker,
+  inboxes,
+  onSelectEnvironmentChannel,
 }: {
   readonly inbox: EnvironmentInbox;
-  readonly environmentPicker: ReactNode;
+  readonly inboxes: ReadonlyArray<EnvironmentInbox>;
+  readonly onSelectEnvironmentChannel: (
+    nextEnvironmentId: EnvironmentId,
+    nextChannelId: string,
+  ) => void;
 }) {
   const environmentId = inbox.environmentId;
   const navigate = useNavigate();
@@ -237,6 +239,13 @@ function EnvironmentInboxView({
     inbox.channels.find((candidate) => candidate.access.read) ??
     inbox.channels[0]!;
   const [filter, setFilter] = remember("filter", "all");
+  const [onlyOpenFollowUp, setOnlyOpenFollowUp] = remember("onlyOpenFollowUp", false);
+  const [query, setQuery] = useState("");
+  const [queryChannelId, setQueryChannelId] = useState(channel.id);
+  if (queryChannelId !== channel.id) {
+    setQueryChannelId(channel.id);
+    setQuery("");
+  }
   const [conversationId, setConversationId] = remember("conversationId", null);
   // Opening reads the conversation, so where its new messages start is taken before that.
   const [opened, setOpened] = remember("opened", { id: "", newSince: null });
@@ -247,6 +256,7 @@ function EnvironmentInboxView({
   // Reads sent but not yet read back, shown at once so the list answers the click.
   const [pendingReads, setPendingReads] = useState<ReadonlySet<string>>(new Set());
 
+  const drafts = useChannelReplyDrafts(environmentId, channel.id);
   const handlers = useForkResource<BotHandlers>(
     channel.access.read ? environmentId : null,
     `/bots/handlers?channelId=${encodeURIComponent(channel.id)}`,
@@ -266,8 +276,10 @@ function EnvironmentInboxView({
   const shells = useQuietThreadShells();
   const shellsByKey = new Map(shells.map((shell) => [`${shell.environmentId}:${shell.id}`, shell]));
   const openFollowUpStatesByConversation = new Map<string, OpenFollowUpState[]>();
+  const openFollowUpIds = new Set<string>();
   for (const delegation of delegations) {
     if (delegation.settledAt !== null) continue;
+    openFollowUpIds.add(delegation.conversationId);
     const shell =
       !delegation.handler && delegation.thread
         ? shellsByKey.get(`${environmentId}:${delegation.thread.threadId}`)
@@ -287,13 +299,26 @@ function EnvironmentInboxView({
     (candidate) => candidate.conversationId === conversationId,
   );
   const conversation = conversations.find((candidate) => candidate.id === conversationId) ?? null;
-  const visibleConversations = conversations.filter((candidate) =>
-    matchesFilter(filter, candidate.kind),
+  const isFiltered = filter !== "all" || onlyOpenFollowUp;
+  const hasSearch = query.trim().length > 0;
+  const visibleConversations = conversations.filter(
+    (candidate) =>
+      matchesFilter(filter, candidate.kind) &&
+      (!onlyOpenFollowUp || openFollowUpIds.has(candidate.id)) &&
+      matchesSearch(candidate, query, drafts.get(candidate.id)),
   );
   const listItems = listItemsFor(visibleConversations, heldId, openFollowUpByConversation);
   const readOnly = listing.data?.access.stale ?? !channel.access.send;
   const banner = channelBanner(channel);
   const syncedLabel = `${channel.selfName ? `${channel.selfName} · ` : ""}synced ${formatSince(channel.lastSyncAt)}`;
+  const totalChannels = inboxes.reduce((sum, item) => sum + item.channels.length, 0);
+  const otherChannelAttention = inboxes.some((candidateInbox) =>
+    candidateInbox.channels.some(
+      (candidateChannel) =>
+        !(candidateInbox.environmentId === environmentId && candidateChannel.id === channel.id) &&
+        (candidateChannel.unreadCount ?? 0) > 0,
+    ),
+  );
 
   // Opening is reading. A message that lands while the conversation is open stays unread until
   // the user acts on it again (opens it once more, or starts a reply), so the dot never just blinks.
@@ -342,6 +367,11 @@ function EnvironmentInboxView({
     if (!(await settleDelegation(environmentId, target, settled))) return;
     await listing.refresh();
   };
+  const clearFilters = () => {
+    setFilter("all");
+    setOnlyOpenFollowUp(false);
+    setQuery("");
+  };
   let list: ReactNode;
   if (!channel.access.read) {
     list = <InboxEmpty icon={<UnplugIcon />} title="Channel unavailable" settingsLink />;
@@ -351,12 +381,19 @@ function EnvironmentInboxView({
     list = <p className="px-4 py-6 text-sm text-muted-foreground">Loading…</p>;
   } else if (visibleConversations.length === 0) {
     list = (
-      <InboxEmpty icon={<MessagesSquareIcon />} title={emptyListTitle(filter)}>
-        {filter === "all" ? null : (
-          <Button size="sm" variant="outline" onClick={() => setFilter("all")}>
-            Clear filter
+      <InboxEmpty
+        icon={<MessagesSquareIcon />}
+        title={emptyListTitle(filter, { hasSearch, onlyOpenFollowUp })}
+      >
+        {hasSearch || isFiltered ? (
+          <Button size="sm" variant="outline" onClick={clearFilters}>
+            {hasSearch && !isFiltered
+              ? "Clear search"
+              : hasSearch
+                ? "Clear search and filters"
+                : "Clear filter"}
           </Button>
-        )}
+        ) : null}
       </InboxEmpty>
     );
   } else {
@@ -364,6 +401,7 @@ function EnvironmentInboxView({
       <ConversationList
         items={listItems}
         selectedId={conversationId}
+        drafts={drafts}
         handlers={{ onSelect: selectConversation }}
       />
     );
@@ -388,75 +426,167 @@ function EnvironmentInboxView({
             className="-right-1 left-auto hidden @2xl/inbox:block any-pointer-coarse:-right-2 any-pointer-coarse:left-auto"
           />
           <PaneHeader edge="list">
-            <h1 className="shrink-0 px-1 text-sm font-medium">Inbox</h1>
-            {environmentPicker}
-            {inbox.channels.length > 1 ? (
-              <Select value={channel.id} onValueChange={(value) => value && setChannelId(value)}>
-                <SelectTrigger aria-label="Channel" size="xs" className="w-auto min-w-0">
-                  <SelectValue>{channel.name}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  {inbox.channels.map((candidate) => (
-                    <SelectItem key={candidate.id} value={candidate.id}>
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span className="truncate">{candidate.name}</span>
-                        {candidate.status === "online" ? null : (
-                          <ChannelStatusDot status={candidate.status} />
-                        )}
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            ) : null}
-            {banner === null ? null : (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Badge role="status" variant={banner.tone === "error" ? "error" : "warning"} />
-                  }
-                >
-                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
-                  {CHANNEL_STATUS_LABELS[channel.status]}
-                </TooltipTrigger>
-                <TooltipPopup className="max-w-xs">
-                  {banner.text} · {syncedLabel}
-                </TooltipPopup>
-              </Tooltip>
+            {totalChannels <= 1 ? (
+              <div className="flex min-w-0 flex-1 items-baseline gap-1.5 px-1">
+                <h1 className="truncate text-sm font-medium text-foreground">{channel.name}</h1>
+                <span className="shrink-0 text-xs text-muted-foreground/70">Inbox</span>
+              </div>
+            ) : (
+              <div className="flex min-w-0 flex-1 items-center">
+                <Menu>
+                  <MenuTrigger render={<Button size="xs" variant="ghost" aria-label="Channel" />}>
+                    <span className="max-w-44 truncate text-sm font-medium">{channel.name}</span>
+                    {otherChannelAttention ? (
+                      <span
+                        role="img"
+                        aria-label="Other channels need you"
+                        className="size-1.5 shrink-0 rounded-full bg-primary"
+                      />
+                    ) : null}
+                    <ChevronDownIcon />
+                  </MenuTrigger>
+                  <MenuPopup align="start">
+                    <MenuRadioGroup
+                      value={`${environmentId}\u0000${channel.id}`}
+                      onValueChange={(value) => {
+                        const separator = value.indexOf("\u0000");
+                        if (separator === -1) return;
+                        const nextEnv = value.slice(0, separator) as EnvironmentId;
+                        const nextChannel = value.slice(separator + 1);
+                        if (nextEnv === environmentId) setChannelId(nextChannel);
+                        else onSelectEnvironmentChannel(nextEnv, nextChannel);
+                      }}
+                    >
+                      {inboxes.map((candidateInbox, index) => {
+                        const items = candidateInbox.channels.map((candidateChannel) => {
+                          const count = candidateChannel.unreadCount ?? 0;
+                          return (
+                            <MenuRadioItem
+                              key={`${candidateInbox.environmentId}\u0000${candidateChannel.id}`}
+                              value={`${candidateInbox.environmentId}\u0000${candidateChannel.id}`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <span className="min-w-0 flex-1 truncate">
+                                  {candidateChannel.name}
+                                </span>
+                                {candidateChannel.status === "online" ? null : (
+                                  <ChannelStatusDot status={candidateChannel.status} />
+                                )}
+                                {count > 0 ? <UnreadCount count={count} /> : null}
+                                <MenuRadioItemIndicator />
+                              </span>
+                            </MenuRadioItem>
+                          );
+                        });
+                        if (inboxes.length === 1) return items;
+                        return (
+                          <Fragment key={candidateInbox.environmentId}>
+                            {index > 0 ? <MenuSeparator /> : null}
+                            <MenuGroup>
+                              <MenuGroupLabel>{candidateInbox.label}</MenuGroupLabel>
+                              {items}
+                            </MenuGroup>
+                          </Fragment>
+                        );
+                      })}
+                    </MenuRadioGroup>
+                  </MenuPopup>
+                </Menu>
+              </div>
             )}
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button
-                    size="xs"
-                    variant="ghost-muted"
-                    aria-label="Filters"
-                    className="ms-auto"
+            <div className="ms-auto flex shrink-0 items-center gap-0.5">
+              {banner === null ? null : (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        role="status"
+                        aria-label={CHANNEL_STATUS_LABELS[channel.status]}
+                      />
+                    }
+                  >
+                    <TriangleAlertIcon
+                      className={banner.tone === "error" ? "text-error-foreground" : "text-warning"}
+                    />
+                  </TooltipTrigger>
+                  <TooltipPopup className="max-w-xs">
+                    {banner.text} · {syncedLabel}
+                  </TooltipPopup>
+                </Tooltip>
+              )}
+              <div className="relative">
+                <Menu>
+                  <MenuTrigger
+                    render={<Button size="icon-xs" variant="ghost-muted" aria-label="Filters" />}
+                  >
+                    <ListFilterIcon className={isFiltered ? "text-primary" : undefined} />
+                  </MenuTrigger>
+                  <MenuPopup align="end">
+                    <MenuRadioGroup
+                      value={filter}
+                      onValueChange={(next) => setFilter(next as InboxFilter)}
+                    >
+                      {INBOX_FILTERS.map((option) => (
+                        <MenuRadioItem key={option.id} value={option.id}>
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                            <MenuRadioItemIndicator />
+                          </span>
+                        </MenuRadioItem>
+                      ))}
+                    </MenuRadioGroup>
+                    <MenuSeparator />
+                    <MenuCheckboxItem
+                      checked={onlyOpenFollowUp}
+                      indicatorPlacement="end"
+                      onCheckedChange={(checked) => setOnlyOpenFollowUp(checked)}
+                    >
+                      Has open follow-up
+                    </MenuCheckboxItem>
+                  </MenuPopup>
+                </Menu>
+                {isFiltered ? (
+                  <span
+                    aria-hidden
+                    data-filter-active="true"
+                    className="pointer-events-none absolute top-0.5 end-0.5 size-1.5 rounded-full bg-primary"
                   />
-                }
-              >
-                <ListFilterIcon />
-                {filter === "all" ? null : (
-                  <span>{INBOX_FILTERS.find((option) => option.id === filter)?.label}</span>
-                )}
-              </MenuTrigger>
-              <MenuPopup align="end">
-                <MenuRadioGroup
-                  value={filter}
-                  onValueChange={(next) => setFilter(next as InboxFilter)}
-                >
-                  {INBOX_FILTERS.map((option) => (
-                    <MenuRadioItem key={option.id} value={option.id}>
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                        <MenuRadioItemIndicator />
-                      </span>
-                    </MenuRadioItem>
-                  ))}
-                </MenuRadioGroup>
-              </MenuPopup>
-            </Menu>
+                ) : null}
+              </div>
+            </div>
           </PaneHeader>
+          {channel.access.read ? (
+            <div className="shrink-0 px-2 pt-2 pb-1">
+              <InputGroup>
+                <InputGroupAddon align="inline-start">
+                  <SearchIcon />
+                </InputGroupAddon>
+                <InputGroupInput
+                  type="search"
+                  size="compact"
+                  aria-label="Search conversations"
+                  placeholder="Search conversations…"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+                {query.length > 0 ? (
+                  <InputGroupAddon align="inline-end">
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost-muted"
+                      aria-label="Clear search"
+                      onClick={() => setQuery("")}
+                    >
+                      <XIcon />
+                    </Button>
+                  </InputGroupAddon>
+                ) : null}
+              </InputGroup>
+            </div>
+          ) : null}
           {listing.data?.truncatedAtPages ? (
             <p className="shrink-0 px-3 pb-1.5 text-xs text-muted-foreground">
               Showing the first {listing.data.truncatedAtPages} pages.
@@ -476,6 +606,11 @@ function EnvironmentInboxView({
           <ConversationPane
             environmentId={environmentId}
             conversation={conversation}
+            contextLabel={conversationContextLabel(
+              channel.name,
+              conversation.kind,
+              inboxes.length > 1 ? inbox.label : null,
+            )}
             delegations={conversationDelegations}
             focus={focus}
             newSince={opened.id === conversation.id ? opened.newSince : null}

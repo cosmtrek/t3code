@@ -12,6 +12,7 @@ import { wordsHast } from "../../markdown/wordsHast";
 import type { InboxConversation, InboxDelegation, InboxMessage } from "../types";
 import {
   anchorOf,
+  conversationContextLabel,
   conversationRows,
   emptyListTitle,
   followUpMarkerState,
@@ -21,12 +22,14 @@ import {
   mentionParts,
   mentionSuggestions,
   mergeConversationPages,
+  mergeThreadReplies,
   cardText,
   forwardEntries,
   nestChatListMarkdown,
   needsYou,
   minuteToMs,
   matchesFilter,
+  matchesSearch,
   mostPressingFollowUpState,
   partitionFollowUps,
   quoteOf,
@@ -43,6 +46,71 @@ describe("emptyListTitle", () => {
     ["topics", "No topic groups"],
   ] as const)("names an empty list filtered to %s", (filter, title) => {
     expect(emptyListTitle(filter)).toBe(title);
+  });
+
+  it("accounts for search queries and open follow-up filtering", () => {
+    expect(emptyListTitle("all", { hasSearch: true })).toBe("No matching conversations");
+    expect(emptyListTitle("all", { onlyOpenFollowUp: true })).toBe(
+      "No conversations with open follow-ups",
+    );
+    expect(emptyListTitle("dm", { onlyOpenFollowUp: true })).toBe("No DMs with open follow-ups");
+  });
+});
+
+describe("conversationContextLabel", () => {
+  it("formats Channel · Kind and appends environment when multi-env", () => {
+    expect(conversationContextLabel("Feishu", "dm")).toBe("Feishu · DM");
+    expect(conversationContextLabel("Feishu", "group", null)).toBe("Feishu · Group");
+    expect(conversationContextLabel("Feishu", "topic_group", "Work Mac")).toBe(
+      "Feishu · Topic group · Work Mac",
+    );
+  });
+});
+
+describe("matchesSearch", () => {
+  const conversation: Pick<InboxConversation, "kind" | "name" | "lastMessage"> = {
+    kind: "group",
+    name: "Platform team",
+    lastMessage: {
+      id: "m1",
+      createdAt: "2026-11-30T10:00:00.000Z",
+      author: { id: "u1", name: "Priya", isSelf: false },
+      preview: "Cache hit rate dropped",
+    },
+  };
+
+  it("matches by title, message preview, or unsent draft text", () => {
+    expect(matchesSearch(conversation, "")).toBe(true);
+    expect(matchesSearch(conversation, "platform")).toBe(true);
+    expect(matchesSearch(conversation, "cache hit")).toBe(true);
+    expect(matchesSearch(conversation, "priya")).toBe(true);
+    expect(matchesSearch(conversation, "rollback plan", "Preparing rollback plan")).toBe(true);
+    expect(matchesSearch(conversation, "unrelated", "Preparing rollback plan")).toBe(false);
+  });
+});
+
+describe("mergeThreadReplies", () => {
+  const baseMessage = (id: string, minute: number, text: string): InboxMessage => ({
+    id,
+    createdAt: `2026-11-30T10:0${minute}:00.000Z`,
+    author: { id: "u1", name: "Ada", isSelf: false },
+    mentionsSelf: false,
+    text,
+    attachments: [],
+    links: [],
+  });
+
+  it("merges on-demand replies with timeline replies, drops the root, and deduplicates in order", () => {
+    const root = baseMessage("r0", 0, "Root");
+    const early = { ...baseMessage("r1", 1, "First reply"), rootId: "r0", inThread: true };
+    const lateOld = { ...baseMessage("r2", 2, "Stale reply"), rootId: "r0", inThread: true };
+    const lateFresh = { ...baseMessage("r2", 2, "Fresh reply"), rootId: "r0", inThread: true };
+    const loadedRows = conversationRows([root, lateFresh], [])[0]!.thread;
+    const merged = mergeThreadReplies("r0", loadedRows, [root, early, lateOld], [], [root]);
+    expect(merged.map((row) => [row.message.id, row.message.text])).toEqual([
+      ["r1", "First reply"],
+      ["r2", "Fresh reply"],
+    ]);
   });
 });
 

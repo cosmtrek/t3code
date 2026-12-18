@@ -1,5 +1,6 @@
 import { LegendList } from "@legendapp/list/react";
-import { CopyIcon, EllipsisIcon } from "lucide-react";
+import { botInitial } from "@t3tools/fork-client/bots";
+import { BellOffIcon, CopyIcon, EllipsisIcon, HashIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -7,7 +8,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn } from "../../lib/utils";
 import { UnreadCount } from "../presentation";
-import type { InboxConversation } from "../types";
+import type { ConversationKind, InboxConversation } from "../types";
 import { FOLLOW_UP_DOT_CLASS, FOLLOW_UP_STATE_WORDS } from "./followUpStatus";
 import {
   agoLabel,
@@ -23,6 +24,31 @@ export interface ConversationHandlers {
 }
 
 const LIST_CLASS = "min-h-0 flex-1 overscroll-contain [scrollbar-gutter:stable]";
+
+function ConversationAvatar({
+  kind,
+  name,
+}: {
+  readonly kind: ConversationKind;
+  readonly name: string;
+}) {
+  return (
+    <span
+      aria-hidden
+      className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-foreground/8 text-muted-foreground"
+    >
+      {kind === "dm" ? (
+        <span className="text-xs font-semibold text-foreground/75">
+          {botInitial(nameOrUnknown(name))}
+        </span>
+      ) : kind === "topic_group" ? (
+        <HashIcon className="size-4" />
+      ) : (
+        <UsersIcon className="size-4" />
+      )}
+    </span>
+  );
+}
 
 export function ConversationMenu({ conversation }: { readonly conversation: InboxConversation }) {
   return (
@@ -52,12 +78,14 @@ export function ConversationMenu({ conversation }: { readonly conversation: Inbo
 function ConversationRow({
   conversation,
   followUpState,
+  draft,
   now,
   selected,
   handlers,
 }: {
   readonly conversation: InboxConversation;
   readonly followUpState: OpenFollowUpState | null;
+  readonly draft: string | undefined;
   readonly now: number;
   readonly selected: boolean;
   readonly handlers: ConversationHandlers;
@@ -77,46 +105,56 @@ function ConversationRow({
       >
         <button
           type="button"
-          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left"
           aria-current={selected ? "true" : undefined}
           onClick={() => handlers.onSelect(conversation)}
         >
-          <span className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-              {nameOrUnknown(conversation.name)}
+          <ConversationAvatar kind={conversation.kind} name={conversation.name} />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="flex min-w-0 flex-1 items-center gap-1">
+                <span className="truncate text-sm font-medium text-foreground">
+                  {nameOrUnknown(conversation.name)}
+                </span>
+                {conversation.muted ? (
+                  <BellOffIcon
+                    className="size-3 shrink-0 text-muted-foreground/60"
+                    aria-label="Muted"
+                  />
+                ) : null}
+              </span>
+              <span className="ms-auto flex shrink-0 items-center gap-1.5">
+                {followUpState && followUpLabel ? (
+                  <span
+                    role="img"
+                    aria-label={followUpLabel}
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      FOLLOW_UP_DOT_CLASS[followUpState],
+                    )}
+                  />
+                ) : null}
+                <span className="text-xs text-muted-foreground/70 tabular-nums pointer-fine:group-focus-within/row:invisible pointer-fine:group-hover/row:invisible pointer-fine:group-has-data-popup-open/row:invisible">
+                  {agoLabel(conversation.lastActivityAt, now)}
+                </span>
+              </span>
             </span>
-            <span className="ms-auto flex shrink-0 items-center gap-1.5">
-              {followUpState && followUpLabel ? (
-                <span
-                  role="img"
-                  aria-label={followUpLabel}
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    FOLLOW_UP_DOT_CLASS[followUpState],
-                  )}
-                />
-              ) : null}
-              {conversation.muted && badge > 0 ? (
-                <span
-                  role="img"
-                  aria-label="Muted, unread"
-                  className="size-1.5 rounded-full bg-foreground/25 pointer-fine:group-focus-within/row:invisible pointer-fine:group-hover/row:invisible pointer-fine:group-has-data-popup-open/row:invisible"
-                />
-              ) : (
-                <>
-                  {badge > 0 ? <UnreadCount count={badge} /> : null}
-                  <span className="text-xs text-muted-foreground/70 tabular-nums pointer-fine:group-focus-within/row:invisible pointer-fine:group-hover/row:invisible pointer-fine:group-has-data-popup-open/row:invisible">
-                    {agoLabel(conversation.lastActivityAt, now)}
-                  </span>
-                </>
-              )}
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                {conversation.mentioned ? (
+                  <span className="font-medium text-primary">[@you] </span>
+                ) : null}
+                {draft ? (
+                  <>
+                    <span className="font-medium text-error-foreground">[Draft] </span>
+                    {draft}
+                  </>
+                ) : (
+                  lastMessageLine(conversation)
+                )}
+              </span>
+              {badge > 0 ? <UnreadCount count={badge} muted={conversation.muted} /> : null}
             </span>
-          </span>
-          <span className="truncate text-xs text-muted-foreground">
-            {conversation.mentioned ? (
-              <span className="font-medium text-primary">[@you] </span>
-            ) : null}
-            {lastMessageLine(conversation)}
           </span>
         </button>
         {/* Takes the time's place on hover; touch has the open conversation's menu. */}
@@ -139,10 +177,12 @@ export type ConversationListItem =
 export function ConversationList({
   items,
   selectedId,
+  drafts,
   handlers,
 }: {
   readonly items: ReadonlyArray<ConversationListItem>;
   readonly selectedId: string | null;
+  readonly drafts?: ReadonlyMap<string, string>;
   readonly handlers: ConversationHandlers;
 }) {
   const now = minuteToMs(useNowMinute());
@@ -156,7 +196,7 @@ export function ConversationList({
       }
       getItemType={(item) => item.type}
       ListHeaderComponent={items[0]?.type === "conversation" ? <div className="h-1.5" /> : null}
-      extraData={{ selectedId, now, handlers }}
+      extraData={{ selectedId, now, drafts, handlers }}
       renderItem={({ item }) =>
         item.type === "section" ? (
           <p className="px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground">{item.label}</p>
@@ -164,6 +204,7 @@ export function ConversationList({
           <ConversationRow
             conversation={item.conversation}
             followUpState={item.followUpState ?? null}
+            draft={drafts?.get(item.conversation.id)}
             now={now}
             selected={item.conversation.id === selectedId}
             handlers={handlers}
@@ -172,7 +213,7 @@ export function ConversationList({
       }
       maintainVisibleContentPosition={{ data: scrolledDown }}
       onScroll={(event) => setScrolledDown(event.nativeEvent.contentOffset.y > 0)}
-      estimatedItemSize={56}
+      estimatedItemSize={60}
       drawDistance={600}
       className={LIST_CLASS}
     />
