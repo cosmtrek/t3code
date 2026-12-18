@@ -598,6 +598,23 @@ export function botAttention(status: BotRowStatus<string>): BotAttention | null 
   }
 }
 
+/**
+ * Adaptive sidebar density: bots that are working, failed, or waiting on the user expand to two
+ * lines so they stand out from quiet, unread, and paused single-line rows.
+ */
+export function isBotRowExpanded(
+  status: BotRowStatus<string>,
+  lastMessageRole?: BotChatMessage["role"] | null,
+): boolean {
+  if (status.kind === "paused") return false;
+  return (
+    status.kind === "question" ||
+    status.kind === "blocked" ||
+    status.kind === "working" ||
+    lastMessageRole === "error"
+  );
+}
+
 /** Bot work and memory threads, scoped by environment, for thread-list filtering. */
 export function botWorkThreadKeys(
   listings: ReadonlyArray<{
@@ -779,6 +796,7 @@ export function resolveBotShortcuts(
 ) {
   const shortcuts: BotShortcut[] = [];
   let hasBlockedOutsideScope = false;
+  const blockedOutsideScopeProjectIds = new Set<string>();
   const nowMs = options?.nowMs ?? DateTime.toEpochMillis(DateTime.nowUnsafe());
   for (const candidate of bot.shortcuts ?? []) {
     const shell = shellsByKey.get(`${environmentId}:${candidate.threadId}`);
@@ -798,7 +816,10 @@ export function resolveBotShortcuts(
       options?.allowedProjectKeys !== undefined &&
       !options.allowedProjectKeys.has(`${environmentId}:${projectId}`)
     ) {
-      hasBlockedOutsideScope ||= status === "attention";
+      if (status === "attention") {
+        hasBlockedOutsideScope = true;
+        blockedOutsideScopeProjectIds.add(projectId);
+      }
       continue;
     }
     shortcuts.push({
@@ -809,7 +830,11 @@ export function resolveBotShortcuts(
     });
   }
   shortcuts.sort((left, right) => SHORTCUT_PRIORITY[left.status] - SHORTCUT_PRIORITY[right.status]);
-  return { shortcuts, hasBlockedOutsideScope };
+  return {
+    shortcuts,
+    hasBlockedOutsideScope,
+    blockedOutsideScopeProjectIds: Array.from(blockedOutsideScopeProjectIds),
+  };
 }
 
 /** Posts made together, such as a reply and the pages it showed, read as one. */

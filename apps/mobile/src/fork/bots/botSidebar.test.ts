@@ -95,5 +95,9 @@ it.each([
     const outsideScope = botSidebarState({ ...args, allowedProjectKeys: new Set(["local:other"]) });
     expect(outsideScope.attention).toBeUndefined();
     expect(outsideScope.rows[0]?.shortcutRows).toEqual([]);
+    expect(outsideScope.rows[0]?.hasBlockedOutsideScope).toBe(dot === "attention");
+    expect(outsideScope.rows[0]?.blockedOutsideScopeProjectIds).toEqual(
+      dot === "attention" ? ["app"] : [],
+    );
   },
 );

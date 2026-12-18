@@ -68,12 +68,13 @@ export function botSidebarState<Shell extends ShortcutShell, Blocked extends str
       bot.workThreadId === null
         ? undefined
         : input.shells.get(`${environmentId}:${bot.workThreadId}`);
-    const { shortcuts } = resolveBotShortcuts(bot, environmentId, input.shells, {
-      ...(input.allowedProjectKeys === undefined
-        ? {}
-        : { allowedProjectKeys: input.allowedProjectKeys }),
-      nowMs: input.nowMs,
-    });
+    const { shortcuts, hasBlockedOutsideScope, blockedOutsideScopeProjectIds } =
+      resolveBotShortcuts(bot, environmentId, input.shells, {
+        ...(input.allowedProjectKeys === undefined
+          ? {}
+          : { allowedProjectKeys: input.allowedProjectKeys }),
+        nowMs: input.nowMs,
+      });
     const shortcutRows = shortcuts.flatMap((shortcut): BotSidebarShortcut<Shell>[] => {
       const key = `${environmentId}:${shortcut.threadId}`;
       const shell = input.shells.get(key);
@@ -96,6 +97,8 @@ export function botSidebarState<Shell extends ShortcutShell, Blocked extends str
       status: botRowStatus(bot, workBlocked, shortcuts),
       shortcutRows,
       revealShortcuts: shortcutRows.some((shortcut) => shortcut.selected),
+      hasBlockedOutsideScope,
+      blockedOutsideScopeProjectIds,
     };
   });
   const revealBots = rows.some((row) => row.revealShortcuts);
