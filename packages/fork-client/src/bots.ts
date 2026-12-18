@@ -222,7 +222,8 @@ export interface BotWorkspace {
     readonly prompt: string;
     readonly schedule:
       | { readonly type: "daily"; readonly time: string; readonly weekdays?: ReadonlyArray<number> }
-      | { readonly type: "every"; readonly minutes: number };
+      | { readonly type: "every"; readonly minutes: number }
+      | { readonly type: "cron"; readonly expression: string };
     readonly nextDueAt: string | null;
   }>;
   readonly memory: {
@@ -503,11 +504,18 @@ export function enabledBotConnectors(profile: BotWorkspace) {
 const DAY_NAMES = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 export function botScheduleLabel(schedule: BotWorkspace["routines"][number]["schedule"]) {
-  if (schedule.type === "every") return `Every ${schedule.minutes} min`;
-  const days = schedule.weekdays;
-  return !days || days.length === 0 || days.length === 7
-    ? `Daily ${schedule.time}`
-    : `${days.map((day) => DAY_NAMES[day]).join(", ")} ${schedule.time}`;
+  switch (schedule.type) {
+    case "every":
+      return `Every ${schedule.minutes} min`;
+    case "cron":
+      return `Cron ${schedule.expression}`;
+    case "daily": {
+      const days = schedule.weekdays;
+      return !days || days.length === 0 || days.length === 7
+        ? `Daily ${schedule.time}`
+        : `${days.map((day) => DAY_NAMES[day]).join(", ")} ${schedule.time}`;
+    }
+  }
 }
 
 export const BOT_MEMORY_INDEX = "MEMORY.md";

@@ -1087,7 +1087,8 @@ describe("Workspace", () => {
     expect(formatBotWorkspaceRunDuration(start, Date.parse("2026-11-29T11:26:00Z"))).toBe("1h 25m");
   });
 
-  it("formats interval and daily schedules, including selected weekdays and legacy daily data", () => {
+  it("formats cron, interval, and daily schedules, including legacy daily data", () => {
+    expect(botScheduleLabel({ type: "cron", expression: "*/5 * * * *" })).toBe("Cron */5 * * * *");
     expect(botScheduleLabel({ type: "every", minutes: 90 })).toBe("Every 90 min");
     for (const weekdays of [[], [1, 2, 3, 4, 5, 6, 7]]) {
       expect(botScheduleLabel({ type: "daily", time: "09:00", weekdays })).toBe("Daily 09:00");

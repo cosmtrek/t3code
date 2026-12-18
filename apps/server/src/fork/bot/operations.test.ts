@@ -1851,6 +1851,76 @@ describe("bot turns", () => {
       ),
   );
 
+  it.effect("adds, edits, displays and fires cron routines through the bot workspace", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        const tool = (...argv: string[]) => h.bot.runTool({ bot: botId, argv, stdin: "" });
+        const now = DateTime.makeZonedUnsafe("2026-12-18T10:00:00Z");
+        yield* TestClock.setTime(DateTime.toEpochMillis(now));
+        const brokenId = yield* store.addRoutine(botId, {
+          title: "Broken",
+          prompt: "Legacy prompt.",
+          schedule: { type: "cron", expression: "0 0 31 2 *" },
+          nextDueAt: "2026-12-18T10:05:00.000Z",
+        });
+        for (const command of ["add", "edit"]) {
+          expect(yield* tool("routine", command, "--help")).toContain('--cron "<5-field>"');
+        }
+        expect(
+          yield* tool(
+            "routine",
+            "add",
+            "--title",
+            "PR check",
+            "--cron",
+            " */5  * * * * ",
+            "Check PRs.",
+          ),
+        ).toContain("added: cron */5 * * * *.");
+        const check = (yield* store.listRoutines(botId)).find(({ title }) => title === "PR check")!;
+        const id = String(check.id);
+        expect(check).toMatchObject({
+          schedule: { type: "cron", expression: "*/5 * * * *" },
+          nextDueAt: "2026-12-18T10:05:00.000Z",
+        });
+        expect(
+          (yield* httpFailure(tool("routine", "edit", id, "--weekdays", "1-5"))).detail,
+        ).toContain("--weekdays with --daily");
+        expect(
+          (yield* httpFailure(
+            tool("routine", "edit", id, "--daily", "09:00", "--cron", "*/5 * * * *"),
+          )).detail,
+        ).toContain("only one");
+        expect(
+          (yield* store.listRoutines(botId)).find((routine) => routine.id === check.id),
+        ).toEqual(check);
+
+        yield* tool("routine", "edit", id, "--every", "10");
+        expect(yield* tool("routine", "list")).toContain(`${id}: every 10 min`);
+        yield* tool("routine", "edit", id, "--daily", "09:00", "--weekdays", "1-5");
+        expect(yield* tool("routine", "list")).toContain(`${id}: Mon,Tue,Wed,Thu,Fri 09:00`);
+        yield* tool("routine", "edit", id, "--cron=*/5 * * * *");
+        expect(yield* tool("routine", "list")).toContain(`${id}: cron */5 * * * *`);
+
+        const due = DateTime.add(now, { minutes: 5 });
+        yield* h.bot.fireDueRoutines(due);
+        const routines = yield* store.listRoutines(botId);
+        expect(routines.find((routine) => routine.id === brokenId)?.nextDueAt).toBeNull();
+        expect(routines.find((routine) => routine.id === check.id)?.nextDueAt).toBe(
+          "2026-12-18T10:10:00.000Z",
+        );
+        expect(h.packets.join("\n")).toContain(`${id}: cron */5 * * * * "PR check"`);
+        expect(
+          (yield* chatOf(h, botId)).filter(
+            ([, message]) => message === 'Routine "PR check" triggered',
+          ),
+        ).toHaveLength(1);
+      }),
+    ),
+  );
+
   it.effect("shows a routine run by hand in the chat above the bot's reply", () =>
     withHarness((h) =>
       Effect.gen(function* () {
