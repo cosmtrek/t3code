@@ -200,6 +200,7 @@ describe("Inbox follow-ups", () => {
 
     await act(() => setDelegations([followUp, agentFollowUp]));
     await expect.element(header).toHaveAttribute("aria-expanded", "false");
+    await expect.element(header).toHaveTextContent("2");
     expect(screen.container.querySelector("[data-follow-up-attention]")).not.toBeInTheDocument();
 
     const botMarker = screen.getByRole("link", { name: "Ops: Working" });
@@ -316,5 +317,27 @@ describe("Inbox follow-ups", () => {
     await screen.getByRole("button", { name: "Follow-ups" }).click();
     const popover = page.getByRole("dialog", { name: "Follow-ups" });
     await expect.element(popover.getByText("Deleted", { exact: true })).toBeVisible();
+  });
+
+  it("shows Ready instead of Done for open finished follow-ups and displays a row dot", async () => {
+    await page.viewport(1280, 800);
+    const readyFollowUp: InboxDelegation = {
+      ...agentFollowUp,
+      id: "d-ready",
+      thread: { ...agentFollowUp.thread, runCompletedAt: when },
+    };
+    setup("inbox-ready", [readyFollowUp]);
+    await using screen = await render(<InboxPage />, { container: inboxContainer(1150) });
+    const list = screen.getByRole("region", { name: "Conversations" });
+    await expect.element(list.getByRole("img", { name: "Follow-up: Ready" })).toBeVisible();
+    await list.getByRole("button", { name: /\bTeam\b/ }).click();
+
+    await expect.element(screen.getByRole("link", { name: "Release check: Ready" })).toBeVisible();
+    const trigger = screen.getByRole("button", { name: "Follow-ups" });
+    await expect.element(trigger).toHaveTextContent("1");
+    await trigger.click();
+    const popover = page.getByRole("dialog", { name: "Follow-ups" });
+    await expect.element(popover.getByText("Ready", { exact: true })).toBeVisible();
+    await expect.element(popover.getByText("Done", { exact: true })).not.toBeInTheDocument();
   });
 });

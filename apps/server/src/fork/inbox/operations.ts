@@ -465,6 +465,8 @@ export interface InboxDelegation {
   readonly thread: LinkedThreadView | null;
   readonly handler: BotHandler | null;
   readonly handlerStatus: ItemStatus | null;
+  /** True when an open Bot follow-up has a pending approval question for this conversation. */
+  readonly awaitingApproval?: boolean;
   /** The thread finished a run after the user last looked. */
   readonly agentUnseen: boolean;
   /** When the user last replied from this delegation; null before the first reply. */
@@ -548,13 +550,15 @@ const inspectDelegation = Effect.fn("ForkInbox.inspectDelegation")(function* (
   return { thread, lastSentAt: sent[0]?.sentAt ?? null };
 });
 
-const handlerStatuses = Effect.fn("ForkInbox.handlerStatuses")(function* (
+const handlerStates = Effect.fn("ForkInbox.handlerStates")(function* (
   delegations: ReadonlyArray<Delegation>,
 ) {
   const statuses = new Map<string, Map<string, ItemStatus>>();
+  const approvals = new Map<string, Set<string>>();
   const bots = (yield* BotRuntime).existingStore();
-  if (bots === null) return statuses;
+  if (bots === null) return { statuses, approvals };
   const ids = new Set(delegations.flatMap(({ handler }) => (handler ? [handler.id] : [])));
+  const now = yield* Clock.currentTimeMillis;
   for (const id of ids) {
     const items = yield* bots.listItems(id).pipe(
       Effect.catch((cause) =>
@@ -570,9 +574,42 @@ const handlerStatuses = Effect.fn("ForkInbox.handlerStatuses")(function* (
       if (item.followUp) byDelegation.set(item.followUp.delegationId, item.status);
     }
     statuses.set(id, byDelegation);
+
+    const questions = yield* bots.openQuestions(id).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not read the bot's pending questions.", {
+          botId: id,
+          cause,
+        }).pipe(Effect.as([])),
+      ),
+    );
+    const waiting = new Set<string>();
+    for (const question of questions) {
+      const channelId = question.argv[0];
+      if (
+        channelId !== undefined &&
+        question.conversationId !== undefined &&
+        Date.parse(question.expiresAt) > now
+      ) {
+        waiting.add(`${channelId}\u0000${question.conversationId}`);
+      }
+    }
+    if (waiting.size > 0) approvals.set(id, waiting);
   }
-  return statuses;
+  return { statuses, approvals };
 });
+
+const hasHandlerApproval = (
+  delegation: Pick<Delegation, "channelId" | "conversationId" | "handler" | "settledAt">,
+  approvals: ReadonlyMap<string, ReadonlySet<string>>,
+) => {
+  if (delegation.settledAt !== null || delegation.handler === null) return false;
+  return (
+    approvals
+      .get(delegation.handler.id)
+      ?.has(`${delegation.channelId}\u0000${delegation.conversationId}`) ?? false
+  );
+};
 
 const readAdapterConversations = Effect.fn("ForkInbox.readAdapterConversations")(function* (
   channelId: string,
@@ -638,6 +675,7 @@ const viewDelegation = Effect.fn("ForkInbox.viewDelegation")(function* (
   links: ReadonlyArray<Link>,
   conversationName: string,
   handlerStatus: ItemStatus | null,
+  awaitingApproval: boolean,
   readAllBefore: string,
   includeSettledThread = false,
 ) {
@@ -658,6 +696,7 @@ const viewDelegation = Effect.fn("ForkInbox.viewDelegation")(function* (
     thread,
     handler: delegation.handler,
     handlerStatus,
+    ...(awaitingApproval ? { awaitingApproval: true } : {}),
     agentUnseen:
       delegation.settledAt === null &&
       agentUnseen({
@@ -672,7 +711,7 @@ const viewDelegation = Effect.fn("ForkInbox.viewDelegation")(function* (
 
 const handlerStatusOf = (
   delegation: Delegation,
-  statuses: Effect.Success<ReturnType<typeof handlerStatuses>>,
+  statuses: ReadonlyMap<string, ReadonlyMap<string, ItemStatus>>,
 ) =>
   delegation.handler ? (statuses.get(delegation.handler.id)?.get(delegation.id) ?? null) : null;
 
@@ -689,7 +728,7 @@ const listDelegations = Effect.fn("ForkInbox.listDelegations")(function* (
   }
   const names = new Map(listing.raw.map((conversation) => [conversation.id, conversation.name]));
   const delegations = yield* store.listDelegations(channelId);
-  const statuses = yield* handlerStatuses(delegations);
+  const { statuses, approvals } = yield* handlerStates(delegations);
   return yield* Effect.forEach(
     delegations,
     (delegation) =>
@@ -698,6 +737,7 @@ const listDelegations = Effect.fn("ForkInbox.listDelegations")(function* (
         linksByDelegation.get(delegation.id) ?? [],
         names.get(delegation.conversationId) ?? "",
         handlerStatusOf(delegation, statuses),
+        hasHandlerApproval(delegation, approvals),
         listing.readAllBefore,
       ),
     { concurrency: 4 },
@@ -721,14 +761,78 @@ export interface InboxChannelSummary {
   readonly error: string | null;
 }
 
-interface ChannelAttention {
-  readonly conversations: ReadonlyArray<InboxConversation>;
+export interface ChannelAttentionFollowUp {
+  readonly delegationId: string;
+  readonly conversationId: string;
+  readonly threadId: string | null;
+  readonly awaitingApproval?: boolean;
 }
 
-const attentionOf = (listing: Pick<ChannelListing, "conversations">): ChannelAttention => ({
-  conversations: listing.conversations.filter((conversation) =>
+interface ChannelAttention {
+  readonly conversations: ReadonlyArray<InboxConversation>;
+  /** Open follow-ups for this channel so the sidebar can track approval/input state live. */
+  readonly followUps?: ReadonlyArray<ChannelAttentionFollowUp>;
+  /** Conversations with open follow-ups that are not already in `conversations`. */
+  readonly followUpConversations?: ReadonlyArray<InboxConversation>;
+}
+
+const attentionOf = Effect.fn("ForkInbox.attentionOf")(function* (
+  channelId: string,
+  listing: Pick<ChannelListing, "conversations">,
+) {
+  const conversations = listing.conversations.filter((conversation) =>
     conversationCountsTowardBadge(conversation.kind, conversation),
-  ),
+  );
+  const { store } = yield* InboxRuntime;
+  const openDelegations = yield* store.listDelegations(channelId).pipe(
+    Effect.map((delegations) => delegations.filter((delegation) => delegation.settledAt === null)),
+    Effect.catch((cause) =>
+      Effect.logWarning("Could not read channel follow-ups for overview.", {
+        channelId,
+        cause,
+      }).pipe(Effect.as([] as ReadonlyArray<Delegation>)),
+    ),
+  );
+  if (openDelegations.length === 0) return { conversations } satisfies ChannelAttention;
+  const links = yield* store.listLinks(channelId).pipe(
+    Effect.catch((cause) =>
+      Effect.logWarning("Could not read channel links for overview.", {
+        channelId,
+        cause,
+      }).pipe(Effect.as([] as ReadonlyArray<Link>)),
+    ),
+  );
+  const linksByDelegation = new Map<string, Link[]>();
+  for (const link of links) {
+    const list = linksByDelegation.get(link.delegationId) ?? [];
+    list.push(link);
+    linksByDelegation.set(link.delegationId, list);
+  }
+  const { approvals } = yield* handlerStates(openDelegations);
+  const followUps: ChannelAttentionFollowUp[] = openDelegations.map((delegation) => {
+    const activeLink =
+      delegation.handler === null
+        ? activeLinkOf(linksByDelegation.get(delegation.id) ?? [])
+        : undefined;
+    const awaitingApproval = hasHandlerApproval(delegation, approvals);
+    return {
+      delegationId: delegation.id,
+      conversationId: delegation.conversationId,
+      threadId: activeLink?.threadId ?? null,
+      ...(awaitingApproval ? { awaitingApproval: true } : {}),
+    };
+  });
+  const attentionIds = new Set(conversations.map((conversation) => conversation.id));
+  const openConversationIds = new Set(followUps.map((followUp) => followUp.conversationId));
+  const followUpConversations = listing.conversations.filter(
+    (conversation) =>
+      openConversationIds.has(conversation.id) && !attentionIds.has(conversation.id),
+  );
+  return {
+    conversations,
+    followUps,
+    ...(followUpConversations.length > 0 ? { followUpConversations } : {}),
+  } satisfies ChannelAttention;
 });
 
 const badgeCount = (attention: ChannelAttention) => attention.conversations.length;
@@ -765,7 +869,8 @@ const overview = Effect.fn("ForkInbox.overview")(function* () {
           );
         }
         const listing = Option.getOrNull(read);
-        const attention = listing?.ok === true ? attentionOf(listing.result) : null;
+        const attention: ChannelAttention | null =
+          listing?.ok === true ? yield* attentionOf(channel.id, listing.result) : null;
         return {
           id: channel.id,
           name: channel.config?.displayName ?? channel.name,
@@ -943,11 +1048,13 @@ const findDelegation = Effect.fn("ForkInbox.findDelegation")(function* (
   const listing = yield* readChannel(channelId);
   const conversation = listing.raw.find((candidate) => candidate.id === delegation.conversationId);
   const links = yield* runtime.store.linksForDelegation(delegation.id);
+  const { statuses, approvals } = yield* handlerStates([delegation]);
   const item = yield* viewDelegation(
     delegation,
     links,
     conversation?.name ?? "",
-    handlerStatusOf(delegation, yield* handlerStatuses([delegation])),
+    handlerStatusOf(delegation, statuses),
+    hasHandlerApproval(delegation, approvals),
     listing.readAllBefore,
     true,
   );

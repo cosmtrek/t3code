@@ -100,6 +100,9 @@ not call sites.
   (`3h`, `tabular-nums`, tertiary). Add a `Badge` only for states that wait on the user, with a
   leading dot (`size-1.5 rounded-full bg-current`). Finished rows dim their title to
   `text-muted-foreground` instead of adding "Done".
+- Follow [color roles](./inbox-design.md#color-roles) across every surface: `primary` for chat
+  unread (including collapsed sidebar dots), `success` for completed/ready/replied work, `error`
+  for failure or offline status, and `destructive` strictly for destructive actions.
 - A row's one secondary action replaces its time on hover, in the same grid cell, and is always
   visible on touch screens.
 

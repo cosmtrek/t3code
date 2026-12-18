@@ -467,4 +467,32 @@ it("shows shortcut status once, keeping the collapsed group signal and idle titl
   expect(button("Build worker, Approval")?.querySelector('[data-lines="1"]')?.className).toContain(
     "text-thread-selected-foreground",
   );
+  // Collapsed unread bot uses primary dot rather than success/emerald.
+  await act(() =>
+    root.render(
+      <RegistryContext value={registry}>
+        <ForkBotsGroup
+          listings={[
+            {
+              environmentId: forgeEnvironment,
+              label: "Example host",
+              bots: [
+                {
+                  ...bot,
+                  unread: 2,
+                  shortcuts: [],
+                  managedThreadIds: [],
+                },
+              ],
+            },
+          ]}
+          selectedThreadKey={null}
+          onSelectThread={onSelectThread}
+        />
+      </RegistryContext>,
+    ),
+  );
+  expect(header().getAttribute("aria-expanded")).toBe("false");
+  expect(header().querySelector(".bg-primary")).not.toBeNull();
+  expect(header().querySelector('[class*="bg-adaptive-emerald"]')).toBeNull();
 });

@@ -505,7 +505,7 @@ export function CreateBotDialog({
               <span className="block text-2xs text-muted-foreground">
                 {resolveRuntimeModeOption(runtimeMode).description}
               </span>
-              {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
+              {error ? <p className="text-xs text-error-foreground">{error}</p> : null}
             </div>
           </DialogPanel>
           <DialogFooter>
@@ -968,7 +968,7 @@ export function BotChat({
                 ) : row.kind === "failure" ? (
                   <BotCard
                     key={row.id}
-                    icon={<CircleAlertIcon className="size-3.5 text-destructive-foreground" />}
+                    icon={<CircleAlertIcon className="size-3.5 text-error-foreground" />}
                     title={botFailureLabel(row.text, row.count)}
                     meta={botCardTime(row.start, row.end)}
                     headerActions={viewThread}
@@ -1040,7 +1040,7 @@ export function BotChat({
             environmentId={environmentId}
             botId={botId}
             placeholder={data ? `Message ${data.bot.name}` : ""}
-            status={error ? <span className="text-destructive-foreground">{error}</span> : null}
+            status={error ? <span className="text-error-foreground">{error}</span> : null}
             onSend={send}
           />
         </div>
@@ -1308,7 +1308,7 @@ function ChatLine({
           ) : null}
         </div>
         {pending?.failed ? (
-          <span className="flex items-center gap-1 pe-1 text-xs text-destructive-foreground">
+          <span className="flex items-center gap-1 pe-1 text-xs text-error-foreground">
             Not sent
             <Button size="xs" variant="ghost" onClick={() => onRetry(pending)}>
               Retry
@@ -1625,7 +1625,7 @@ function WorkspaceContent({
   return (
     <>
       <div className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col gap-5 overflow-y-auto py-4">
-        {error ? <p className="px-3 text-xs text-destructive-foreground">{error}</p> : null}
+        {error ? <p className="px-3 text-xs text-error-foreground">{error}</p> : null}
         {view === "work" ? (
           <>
             {active.length > 0 ? (
@@ -1895,7 +1895,7 @@ function ConnectorsSection({
       {enabled.length === 0 ? (
         <p className="text-xs text-muted-foreground">Ask in chat to connect a service.</p>
       ) : null}
-      {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
+      {error ? <p className="text-xs text-error-foreground">{error}</p> : null}
       {editingInstance ? (
         <ConnectorDialog
           key={editingInstance.id}
@@ -1994,7 +1994,7 @@ function ConnectorDialog({
                 ) : null}
               </SettingsGroup>
             ) : null}
-            {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
+            {error ? <p className="text-xs text-error-foreground">{error}</p> : null}
           </div>
         </DialogPanel>
         <DialogFooter>
@@ -2116,7 +2116,7 @@ function WorkspaceFileDialog({
               <pre className="text-xs whitespace-pre-wrap wrap-anywhere">{resource.data.text}</pre>
             )
           ) : resource.error ? (
-            <p className="text-sm text-destructive-foreground">{resource.error.message}</p>
+            <p className="text-sm text-error-foreground">{resource.error.message}</p>
           ) : (
             <Spinner />
           )}
@@ -2187,7 +2187,7 @@ function QuestionCard({
           {details}
         </pre>
       ) : null}
-      {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
+      {error ? <p className="text-xs text-error-foreground">{error}</p> : null}
     </BotCard>
   );
 }
@@ -2491,7 +2491,7 @@ function BotProfile({
               }
             />
             {pauseError ? (
-              <p role="alert" className="text-xs text-destructive-foreground">
+              <p role="alert" className="text-xs text-error-foreground">
                 {pauseError}
               </p>
             ) : null}
@@ -2581,7 +2581,7 @@ function BotProfile({
             />
           </ProfileSettingGroup>
           {error ? (
-            <p role="alert" className="text-xs text-destructive-foreground">
+            <p role="alert" className="text-xs text-error-foreground">
               {error}
             </p>
           ) : null}
@@ -2799,7 +2799,7 @@ function WorkspaceCard({
 const THREAD_STATUS = {
   ...SIDEBAR_STATUS,
   active: { icon: CircleDotIcon, className: "text-info-foreground", label: "Working" },
-  stopped: { icon: CircleAlertIcon, className: "text-destructive-foreground/80", label: "Stopped" },
+  stopped: { icon: CircleAlertIcon, className: "text-error-foreground/80", label: "Stopped" },
   finished: { icon: CircleCheckIcon, className: "text-muted-foreground/70", label: "Finished" },
   ready: { icon: CircleCheckIcon, className: "text-success-foreground", label: "Done" },
 } satisfies Record<BotWorkspaceThreadStatus, (typeof SIDEBAR_STATUS)["working"]>;
@@ -2980,7 +2980,7 @@ function InstructionsEditor({
         }}
         className="min-h-32"
       />
-      {error ? <p className="text-xs text-destructive-foreground">{error}</p> : null}
+      {error ? <p className="text-xs text-error-foreground">{error}</p> : null}
       <div className="flex justify-end gap-1.5">
         <Button size="xs" variant="ghost" onClick={cancel}>
           Cancel
@@ -3032,7 +3032,7 @@ function DeleteBotDialog({
             Its chat, workspace, and instructions are deleted. Threads it started stay as ordinary
             threads.
           </p>
-          {error ? <p className="mt-2 text-xs text-destructive-foreground">{error}</p> : null}
+          {error ? <p className="mt-2 text-xs text-error-foreground">{error}</p> : null}
         </DialogPanel>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>

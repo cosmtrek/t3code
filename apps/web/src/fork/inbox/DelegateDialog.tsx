@@ -440,7 +440,7 @@ export function DelegateDialog({
           event.currentTarget.form?.requestSubmit();
         }
       }}
-      status={error ? <span className="text-destructive-foreground">{error}</span> : null}
+      status={error ? <span className="text-error-foreground">{error}</span> : null}
       actions={actions}
       sending={submitting}
       canSend={canDelegate}
@@ -452,7 +452,7 @@ export function DelegateDialog({
   if (bot) {
     body = replyBox(null);
   } else if (options.error) {
-    body = <p className="text-sm text-destructive-foreground">{options.error.message}</p>;
+    body = <p className="text-sm text-error-foreground">{options.error.message}</p>;
   } else if (data === null) {
     body = <p className="text-sm text-muted-foreground">Loading…</p>;
   } else if (askAboutExisting) {

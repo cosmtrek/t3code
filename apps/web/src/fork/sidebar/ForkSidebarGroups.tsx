@@ -93,9 +93,15 @@ import { forkRequest } from "../forkApiAccess";
 import { SIDEBAR_STATUS, StatusLabel } from "../inbox/followUpStatus";
 import { NEEDS_YOU_STATUSES, agoLabel, lastMessageLine, minuteToMs } from "../inbox/inboxView";
 import { useInboxOverviews } from "../inbox/useInboxOverviews";
-import { UnreadCount } from "../presentation";
+import { CHANNEL_STATUS_LABELS, UnreadCount } from "../presentation";
 import { refreshBotListing, useBotListings } from "../bot/botListings";
-import { attentionItems, SIDEBAR_INBOX_ROWS, type AttentionItem } from "./sidebarAttention";
+import {
+  attentionItems,
+  erroredInboxChannels,
+  SIDEBAR_INBOX_ROWS,
+  type AttentionItem,
+  type ErroredInboxChannel,
+} from "./sidebarAttention";
 
 export interface EnvironmentBots {
   readonly environmentId: EnvironmentId;
@@ -125,11 +131,11 @@ export function useBotSidebar(
 
 type GroupDot = "attention" | "failed" | "unread" | "working";
 
-/** Same colors as a closed project folder's dot. */
+/** Chat unread uses `primary`; `success` is reserved for completed/ready work. */
 const GROUP_DOT_CLASS_NAME: Record<GroupDot, string> = {
   attention: "bg-warning",
   failed: "bg-error",
-  unread: "bg-success",
+  unread: "bg-primary",
   working: "bg-info",
 };
 
@@ -1035,14 +1041,32 @@ function BotStatus({
   }
 }
 
+function channelErrorLabel(channel: ErroredInboxChannel, includeName: boolean): string {
+  const status =
+    channel.status === "online" ? "Channel error" : CHANNEL_STATUS_LABELS[channel.status];
+  return includeName ? `${channel.name} · ${status}` : status;
+}
+
 function InboxGroup({ inScope }: { readonly inScope: (environmentId: EnvironmentId) => boolean }) {
   const navigate = useNavigate();
   const closeMobile = useCloseMobileSidebar();
   const inboxes = useInboxOverviews().filter((inbox) => inScope(inbox.environmentId));
+  const shells = useQuietThreadShells();
   const now = minuteToMs(useNowMinute());
   const [collapsed, setCollapsed] = useLocalStorage(INBOX_COLLAPSED_KEY, false, Schema.Boolean);
   if (inboxes.length === 0) return null;
-  const items = attentionItems(inboxes);
+  const threadStatuses = new Map(
+    shells.map((shell) => [`${shell.environmentId}:${shell.id}`, resolveForkThreadStatus(shell)]),
+  );
+  const items = attentionItems(inboxes, threadStatuses);
+  const errored = erroredInboxChannels(inboxes);
+  const totalChannels = inboxes.reduce((sum, inbox) => sum + inbox.channels.length, 0);
+  const hasBlockedFollowUp = items.some((item) => item.followUpState !== null);
+  const inboxDot = mostPressing([
+    hasBlockedFollowUp ? "attention" : null,
+    errored.length > 0 ? "failed" : null,
+    items.length > 0 ? "unread" : null,
+  ]);
   const shown = items.slice(0, SIDEBAR_INBOX_ROWS);
   const more = items.length - shown.length;
   const open = (item: AttentionItem | null) => {
@@ -1058,6 +1082,13 @@ function InboxGroup({ inScope }: { readonly inScope: (environmentId: Environment
         : {},
     });
   };
+  const openChannel = (channel: ErroredInboxChannel) => {
+    closeMobile();
+    void navigate({
+      to: "/inbox",
+      search: { environmentId: channel.environmentId, channelId: channel.channelId },
+    });
+  };
 
   return (
     <>
@@ -1065,7 +1096,7 @@ function InboxGroup({ inScope }: { readonly inScope: (environmentId: Environment
         icon={<MessagesSquareIcon />}
         label="Inbox"
         collapsed={collapsed}
-        dot={items.length > 0 ? "attention" : null}
+        dot={inboxDot}
         count={items.length}
         action={
           <Button
@@ -1086,7 +1117,9 @@ function InboxGroup({ inScope }: { readonly inScope: (environmentId: Environment
               key={`${item.environmentId}:${item.channelId}:${item.conversation.id}`}
               title={item.conversation.name}
               status={
-                item.conversation.unread ? (
+                item.followUpState !== null ? (
+                  <StatusLabel {...SIDEBAR_STATUS[item.followUpState]} />
+                ) : item.conversation.unread ? (
                   <UnreadCount
                     count={Math.max(item.conversation.unreadCount ?? 1, 1)}
                     muted={item.conversation.muted}
@@ -1108,7 +1141,23 @@ function InboxGroup({ inScope }: { readonly inScope: (environmentId: Environment
               onClick={() => open(item)}
             />
           ))}
-          {more > 0 || items.length === 0 ? (
+          {errored.length > 0 ? (
+            <li className="list-none">
+              <button
+                type="button"
+                onClick={() => (errored.length === 1 ? openChannel(errored[0]!) : open(null))}
+                className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 ps-9 text-left text-xs text-error-foreground outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-error" />
+                <span className="min-w-0 flex-1 truncate">
+                  {errored.length === 1
+                    ? channelErrorLabel(errored[0]!, totalChannels > 1)
+                    : `${errored.length} channels offline`}
+                </span>
+              </button>
+            </li>
+          ) : null}
+          {more > 0 || (items.length === 0 && errored.length === 0) ? (
             <li className="list-none">
               <button
                 type="button"

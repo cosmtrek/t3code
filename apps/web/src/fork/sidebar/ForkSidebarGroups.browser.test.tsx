@@ -585,6 +585,58 @@ it.each([
       .toHaveClass("text-muted-foreground");
 });
 
+it("uses primary for collapsed unread dots, warning for blocked follow-ups, and error for offline channels", async () => {
+  setup(1);
+  await using screen = await render(
+    <ForkSidebarGroups
+      bots={[{ environmentId, label: "Remote machine", bots: [{ ...bot, unread: 2 }] }]}
+      projectScope={[]}
+    />,
+  );
+  const botsHeader = screen.getByRole("button", { name: /^Bots/ });
+  await botsHeader.click();
+  expect(botsHeader.element().querySelector(".bg-primary")).not.toBeNull();
+  expect(botsHeader.element().querySelector(".bg-success")).toBeNull();
+
+  const inboxHeader = screen.getByRole("button", { name: /^Inbox/ });
+  await inboxHeader.click();
+  expect(inboxHeader.element().querySelector(".bg-primary")).not.toBeNull();
+  expect(inboxHeader.element().querySelector(".bg-warning")).toBeNull();
+
+  // An offline channel surfaces an error dot when collapsed and replaces "All caught up" when expanded.
+  vi.mocked(useInboxOverviews).mockReturnValue([
+    {
+      environmentId,
+      label: "Remote machine",
+      unreadCount: 0,
+      channels: [
+        {
+          id: "channel",
+          name: "Feishu",
+          kind: "example",
+          status: "needs_login",
+          statusSince: "2026-11-28T00:00:00Z",
+          lastSyncAt: null,
+          selfName: null,
+          access: { read: false, send: false, stale: false },
+          capabilities: [],
+          unreadCount: null,
+          error: "Signed out",
+          attention: null,
+        },
+      ],
+    },
+  ]);
+  await screen.rerender(<ForkSidebarGroups bots={[]} projectScope={[]} />);
+  const erroredHeader = screen.getByRole("button", { name: /^Inbox/ });
+  expect(erroredHeader.element().querySelector(".bg-error")).not.toBeNull();
+  await erroredHeader.click();
+  await expect.element(screen.getByRole("button", { name: "Sign-in needed" })).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "All caught up" }))
+    .not.toBeInTheDocument();
+});
+
 it("narrows bots and inbox to the environments of the chosen projects", async () => {
   setup(1);
   const other = EnvironmentId.make("other-environment");

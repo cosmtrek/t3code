@@ -10,10 +10,11 @@ import {
   ArrowDownIcon,
   ArrowLeftIcon,
   BellOffIcon,
-  BotIcon,
   ChevronDownIcon,
   ExternalLinkIcon,
+  ForwardIcon,
   MessageSquareReplyIcon,
+  MessagesSquareIcon,
   PaperclipIcon,
   ReplyIcon,
   XIcon,
@@ -33,6 +34,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
+import { BotAvatar } from "../bot/BotAvatar";
 import { forkRequest } from "../forkApiAccess";
 import type {
   ConversationKind,
@@ -679,7 +681,7 @@ function ConversationMessages({
       <p
         className={cn(
           "flex-1 p-4 text-sm",
-          newest.error ? "text-destructive-foreground" : "text-muted-foreground",
+          newest.error ? "text-error-foreground" : "text-muted-foreground",
         )}
       >
         {newest.error ? newest.error.message : "Loading…"}
@@ -879,7 +881,7 @@ function MessageToolbar({
         />
       }
     >
-      <BotIcon />
+      <BotAvatar name={followUp.handler.name} size="sm" />
     </IconAction>
   ) : followUp?.thread && followUp.thread.status !== "deleted" ? (
     <IconAction
@@ -892,11 +894,11 @@ function MessageToolbar({
         />
       }
     >
-      <BotIcon />
+      <MessagesSquareIcon />
     </IconAction>
   ) : (
     <IconAction label="Delegate" disabled={readOnly} onClick={onDelegate}>
-      <BotIcon />
+      <ForwardIcon className="size-4" />
     </IconAction>
   );
   return (
@@ -1077,7 +1079,7 @@ function Composer({
   const canSend =
     !disabled && !sending && !uploading && (text.trim().length > 0 || files.length > 0);
   const status = error ? (
-    <span className="text-destructive-foreground">{error}</span>
+    <span className="text-error-foreground">{error}</span>
   ) : mentions.length > 0 ? (
     <span className="text-muted-foreground">
       Notifies {mentions.map((mention) => mention.name).join(", ")}
