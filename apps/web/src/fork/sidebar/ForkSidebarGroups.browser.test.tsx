@@ -14,8 +14,9 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import { attachSidebarTree } from "../../lib/sidebarTree";
 import { useEnvironments, useEnvironmentProviders } from "../../state/environments";
-import { useQuietThreadShells } from "../../state/entities";
+import { useProjects, useQuietThreadShells } from "../../state/entities";
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
 import { makeThreadFixture } from "../../test-fixtures";
 import { refreshBotListing, useBotListings } from "../bot/botListings";
@@ -38,7 +39,10 @@ vi.mock("../../state/session", async (original) => ({
   useEnvironmentsWithScope: (listings: { environmentId: EnvironmentId }[]) =>
     new Set(listings.map(({ environmentId }) => environmentId)),
 }));
-vi.mock("../../state/entities", () => ({ useQuietThreadShells: vi.fn(() => []) }));
+vi.mock("../../state/entities", () => ({
+  useQuietThreadShells: vi.fn(() => []),
+  useProjects: vi.fn(() => []),
+}));
 vi.mock("../../state/environments", () => ({
   useEnvironmentProviders: vi.fn(),
   useEnvironments: vi.fn(() => ({ environments: [] })),
@@ -76,16 +80,16 @@ const bot: BotSummary = {
   memoryThreadId: null,
 };
 
-function botPreviewPopup() {
+function previewPopup() {
   return document.querySelector('[data-slot="preview-card-popup"]');
 }
 
 function setup(count = 0) {
   vi.mocked(useEnvironmentProviders).mockReset().mockReturnValue(new Map());
   vi.mocked(useQuietThreadShells).mockReset().mockReturnValue([]);
+  vi.mocked(useProjects).mockReset().mockReturnValue([]);
   vi.mocked(useBotListings).mockReset().mockReturnValue([]);
   removeLocalStorageItem("t3code:fork-sidebar-bots-collapsed");
-  removeLocalStorageItem("t3code:fork-sidebar-inbox-collapsed");
   removeLocalStorageItem(`t3code:fork-sidebar-bot-shortcuts-expanded:${environmentId}:${bot.id}`);
   vi.mocked(useInboxOverviews)
     .mockReset()
@@ -97,7 +101,7 @@ function setup(count = 0) {
         channels: [
           {
             id: "channel",
-            name: "Channel",
+            name: "Feishu",
             kind: "example",
             status: "online",
             statusSince: "2026-11-28T00:00:00Z",
@@ -113,12 +117,18 @@ function setup(count = 0) {
                 channelId: "channel",
                 kind: "dm",
                 name: `Conversation ${i}`,
-                lastActivityAt: "2026-11-28T00:00:00Z",
-                lastMessage: null,
+                lastActivityAt: `2026-11-28T00:${String(i).padStart(2, "0")}:00Z`,
+                lastMessage: {
+                  id: `msg-${i}`,
+                  createdAt: `2026-11-28T00:${String(i).padStart(2, "0")}:00Z`,
+                  author: { id: "u1", name: "Alice", isSelf: false },
+                  preview: `Preview message ${i}`,
+                },
                 unread: true,
-                mentioned: false,
+                mentioned: i === count - 1,
                 readThroughAt: null,
                 muted: false,
+                unreadCount: 2,
               })),
             },
           },
@@ -196,6 +206,123 @@ it("keeps grouped, pinned, and currently snoozed workers in the main list and re
       ),
     )
     .toBeVisible();
+});
+
+it("places single-line Inbox above Bots, navigates directly to /inbox, and highlights when active", async () => {
+  setup(120);
+  await using screen = await render(
+    <ForkSidebarGroups
+      bots={[{ environmentId, label: "Remote machine", bots: [bot] }]}
+      projectScope={[]}
+    />,
+  );
+  const inbox = screen.getByRole("button", { name: /^Inbox/ });
+  const bots = screen.getByRole("button", { name: /^Bots/ });
+  expect(
+    inbox.element().compareDocumentPosition(bots.element()) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  await expect.element(inbox).toHaveClass("h-8");
+  await expect.element(inbox.getByText("99+", { exact: true })).toBeVisible();
+  await expect.element(inbox.getByText("99+", { exact: true })).toHaveClass("bg-primary");
+  expect(screen.container.querySelector("hr")).toBeNull();
+
+  await inbox.click();
+  await expect.poll(() => screen.router?.state.location.pathname).toBe("/inbox");
+  await expect.element(inbox).toHaveAttribute("aria-current", "page");
+  await expect.element(inbox).toHaveClass("bg-sidebar-row-active");
+});
+
+it("shows top 3 Needs you conversations with approval indicator on Inbox hover and navigates straight to a conversation", async () => {
+  setup(SIDEBAR_INBOX_ROWS + 1);
+  const approvalThread = worker("approval-thread", { hasPendingApprovals: true });
+  vi.mocked(useQuietThreadShells).mockReturnValue([approvalThread]);
+  const overview = vi.mocked(useInboxOverviews).mock.results[0]?.value ?? [];
+  const overviews = vi.mocked(useInboxOverviews).getMockImplementation()?.() ?? overview;
+  const firstOverview = overviews[0] ?? vi.mocked(useInboxOverviews)()[0]!;
+  vi.mocked(useInboxOverviews).mockReturnValue([
+    {
+      ...firstOverview,
+      channels: [
+        {
+          ...firstOverview.channels[0]!,
+          attention: {
+            ...firstOverview.channels[0]!.attention!,
+            followUps: [
+              {
+                delegationId: "d-approval",
+                conversationId: "3",
+                threadId: approvalThread.id,
+              },
+            ],
+          },
+        },
+      ],
+    },
+  ]);
+
+  await using screen = await render(<ForkSidebarGroups bots={[]} projectScope={[]} />);
+  const inbox = screen.getByRole("button", { name: /^Inbox/ });
+  expect(inbox.element().querySelector(".bg-warning")).not.toBeNull();
+
+  await inbox.hover();
+  await expect.poll(() => previewPopup()).not.toBeNull();
+  const popup = page.elementLocator(previewPopup()!);
+  await expect.element(popup.getByText("Conversation 3", { exact: true })).toBeVisible();
+  await expect.element(popup.getByText("Approval", { exact: true })).toBeVisible();
+  await expect.element(popup.getByText("[@you]", { exact: true })).toBeVisible();
+  await expect.element(popup.getByText("1 more", { exact: true })).toBeVisible();
+  await expect.element(popup.getByRole("button", { name: "Open Inbox" })).toBeVisible();
+  await expect.element(popup.getByText("Conversation 0", { exact: true })).not.toBeInTheDocument();
+
+  await popup.getByRole("button", { name: /Conversation 3/ }).click();
+  await expect.poll(() => screen.router?.state.location.pathname).toBe("/inbox");
+  await expect
+    .poll(() => screen.router?.state.location.search)
+    .toEqual({
+      environmentId,
+      channelId: "channel",
+      conversationId: "3",
+    });
+});
+
+it("surfaces bg-error indicator and channel error in preview when a channel is offline or timed out", async () => {
+  setup(0);
+  vi.mocked(useInboxOverviews).mockReturnValue([
+    {
+      environmentId,
+      label: "Remote machine",
+      unreadCount: 0,
+      channels: [
+        {
+          id: "ch-offline",
+          name: "Feishu",
+          kind: "http-adapter",
+          status: "unreachable",
+          statusSince: "2026-11-28T00:00:00Z",
+          lastSyncAt: null,
+          selfName: null,
+          access: { read: false, send: false, stale: true },
+          capabilities: [],
+          unreadCount: null,
+          attention: null,
+          error: "Connection refused",
+        },
+      ],
+    },
+  ]);
+
+  await using screen = await render(<ForkSidebarGroups bots={[]} projectScope={[]} />);
+  const inbox = screen.getByRole("button", { name: /^Inbox/ });
+  const errorDot = inbox.element().querySelector(".bg-error");
+  expect(errorDot).not.toBeNull();
+  expect(errorDot?.getAttribute("aria-label")).toContain("Feishu: Adapter unreachable");
+
+  await inbox.hover();
+  await expect.poll(() => previewPopup()).not.toBeNull();
+  const popup = page.elementLocator(previewPopup()!);
+  await expect.element(popup.getByText("Feishu", { exact: true })).toBeVisible();
+  await expect.element(popup.getByText("Adapter unreachable", { exact: true })).toBeVisible();
+  await expect.element(popup.getByText("All caught up")).not.toBeInTheDocument();
 });
 
 it("keeps the shortcut toggle beside the Bot button and restores both preferences after a thread route", async () => {
@@ -295,7 +422,7 @@ it("moves a managed worker to the Bot shortcuts when its snooze expires", async 
   }
 });
 
-it("counts and opens in-scope workers in the preview while flagging blocked work elsewhere", async () => {
+it("surfaces a hollow warning ring on the Bot row for blocked work outside scope and names the other project", async () => {
   setup();
   const local = worker("local-worker", { title: "In-scope worker", hasPendingApprovals: true });
   const outside = worker("outside-worker", {
@@ -304,6 +431,13 @@ it("counts and opens in-scope workers in the preview while flagging blocked work
     hasPendingApprovals: true,
   });
   vi.mocked(useQuietThreadShells).mockReturnValue([local, outside]);
+  vi.mocked(useProjects).mockReturnValue([
+    {
+      environmentId,
+      id: otherProjectId,
+      title: "Backend API",
+    } as ReturnType<typeof useProjects>[number],
+  ]);
   await using screen = await render(
     <ForkSidebarGroups
       bots={[{ environmentId, label: "Remote machine", bots: [botWithWorkers([local, outside])] }]}
@@ -311,6 +445,10 @@ it("counts and opens in-scope workers in the preview while flagging blocked work
     />,
   );
   const row = screen.getByRole("button", { name: /^Release watcher(?! shortcuts)/ });
+  const outsideIndicator = screen.getByRole("img", { name: "Waiting in Backend API" });
+  await expect.element(outsideIndicator).toBeVisible();
+  expect(outsideIndicator.element().querySelector(".border-warning")).not.toBeNull();
+
   const capsule = screen.getByRole("button", {
     name: "Release watcher shortcuts (1)",
     exact: true,
@@ -324,9 +462,9 @@ it("counts and opens in-scope workers in the preview while flagging blocked work
     .not.toBeInTheDocument();
   await capsule.click();
   await row.hover();
-  await expect.poll(() => botPreviewPopup()).not.toBeNull();
-  const preview = page.elementLocator(botPreviewPopup()!);
-  await expect.element(preview.getByText("Waiting in another project")).toBeVisible();
+  await expect.poll(() => previewPopup()).not.toBeNull();
+  const preview = page.elementLocator(previewPopup()!);
+  await expect.element(preview.getByText("Waiting in Backend API")).toBeVisible();
   await expect
     .element(preview.getByRole("link", { name: "Out-of-scope worker" }))
     .not.toBeInTheDocument();
@@ -429,53 +567,50 @@ it.each([
   },
 );
 
-it("toggles whole headers and keeps their action buttons independent", async () => {
+it("toggles Bots header independently of New bot action and uses bg-primary for collapsed unread dot", async () => {
   setup();
   await using screen = await render(
     <ForkSidebarGroups
-      bots={[{ environmentId, label: "Remote machine", bots: [bot] }]}
+      bots={[{ environmentId, label: "Remote machine", bots: [{ ...bot, unread: 3 }] }]}
       projectScope={[]}
     />,
   );
   const bots = screen.getByRole("button", { name: /^Bots/ });
   await bots.click();
   await expect.element(bots).toHaveAttribute("aria-expanded", "false");
+  expect(bots.element().querySelector(".bg-primary")).not.toBeNull();
   expect(screen.router?.state.location.pathname).toBe("/");
   await screen.getByRole("button", { name: "New bot", exact: true }).click();
   await expect.element(screen.getByRole("dialog", { name: "New bot" })).toBeVisible();
   await expect.element(bots).toHaveAttribute("aria-expanded", "false");
   await bots.click();
-  await expect.element(screen.getByText("You: Check the release", { exact: true })).toBeVisible();
-  const inbox = screen.getByRole("button", { name: /^Inbox/ });
-  await inbox.click();
-  await expect.element(inbox).toHaveAttribute("aria-expanded", "false");
-  await screen.getByRole("button", { name: "Open Inbox", exact: true }).click();
-  await expect.poll(() => screen.router?.state.location.pathname).toBe("/inbox");
-  await expect.element(inbox).toHaveAttribute("aria-expanded", "false");
+  await expect.element(screen.getByRole("button", { name: /Release watcher/ })).toBeVisible();
 });
 
-it.each([0, 1, SIDEBAR_INBOX_ROWS, SIDEBAR_INBOX_ROWS + 1])(
-  "offers the complete inbox at the correct boundary: %s",
-  async (count) => {
-    setup(count);
-    await using screen = await render(<ForkSidebarGroups bots={[]} projectScope={[]} />);
-    const footer = screen.getByRole("button", {
-      name: count === 0 ? "All caught up" : "1 more",
-      exact: true,
-    });
-    if (count === 0 || count > SIDEBAR_INBOX_ROWS) {
-      await footer.click();
-      await expect.poll(() => screen.router?.state.location.pathname).toBe("/inbox");
-    } else {
-      await expect.element(footer).not.toBeInTheDocument();
-      await expect
-        .element(screen.getByRole("button", { name: "All caught up", exact: true }))
-        .not.toBeInTheDocument();
-    }
-  },
-);
+it("renders all bots directly without a Show more cap", async () => {
+  setup();
+  vi.mocked(useInboxOverviews).mockReturnValue([]);
+  const manyBots = Array.from({ length: 8 }, (_, index) => ({
+    ...bot,
+    id: `bot-${index}`,
+    name: `Bot ${index + 1}`,
+    sortIndex: index,
+  }));
+  await using screen = await render(
+    <ForkSidebarGroups
+      bots={[{ environmentId, label: "Remote machine", bots: manyBots }]}
+      projectScope={[]}
+    />,
+  );
+  for (let i = 1; i <= 8; i++) {
+    await expect
+      .element(screen.getByRole("button", { name: new RegExp(`Bot ${i}`) }))
+      .toBeVisible();
+  }
+  await expect.element(screen.getByText(/Show more/i)).not.toBeInTheDocument();
+});
 
-it("reveals full bot context on hover even when its provider is unavailable", async () => {
+it("reveals full bot context on hover even for compact 1-line bots when provider is unavailable", async () => {
   setup();
   const text = "Full message detail ".repeat(30);
   await using screen = await render(
@@ -491,9 +626,10 @@ it("reveals full bot context on hover even when its provider is unavailable", as
     />,
   );
   const row = screen.getByRole("button", { name: /Release watcher/ });
+  await expect.element(row).toHaveClass("h-8");
   await row.hover();
-  await expect.poll(() => botPreviewPopup()).not.toBeNull();
-  const tooltip = page.elementLocator(botPreviewPopup()!);
+  await expect.poll(() => previewPopup()).not.toBeNull();
+  const tooltip = page.elementLocator(previewPopup()!);
   await expect.element(tooltip).toBeVisible();
   await expect
     .element(tooltip.getByText("Remote machine with a long full environment name"))
@@ -503,7 +639,7 @@ it("reveals full bot context on hover even when its provider is unavailable", as
   await expect.element(tooltip.getByText(`You: ${text}`, { exact: true })).toBeVisible();
 });
 
-it("resolves the provider within the bot's environment and keeps its icon beside the preview", async () => {
+it("resolves the provider within the bot's environment and shows its icon on 2-line rows and hover card", async () => {
   setup();
   const provider = {
     instanceId: bot.modelSelection.instanceId,
@@ -533,59 +669,113 @@ it("resolves the provider within the bot's environment and keeps its icon beside
   );
   await using screen = await render(
     <ForkSidebarGroups
-      bots={[{ environmentId, label: "Remote machine", bots: [bot] }]}
+      bots={[{ environmentId, label: "Remote machine", bots: [{ ...bot, working: true }] }]}
       projectScope={[]}
     />,
   );
   const row = screen.getByRole("button", { name: /Release watcher/ });
   expect(row.element().querySelector("[data-provider-accent-color]")).not.toBeNull();
   await row.hover();
-  await expect.poll(() => botPreviewPopup()).not.toBeNull();
-  const tooltip = page.elementLocator(botPreviewPopup()!);
+  await expect.poll(() => previewPopup()).not.toBeNull();
+  const tooltip = page.elementLocator(previewPopup()!);
   await expect.element(tooltip.getByText(/Remote model/)).toBeVisible();
   await expect.element(tooltip.getByText(/Wrong model/)).not.toBeInTheDocument();
 });
 
 it.each([
-  { name: "question", changes: { questions: 1 }, previewClass: "text-foreground/85" },
-  { name: "unread", changes: { unread: 1 }, previewClass: "text-foreground/85" },
+  { name: "question", changes: { questions: 1 }, twoLine: true, detailClass: "text-indigo-600" },
+  {
+    name: "working",
+    changes: { working: true },
+    twoLine: true,
+    detailClass: "text-info-foreground",
+  },
   {
     name: "error",
     changes: { unread: 1, lastMessage: { ...bot.lastMessage!, role: "error" as const } },
-    previewClass: "text-error-foreground",
+    twoLine: true,
+    detailClass: "text-error-foreground",
   },
-  { name: "empty", changes: { lastMessage: null }, previewClass: "italic" },
-  { name: "paused", changes: { paused: true }, previewClass: "text-secondary-label" },
-  { name: "working", changes: { working: true }, previewClass: "text-secondary-label" },
-])("renders the bot's $name state", async ({ name, changes, previewClass }) => {
-  setup();
+  { name: "unread", changes: { unread: 2 }, twoLine: false, detailClass: null },
+  { name: "empty", changes: { lastMessage: null }, twoLine: false, detailClass: null },
+  { name: "paused", changes: { paused: true }, twoLine: false, detailClass: null },
+])(
+  "applies adaptive 1-line/2-line density for the bot's $name state",
+  async ({ name, changes, twoLine, detailClass }) => {
+    setup();
+    await using screen = await render(
+      <ForkSidebarGroups
+        bots={[
+          { environmentId, label: "Hidden environment prefix", bots: [{ ...bot, ...changes }] },
+        ]}
+        projectScope={[]}
+      />,
+    );
+    const row = screen.getByRole("button", { name: /Release watcher/ });
+    const previewText = name === "error" ? "Check the release" : "You: Check the release";
+    if (twoLine) {
+      const preview = screen.getByText(previewText, { exact: true });
+      await expect.element(preview).toBeVisible();
+      await expect.element(preview).toHaveClass(detailClass!);
+    } else {
+      await expect.element(row).toHaveClass("h-8");
+      await expect.element(screen.getByText(previewText, { exact: true })).not.toBeInTheDocument();
+    }
+    await expect.element(screen.getByText(/Hidden environment prefix/)).not.toBeInTheDocument();
+    if (name === "paused") await expect.element(row).toHaveClass("opacity-60");
+    if (name === "working")
+      await expect
+        .element(screen.getByText("Release watcher", { exact: true }))
+        .toHaveClass("text-muted-foreground");
+  },
+);
+
+it("traverses continuously from Inbox through Bots and expanded shortcuts into Projects/Threads via arrow keys", async () => {
+  setup(1);
+  const thread = worker("release-worker", { title: "Release worker" });
+  vi.mocked(useQuietThreadShells).mockReturnValue([thread]);
   await using screen = await render(
-    <ForkSidebarGroups
-      bots={[{ environmentId, label: "Hidden environment prefix", bots: [{ ...bot, ...changes }] }]}
-      projectScope={[]}
-    />,
+    <div ref={attachSidebarTree}>
+      <ForkSidebarGroups
+        bots={[{ environmentId, label: "Remote machine", bots: [botWithWorkers([thread])] }]}
+        projectScope={[]}
+      />
+      <ul>
+        <li>
+          <button type="button" data-sidebar-row="project:demo">
+            Demo Project
+          </button>
+        </li>
+      </ul>
+    </div>,
   );
-  const preview = screen.getByText(
-    name === "empty"
-      ? "No messages yet"
-      : name === "error"
-        ? "Check the release"
-        : "You: Check the release",
-    { exact: true },
-  );
-  await expect.element(preview).toHaveClass(previewClass);
-  await expect.element(screen.getByText(/Hidden environment prefix/)).not.toBeInTheDocument();
-  if (name === "paused")
-    await expect
-      .element(screen.getByRole("button", { name: /Release watcher/ }))
-      .toHaveClass("opacity-60");
-  if (name === "working")
-    await expect
-      .element(screen.getByText("Release watcher", { exact: true }))
-      .toHaveClass("text-muted-foreground");
+  const inbox = screen.getByRole("button", { name: /^Inbox/ });
+  const botsHeader = screen.getByRole("button", { name: /^Bots/ });
+  const botRow = screen.getByRole("button", { name: /^Release watcher(?! shortcuts)/ });
+  const toggle = screen.getByRole("button", {
+    name: "Release watcher shortcuts (1)",
+    exact: true,
+  });
+  await toggle.click();
+  const shortcut = screen.getByRole("link", { name: "Release worker" });
+  const project = screen.getByRole("button", { name: "Demo Project" });
+
+  (inbox.element() as HTMLElement).focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(botsHeader).toHaveFocus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(botRow).toHaveFocus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(shortcut).toHaveFocus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(project).toHaveFocus();
+  await userEvent.keyboard("{ArrowUp}");
+  await expect.element(shortcut).toHaveFocus();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(botRow).toHaveFocus();
 });
 
-it("uses primary for collapsed unread dots, warning for blocked follow-ups, and error for offline channels", async () => {
+it("uses primary for collapsed Bots unread dots, warning for blocked follow-ups, and error for offline channels", async () => {
   setup(1);
   await using screen = await render(
     <ForkSidebarGroups
@@ -598,12 +788,11 @@ it("uses primary for collapsed unread dots, warning for blocked follow-ups, and 
   expect(botsHeader.element().querySelector(".bg-primary")).not.toBeNull();
   expect(botsHeader.element().querySelector(".bg-success")).toBeNull();
 
-  const inboxHeader = screen.getByRole("button", { name: /^Inbox/ });
-  await inboxHeader.click();
-  expect(inboxHeader.element().querySelector(".bg-primary")).not.toBeNull();
-  expect(inboxHeader.element().querySelector(".bg-warning")).toBeNull();
+  const inboxRow = screen.getByRole("button", { name: /^Inbox/ });
+  expect(inboxRow.element().querySelector(".bg-primary")).not.toBeNull();
+  expect(inboxRow.element().querySelector(".bg-warning")).toBeNull();
 
-  // An offline channel surfaces an error dot when collapsed and replaces "All caught up" when expanded.
+  // An offline channel surfaces an error dot and shows its error in the preview card instead of "All caught up".
   vi.mocked(useInboxOverviews).mockReturnValue([
     {
       environmentId,
@@ -628,13 +817,13 @@ it("uses primary for collapsed unread dots, warning for blocked follow-ups, and 
     },
   ]);
   await screen.rerender(<ForkSidebarGroups bots={[]} projectScope={[]} />);
-  const erroredHeader = screen.getByRole("button", { name: /^Inbox/ });
-  expect(erroredHeader.element().querySelector(".bg-error")).not.toBeNull();
-  await erroredHeader.click();
-  await expect.element(screen.getByRole("button", { name: "Sign-in needed" })).toBeVisible();
-  await expect
-    .element(screen.getByRole("button", { name: "All caught up" }))
-    .not.toBeInTheDocument();
+  const erroredRow = screen.getByRole("button", { name: /^Inbox/ });
+  expect(erroredRow.element().querySelector(".bg-error")).not.toBeNull();
+  await erroredRow.hover();
+  await expect.poll(() => previewPopup()).not.toBeNull();
+  const popup = page.elementLocator(previewPopup()!);
+  await expect.element(popup.getByRole("button", { name: /Feishu.*Sign-in needed/ })).toBeVisible();
+  await expect.element(popup.getByText("All caught up")).not.toBeInTheDocument();
 });
 
 it("narrows bots and inbox to the environments of the chosen projects", async () => {

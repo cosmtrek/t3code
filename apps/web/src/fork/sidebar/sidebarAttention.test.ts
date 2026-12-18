@@ -2,7 +2,13 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { InboxConversation } from "../types";
-import { attentionItems, erroredInboxChannels, type AttentionInbox } from "./sidebarAttention";
+import {
+  attentionItems,
+  channelIssueReason,
+  channelIssues,
+  erroredInboxChannels,
+  type AttentionInbox,
+} from "./sidebarAttention";
 
 const ENV = EnvironmentId.make("env");
 
@@ -112,6 +118,33 @@ describe("erroredInboxChannels", () => {
         status: "unreachable",
         error: "connection refused",
       },
+    ]);
+  });
+});
+
+describe("channelIssues", () => {
+  it("surfaces offline, errored, and timed-out channels", () => {
+    const issues = channelIssues([
+      {
+        environmentId: ENV,
+        channels: [
+          {
+            id: "ok",
+            name: "Healthy",
+            status: "online",
+            error: null,
+            attention: { conversations: [] },
+          },
+          { id: "offline", name: "Feishu", status: "unreachable", error: null, attention: null },
+          { id: "err", name: "Slack", status: "online", error: "Rate limited", attention: null },
+          { id: "slow", name: "Slow", status: "online", error: null, attention: null },
+        ],
+      },
+    ]);
+    expect(issues.map((issue) => [issue.name, channelIssueReason(issue)])).toEqual([
+      ["Feishu", "Adapter unreachable"],
+      ["Slack", "Rate limited"],
+      ["Slow", "Timed out loading messages"],
     ]);
   });
 });

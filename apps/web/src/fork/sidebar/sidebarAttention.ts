@@ -1,10 +1,11 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import { isFollowUpWaitingOnUser, needsYou } from "../inbox/inboxView";
+import { CHANNEL_STATUS_LABELS } from "../presentation";
 import type { ForkThreadStatus } from "../threadStatus";
-import type { InboxChannelSummary, InboxConversation } from "../types";
+import type { ChannelStatus, InboxChannelSummary, InboxConversation } from "../types";
 
-/** How many conversations the sidebar's Inbox group lists before "N more". */
+/** How many conversations the sidebar's Inbox hover card lists before "N more". */
 export const SIDEBAR_INBOX_ROWS = 3;
 
 export interface AttentionInbox {
@@ -27,8 +28,12 @@ export interface ErroredInboxChannel {
   readonly environmentId: EnvironmentId;
   readonly channelId: string;
   readonly name: string;
-  readonly status: InboxChannelSummary["status"];
+  readonly status: ChannelStatus;
   readonly error: string | null;
+}
+
+export interface ChannelIssue extends ErroredInboxChannel {
+  readonly timedOut: boolean;
 }
 
 export function erroredInboxChannels(
@@ -51,6 +56,37 @@ export function erroredInboxChannels(
     }
   }
   return errored;
+}
+
+/**
+ * Any enabled channel that is offline, errored, or timed out before returning its listing.
+ * The sidebar surfaces these instead of silently reporting "All caught up".
+ */
+export function channelIssues(inboxes: ReadonlyArray<AttentionInbox>): ReadonlyArray<ChannelIssue> {
+  const issues: ChannelIssue[] = [];
+  for (const inbox of inboxes) {
+    for (const channel of inbox.channels) {
+      const status = channel.status ?? "online";
+      const error = channel.error ?? null;
+      const timedOut = status === "online" && error === null && channel.attention === null;
+      if (status === "online" && error === null && !timedOut) continue;
+      issues.push({
+        environmentId: inbox.environmentId,
+        channelId: channel.id,
+        name: channel.name ?? channel.id,
+        status,
+        error,
+        timedOut,
+      });
+    }
+  }
+  return issues;
+}
+
+export function channelIssueReason(issue: ChannelIssue): string {
+  if (issue.timedOut) return "Timed out loading messages";
+  if (issue.status !== "online") return CHANNEL_STATUS_LABELS[issue.status];
+  return issue.error ?? "Channel error";
 }
 
 export function attentionItems(
