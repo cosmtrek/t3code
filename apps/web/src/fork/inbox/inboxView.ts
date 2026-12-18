@@ -51,31 +51,61 @@ export const NEEDS_YOU_STATUSES: ReadonlySet<ForkThreadStatus> = new Set(attenti
 /** The one word a follow-up's marker on its message says. */
 export type FollowUpMarkerState =
   | "working"
+  | "ready"
+  | "replied"
   | "done"
   | "delegated"
   | (typeof attentionThreadStatuses)[number];
 
+export type OpenFollowUpState = Exclude<FollowUpMarkerState, "done">;
+
+const OPEN_FOLLOW_UP_PRIORITY: Readonly<Record<OpenFollowUpState, number>> = {
+  approval: 0,
+  input: 1,
+  failed: 2,
+  limited: 3,
+  request: 4,
+  working: 5,
+  replied: 6,
+  ready: 7,
+  delegated: 8,
+};
+
+export function mostPressingFollowUpState(
+  states: ReadonlyArray<OpenFollowUpState>,
+): OpenFollowUpState | null {
+  let best: OpenFollowUpState | null = null;
+  for (const state of states) {
+    if (best === null || OPEN_FOLLOW_UP_PRIORITY[state] < OPEN_FOLLOW_UP_PRIORITY[best]) {
+      best = state;
+    }
+  }
+  return best;
+}
+
 export function followUpMarkerState(
   delegation: Pick<
     InboxDelegation,
-    "thread" | "handler" | "handlerStatus" | "lastSentAt" | "settledAt"
+    "thread" | "handler" | "handlerStatus" | "awaitingApproval" | "lastSentAt" | "settledAt"
   >,
   status: ForkThreadStatus | null,
 ): FollowUpMarkerState {
   if (delegation.settledAt !== null) return "done";
-  const live = delegation.thread?.detachedAt === null && delegation.thread.status !== "deleted";
-  if (live && !delegation.handler) {
-    const attention = attentionThreadStatuses.find((candidate) => candidate === status);
-    if (attention) return attention;
-  }
   if (delegation.handler) {
-    if (delegation.handlerStatus === "done") return "done";
+    if (delegation.awaitingApproval === true) return "approval";
+    if (delegation.lastSentAt !== null) return "replied";
+    if (delegation.handlerStatus === "done") return "ready";
     return delegation.handlerStatus === "waiting" ? "delegated" : "working";
   }
-  if (live && (status === "working" || status === "preparing")) return "working";
-  return delegation.lastSentAt !== null || (live && delegation.thread.runCompletedAt !== null)
-    ? "done"
-    : "delegated";
+  const live = delegation.thread?.detachedAt === null && delegation.thread.status !== "deleted";
+  if (live) {
+    const attention = attentionThreadStatuses.find((candidate) => candidate === status);
+    if (attention) return attention;
+    if (status === "working" || status === "preparing") return "working";
+  }
+  if (delegation.lastSentAt !== null) return "replied";
+  if (live && delegation.thread.runCompletedAt !== null) return "ready";
+  return "delegated";
 }
 
 /** Splits a conversation's follow-ups into open and done, preserving server order. */
@@ -92,12 +122,20 @@ export function partitionFollowUps(delegations: ReadonlyArray<InboxDelegation>):
   return { open, done };
 }
 
+export function isFollowUpWaitingOnUser(
+  state: FollowUpMarkerState | null | undefined,
+): state is "approval" | "input" {
+  return state === "approval" || state === "input";
+}
+
 export function needsYou(
   conversation: Pick<InboxConversation, "kind" | "unread" | "mentioned" | "muted">,
+  followUpState?: FollowUpMarkerState | null,
 ): boolean {
   return (
     (conversation.kind === "dm" && conversation.unread && conversation.muted !== true) ||
-    conversation.mentioned
+    conversation.mentioned ||
+    isFollowUpWaitingOnUser(followUpState)
   );
 }
 

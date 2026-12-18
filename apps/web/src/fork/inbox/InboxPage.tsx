@@ -39,22 +39,27 @@ import { SidebarInset } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { RESIZABLE_WIDTH_PROPERTY, useResizableWidth } from "../../hooks/useResizableWidth";
 import { cn } from "../../lib/utils";
+import { useQuietThreadShells } from "../../state/entities";
 import { rememberBot } from "../bot/BotsPage";
 import { CHANNEL_STATUS_LABELS, ChannelStatusDot, formatSince } from "../presentation";
 import type { InboxConversation, InboxDelegation, InboxResponse } from "../types";
 import { useForkResource } from "../useForkResource";
 import { ConversationPane, forgetPlace, type FocusRequest } from "./ConversationPane";
 import { DelegateDialog, type BotHandlers, type DelegateTarget } from "./DelegateDialog";
+import { resolveFollowUpThreadStatus } from "./followUpStatus";
 import { PaneHeader } from "./PaneHeader";
 import { ConversationList, type ConversationListItem } from "./InboxList";
 import {
   INBOX_FILTERS,
   channelBanner,
   emptyListTitle,
+  followUpMarkerState,
   matchesFilter,
+  mostPressingFollowUpState,
   needsYou,
   skippedNotice,
   type InboxFilter,
+  type OpenFollowUpState,
 } from "./inboxView";
 import { markDelegationSeen, setConversationRead, settleDelegation } from "./itemActions";
 import { useInboxOverviews, type EnvironmentInbox } from "./useInboxOverviews";
@@ -258,6 +263,26 @@ function EnvironmentInboxView({
       : conversation,
   );
   const delegations = listing.data?.delegations ?? [];
+  const shells = useQuietThreadShells();
+  const shellsByKey = new Map(shells.map((shell) => [`${shell.environmentId}:${shell.id}`, shell]));
+  const openFollowUpStatesByConversation = new Map<string, OpenFollowUpState[]>();
+  for (const delegation of delegations) {
+    if (delegation.settledAt !== null) continue;
+    const shell =
+      !delegation.handler && delegation.thread
+        ? shellsByKey.get(`${environmentId}:${delegation.thread.threadId}`)
+        : null;
+    const state = followUpMarkerState(delegation, resolveFollowUpThreadStatus(delegation, shell));
+    if (state === "done") continue;
+    const list = openFollowUpStatesByConversation.get(delegation.conversationId) ?? [];
+    list.push(state);
+    openFollowUpStatesByConversation.set(delegation.conversationId, list);
+  }
+  const openFollowUpByConversation = new Map<string, OpenFollowUpState>();
+  for (const [id, states] of openFollowUpStatesByConversation) {
+    const pressing = mostPressingFollowUpState(states);
+    if (pressing !== null) openFollowUpByConversation.set(id, pressing);
+  }
   const conversationDelegations = delegations.filter(
     (candidate) => candidate.conversationId === conversationId,
   );
@@ -265,7 +290,7 @@ function EnvironmentInboxView({
   const visibleConversations = conversations.filter((candidate) =>
     matchesFilter(filter, candidate.kind),
   );
-  const listItems = listItemsFor(visibleConversations, heldId);
+  const listItems = listItemsFor(visibleConversations, heldId, openFollowUpByConversation);
   const readOnly = listing.data?.access.stale ?? !channel.access.send;
   const banner = channelBanner(channel);
   const syncedLabel = `${channel.selfName ? `${channel.selfName} · ` : ""}synced ${formatSince(channel.lastSyncAt)}`;
@@ -293,7 +318,7 @@ function EnvironmentInboxView({
     setOpened({ id: target.id, newSince: target.unread ? target.readThroughAt : null });
     forgetPlace(environmentId, target);
     setFocus(messageId ? { messageId } : null);
-    setHeldId(needsYou(target) ? target.id : null);
+    setHeldId(needsYou(target, openFollowUpByConversation.get(target.id)) ? target.id : null);
     void readConversation(target);
   };
   const openRequested = useEffectEvent(() => {
@@ -510,12 +535,14 @@ function EnvironmentInboxView({
 function listItemsFor(
   conversations: ReadonlyArray<InboxConversation>,
   heldId: string | null,
+  openFollowUpByConversation: ReadonlyMap<string, OpenFollowUpState>,
 ): ReadonlyArray<ConversationListItem> {
   const top: ConversationListItem[] = [];
   const rest: ConversationListItem[] = [];
   for (const conversation of conversations) {
-    const item = { type: "conversation" as const, conversation };
-    if (conversation.id === heldId || needsYou(conversation)) {
+    const followUpState = openFollowUpByConversation.get(conversation.id) ?? null;
+    const item = { type: "conversation" as const, conversation, followUpState };
+    if (conversation.id === heldId || needsYou(conversation, followUpState)) {
       top.push(item);
     } else rest.push(item);
   }
@@ -537,7 +564,7 @@ function ReadError({
 }) {
   return (
     <div className="flex flex-col items-start gap-2 px-4 py-6">
-      <p className="text-sm text-destructive-foreground">{message}</p>
+      <p className="text-sm text-error-foreground">{message}</p>
       <Button size="sm" variant="outline" onClick={onRetry}>
         Retry
       </Button>

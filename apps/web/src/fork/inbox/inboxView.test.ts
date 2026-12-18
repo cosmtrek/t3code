@@ -27,6 +27,7 @@ import {
   needsYou,
   minuteToMs,
   matchesFilter,
+  mostPressingFollowUpState,
   partitionFollowUps,
   quoteOf,
   quoteOfMessage,
@@ -75,10 +76,10 @@ describe("followUpMarkerState", () => {
       ).toBe(status),
   );
 
-  it("says Working while the thread runs, Done once replied or settled", () => {
+  it("says Working while running, Replied/Ready while open, and Done only when settled", () => {
     expect(followUpMarkerState(base, "working")).toBe("working");
     expect(followUpMarkerState({ ...base, lastSentAt: "2026-11-30T11:00:00.000Z" }, quiet)).toBe(
-      "done",
+      "replied",
     );
     expect(followUpMarkerState({ ...base, settledAt: "2026-11-30T11:00:00.000Z" }, quiet)).toBe(
       "done",
@@ -92,7 +93,17 @@ describe("followUpMarkerState", () => {
         { ...base, thread: { ...thread, runCompletedAt: "2026-11-30T11:00:00.000Z" } },
         quiet,
       ),
-    ).toBe("done");
+    ).toBe("ready");
+    expect(
+      followUpMarkerState(
+        {
+          ...base,
+          lastSentAt: "2026-11-30T11:05:00.000Z",
+          thread: { ...thread, runCompletedAt: "2026-11-30T11:00:00.000Z" },
+        },
+        quiet,
+      ),
+    ).toBe("replied");
   });
 
   it("ignores a detached thread's status", () => {
@@ -100,18 +111,34 @@ describe("followUpMarkerState", () => {
     expect(followUpMarkerState(detached, "input")).toBe("delegated");
   });
 
-  it("folds workspace status with settlement precedence", () => {
+  it("folds workspace status with approval and settlement precedence", () => {
     const bot = { ...base, thread: null, handler: { kind: "bot", id: "b", name: "Ops" } } as const;
     expect(followUpMarkerState(bot, quiet)).toBe("working");
     expect(followUpMarkerState({ ...bot, handlerStatus: "open" }, quiet)).toBe("working");
     expect(followUpMarkerState({ ...bot, handlerStatus: "waiting" }, quiet)).toBe("delegated");
-    expect(followUpMarkerState({ ...bot, handlerStatus: "done" }, quiet)).toBe("done");
+    expect(followUpMarkerState({ ...bot, handlerStatus: "done" }, quiet)).toBe("ready");
+    expect(followUpMarkerState({ ...bot, awaitingApproval: true }, quiet)).toBe("approval");
+    expect(
+      followUpMarkerState(
+        { ...bot, handlerStatus: "open", lastSentAt: "2026-11-30T11:00:00.000Z" },
+        quiet,
+      ),
+    ).toBe("replied");
     expect(
       followUpMarkerState(
         { ...bot, handlerStatus: "waiting", settledAt: "2026-11-30T11:00:00.000Z" },
         quiet,
       ),
     ).toBe("done");
+  });
+});
+
+describe("mostPressingFollowUpState", () => {
+  it("ranks approval and input above failed, working, ready/replied, and delegated", () => {
+    expect(mostPressingFollowUpState([])).toBeNull();
+    expect(mostPressingFollowUpState(["delegated", "ready", "working"])).toBe("working");
+    expect(mostPressingFollowUpState(["working", "input", "failed"])).toBe("input");
+    expect(mostPressingFollowUpState(["input", "approval"])).toBe("approval");
   });
 });
 
@@ -124,9 +151,15 @@ describe("needsYou", () => {
       muted: false,
       ...extra,
     }) as InboxConversation;
-  it("includes unread DMs and mentions of the user", () => {
+  it("includes unread DMs, mentions, and open follow-ups waiting on approval or input", () => {
     expect(needsYou(conversation({ kind: "dm", unread: true }))).toBe(true);
     expect(needsYou(conversation({ mentioned: true }))).toBe(true);
+    expect(needsYou(conversation({}), "approval")).toBe(true);
+    expect(needsYou(conversation({}), "input")).toBe(true);
+    expect(needsYou(conversation({}), "working")).toBe(false);
+    expect(needsYou(conversation({}), "ready")).toBe(false);
+    expect(needsYou(conversation({}), "replied")).toBe(false);
+    expect(needsYou(conversation({}), "done")).toBe(false);
     expect(needsYou(conversation({}))).toBe(false);
     expect(needsYou(conversation({ unread: true }))).toBe(false);
   });

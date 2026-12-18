@@ -408,7 +408,7 @@ export function BotComposer({
               ) : null}
               <div className="min-w-0 flex-1 truncate ps-2 text-xs">
                 {attachments.error ? (
-                  <span className="text-destructive-foreground">{attachments.error}</span>
+                  <span className="text-error-foreground">{attachments.error}</span>
                 ) : (
                   status
                 )}

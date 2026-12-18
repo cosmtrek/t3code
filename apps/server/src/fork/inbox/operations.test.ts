@@ -697,6 +697,21 @@ describe("inbox listing", () => {
           );
         const summary = yield* overview();
         expect(summary?.attention?.conversations.map(({ id }) => id)).toEqual(["dm"]);
+        expect(
+          summary?.attention?.followUps?.map(({ conversationId, threadId }) => ({
+            conversationId,
+            threadId,
+          })),
+        ).toEqual([
+          { conversationId: "dm", threadId: "first" },
+          { conversationId: "dm", threadId: "second" },
+          { conversationId: "done", threadId: "done" },
+          { conversationId: "working", threadId: "working" },
+        ]);
+        expect(summary?.attention?.followUpConversations?.map(({ id }) => id)).toEqual([
+          "working",
+          "done",
+        ]);
         expect(summary?.unreadCount).toBe(1);
       }),
   );

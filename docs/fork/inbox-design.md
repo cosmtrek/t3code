@@ -40,13 +40,14 @@ list of follow-ups beside the conversation list, or tabs over the one list.
 
 A follow-up (code: delegation) is a set of messages someone handles for the user. **Delegate**
 starts an Agent thread with the messages and the project as context. **Hand to Bot** gives the
-messages to a [Bot](#bot-follow-ups). The Bot icon on the message opens one **Delegate** dialog
-for both: pick the handler (a bot, or an Agent thread), the messages, and optional instructions,
-then send. Every handoff goes through this dialog, so a stray click never hands anything off, and
-leaving the instructions blank keeps it to one keystroke. The dialog starts on the handler chosen last, or the channel's first running bot. Each creates a
-marker under the first message. Clicking the marker or the message's Bot icon jumps straight to
-that Bot chat or Agent thread; hovering the marker shows a read-only preview of the latest note or
-result.
+messages to a [Bot](#bot-follow-ups). The **Delegate** action (`ForwardIcon`) on the message opens
+one **Delegate** dialog for both: pick the handler (a bot, or an Agent thread), the messages, and
+optional instructions, then send. Every handoff goes through this dialog, so a stray click never
+hands anything off, and leaving the instructions blank keeps it to one keystroke. The dialog starts
+on the handler chosen last, or the channel's first running bot. Each creates a marker under the
+first message. Clicking the marker or the message toolbar's handler shortcut (the Bot's compact
+avatar, or `MessagesSquareIcon` for an Agent thread) jumps straight to that Bot chat or Agent
+thread; hovering the marker shows a read-only preview of the latest note or result.
 
 - **Settle** and **Reopen** live in the conversation header's Follow-ups popover (and mirror the
   linked Agent thread or Bot work item). If a reply goes out and settlement fails, use **Settle**
@@ -61,8 +62,8 @@ result.
 ### Bot follow-ups
 
 Choose the bot in the Delegate dialog; the instructions become its note. Once the message has a
-follow-up, the marker and the message's Bot icon jump straight to the Bot chat and its worker
-threads.
+follow-up, the marker and the message toolbar's Bot avatar jump straight to the Bot chat and its
+worker threads.
 
 The bot requests approval in Bot chat when sending to a conversation with an open follow-up.
 **Decline** skips the send. **Approve** sends the text shown on the card. **Approve and settle**
@@ -76,24 +77,32 @@ its Inbox follow-up settles.
 
 The inbox is one list with no view tabs. It has two groups, each in the chat app's order:
 
-- **Needs you** includes unmuted unread DMs and unread mentions of you.
+- **Needs you** includes unmuted unread DMs, unread mentions of you, and conversations with an open
+  follow-up waiting on user approval or input (`approval`/`input`).
 - **Others** includes the rest of the conversations.
 
 A heading names each group when both have rows. A conversation opened from Needs you keeps its
-place while open. The sidebar counts qualifying conversations once each. The filter menu narrows
-the list by kind (DMs, groups, topic groups).
+place while open. The sidebar counts qualifying conversations once each, surfaces channel errors or
+offline states with `error` instead of hiding them behind "All caught up", and keeps ordinary unread
+DMs/mentions on `primary` while reserving `warning` for open follow-ups waiting on approval/input.
+The filter menu narrows the list by kind (DMs, groups, topic groups).
 
-The message preview takes the whole second line. Opening a conversation reads it. A
+The message preview takes the whole second line. Opening a conversation reads it. A conversation
+row with an open follow-up shows a quiet single dot (`warning` for `approval`, `indigo` for
+`input`, `error` for `failed`, `info` for `working`, `success` for `ready`/`replied`, muted for
+`delegated`) alongside any unread pill so chat unread stays distinct from follow-up state. A
 follow-up's message marker names its handler (Bot or Agent thread title) alongside **Delegated**,
-**Working**, **Done**, or the linked thread status when work is blocked or has failed. A Bot icon
-next to the conversation menu opens the conversation's Follow-ups popover whenever the conversation
-has any open or settled follow-ups.
+**Working**, **Ready** (run/handler finished without a sent reply), **Replied** (reply sent while
+still open), **Done** (settled only), or the linked thread status when work is blocked or has
+failed. A `ListTodoIcon` button next to the conversation menu opens the conversation's Follow-ups
+popover whenever the conversation has any open or settled follow-ups, showing the open count when
+open follow-ups are present.
 
 ### Where things open
 
 - A conversation opens at its usual reading position, with a marker under each follow-up's
-  first message. Clicking a marker or the message's Bot icon navigates directly to the Bot chat or
-  Agent thread; a deleted Agent thread renders as a disabled **Deleted** marker.
+  first message. Clicking a marker or the message toolbar's handler shortcut navigates directly to
+  the Bot chat or Agent thread; a deleted Agent thread renders as a disabled **Deleted** marker.
 - Hovering a marker opens a read-only preview card with the handler, status, latest note or result,
   and relative time.
 - The conversation header's Follow-ups button opens a lightweight popover listing **Open** and
@@ -122,12 +131,13 @@ before sending it.
 Use theme tokens only, never fixed colors or arbitrary values. Each token has one job, so a color
 always means the same thing across the app:
 
-| Token                                       | Means                                                                                           |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `primary`                                   | Selected, focused, or about you: the open message, mentions of you, the new-messages line, Send |
-| `muted-foreground` (`ghost-muted` buttons)  | Secondary actions and metadata: expand and collapse, load earlier, times, counts                |
-| `info`, `success`, `warning`, `destructive` | Status: working (`info`), needs attention (`warning`), failed (`destructive`).                  |
-| `border`                                    | Structure: thread lines and separators                                                          |
+| Token                                           | Means                                                                                                                                                         |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `primary`                                       | Selected, focused, or about you: chat unread pills & collapsed unread dots, mentions of you, the new-messages line, Send                                      |
+| `muted-foreground` (`ghost-muted` buttons)      | Secondary actions and metadata: expand and collapse, load earlier, times, counts, settled/done history                                                        |
+| `info`, `success`, `warning`, `indigo`, `error` | Status: working (`info`), completed / ready / replied (`success`), approval / limited / woke (`warning`), needs input (`indigo`), failed / offline (`error`). |
+| `destructive`                                   | Destructive actions only (Delete, Remove, Clear) — never failure/error status text or dots.                                                                   |
+| `border`                                        | Structure: thread lines and separators                                                                                                                        |
 
 Chat apps color many things in their brand blue. Translate by role, not by hue: Feishu's blue
 "5 replies" link is a secondary action, so in the inbox it is muted, and it gains emphasis only
