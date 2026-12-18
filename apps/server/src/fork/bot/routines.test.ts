@@ -54,6 +54,39 @@ describe("routine schedules", () => {
     expect(cron(expression)).toEqual({ type: "cron", expression });
   });
 
+  it.each([
+    ["America/New_York", 2026, "0,58 1,3 * * *"],
+    ["America/New_York", 2030, "0,58 1,3 * * *"],
+    ["Australia/Lord_Howe", 2026, "30,58 1,2 * * *"],
+    ["Australia/Lord_Howe", 2026, "0,31 2 * * *"],
+    ["America/New_York", 2026, "0,58 2,4 * * *"],
+  ] as const)("rejects a short spring-forward interval in %s from %d", (zone, year, expression) => {
+    const from = DateTime.makeZonedUnsafe(`${year}-01-01T00:00:00Z`, { timeZone: zone });
+    expect(parseSchedule(new Map([["cron", expression]]), from.zone, year)).toMatch(
+      /at least 5 minutes/,
+    );
+    expect(nextDueAt({ type: "cron", expression }, from)).toBeNull();
+  });
+
+  it.each(["UTC", "Asia/Shanghai", "+01:00"])("accepts the same schedule in %s", (zone) => {
+    const expression = "0,58 1,3 * * *";
+    const from = DateTime.makeZonedUnsafe("2026-01-01T00:00:00Z", { timeZone: zone });
+    expect(parseSchedule(new Map([["cron", expression]]), from.zone, 2026)).toEqual({
+      type: "cron",
+      expression,
+    });
+    expect(nextDueAt({ type: "cron", expression }, from)).not.toBeNull();
+  });
+
+  it("accepts a short clock gap when the cron excludes the transition day", () => {
+    const expression = "0,58 1,3 * * MON";
+    const zone = DateTime.zoneMakeNamedUnsafe("America/New_York");
+    expect(parseSchedule(new Map([["cron", expression]]), zone, 2026)).toEqual({
+      type: "cron",
+      expression,
+    });
+  });
+
   it("allows only one main schedule and requires --daily with --weekdays", () => {
     const daily = ["daily", "09:00"] as const;
     const every = ["every", "5"] as const;
@@ -72,6 +105,14 @@ describe("routine schedules", () => {
     }
     expect(parseSchedule(new Map([every]))).toEqual({ type: "every", minutes: 5 });
     expect(parseSchedule(new Map([["every", "4"]]))).toMatch(/at least 5/);
+  });
+
+  it("keeps new intervals within the stored schedule limit", () => {
+    expect(parseSchedule(new Map([["every", "525600"]]))).toEqual({
+      type: "every",
+      minutes: 525600,
+    });
+    expect(parseSchedule(new Map([["every", "525601"]]))).toMatch(/no more than 525600/);
   });
 
   it("finds the next cron occurrence strictly after the current match in the supplied zone", () => {
@@ -97,7 +138,7 @@ describe("routine schedules", () => {
     ).toBe("2026-12-19T00:00:00.000Z");
   });
 
-  it.each(["0 */5 * * * *", "invalid", "0 0 31 2 *"])(
+  it.each(["0 */5 * * * *", "invalid", "0 0 31 2 *", "* * * * *"])(
     "returns no next run for invalid stored cron %j",
     (expression) => {
       const from = DateTime.makeZonedUnsafe("2026-12-18T00:00:00Z", { timeZone: "UTC" });

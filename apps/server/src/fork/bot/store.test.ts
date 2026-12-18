@@ -75,6 +75,62 @@ const removeV25 = `
 `;
 
 describe("BotStore", () => {
+  it.effect("keeps damaged routine schedules visible and allows repair or removal", () =>
+    Effect.gen(function* () {
+      const file = yield* filePath;
+      const store = yield* BotStore.make(file);
+      yield* store.createBot(
+        { id: "bot", name: "Bot", modelSelection: MODEL, createdAt: AT },
+        "auto",
+      );
+      const schedule = { type: "daily", time: "09:00" } as const;
+      const routine = { title: "Check", prompt: "Check CI", schedule, nextDueAt: AT };
+      const healthy = yield* store.addRoutine("bot", routine);
+      using sqlite = new NodeSqlite.DatabaseSync(file);
+      const corrupt = sqlite.prepare("UPDATE routines SET schedule = ? WHERE id = ?");
+      for (const minutes of [1, 525_600]) {
+        const valid = { type: "every", minutes } as const;
+        corrupt.run(JSON.stringify(valid), healthy);
+        expect(yield* store.listRoutines("bot")).toEqual([
+          { botId: "bot", id: healthy, ...routine, schedule: valid },
+        ]);
+      }
+      corrupt.run(JSON.stringify(schedule), healthy);
+      for (const broken of [
+        "{",
+        "null",
+        '{"time":"09:00"}',
+        '{"type":"weekly"}',
+        '{"type":"daily","time":9}',
+        '{"type":"daily","time":"09:00","weekdays":[0]}',
+        '{"type":"every","minutes":"5"}',
+        '{"type":"every","minutes":0}',
+        '{"type":"every","minutes":-5}',
+        '{"type":"every","minutes":5.5}',
+        '{"type":"every","minutes":525601}',
+        '{"type":"every","minutes":1e15}',
+        '{"type":"cron","expression":[]}',
+      ]) {
+        const id = yield* store.addRoutine("bot", routine);
+        corrupt.run(broken, id);
+        expect(yield* store.listRoutines("bot")).toEqual([
+          { botId: "bot", id: healthy, ...routine },
+          {
+            botId: "bot",
+            id,
+            ...routine,
+            schedule: { type: "cron", expression: "" },
+            nextDueAt: null,
+          },
+        ]);
+        expect(yield* store.updateRoutine("bot", id, { schedule, nextDueAt: AT })).toBe(true);
+        expect((yield* store.listRoutines("bot"))[1]).toEqual({ botId: "bot", id, ...routine });
+        corrupt.run(broken, id);
+        expect(yield* store.removeRoutine("bot", id)).toBe(true);
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("stores sparse positions and leaves omitted bots in their previous order", () =>
     Effect.gen(function* () {
       const store = yield* BotStore.make(":memory:");
