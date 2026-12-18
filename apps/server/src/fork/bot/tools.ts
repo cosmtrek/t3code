@@ -91,13 +91,16 @@ const READ_CHARS = 1_500;
 /** The text of a thread command may also come as a flag, since bots reach for one. */
 const TEXT_FLAGS = ["prompt", "message"];
 
-const ROUTINE_FLAGS: FlagSpec = { values: ["title", "daily", "weekdays", "every", "cron"] };
+const ROUTINE_FLAGS: FlagSpec = {
+  values: ["title", "daily", "weekdays", "every", "cron"],
+  strict: true,
+};
 const THREAD_CONTAINER_FLAGS = ["item", "new-item", "routine"];
 const THREAD_CONTAINER_USAGE = "--item <id>, --new-item <title>, or --routine <id>";
 /**
  * The flags each command takes. Elsewhere any other `--word` is text, so a note that mentions
- * `--dry-run` is kept whole; commands without an entry take only text. The thread commands are
- * strict: a flag a bot made up (`--prompt-text`) once reached workers as the start of their task.
+ * `--dry-run` is kept whole; commands without an entry take only text. Strict specs keep typos
+ * out of the prompt.
  */
 const FLAGS: Readonly<Record<string, FlagSpec>> = {
   "item add": { values: ["note"] },
@@ -253,6 +256,7 @@ interface Parsed {
   readonly all: ReadonlyMap<string, ReadonlyArray<string>>;
   /** `--word`s a strict spec does not take. */
   readonly unknown: ReadonlyArray<string>;
+  readonly missing: ReadonlyArray<string>;
   readonly shortHelpFlags: number;
 }
 
@@ -270,6 +274,8 @@ export function parseArgs(
   const flags = new Map<string, string>();
   const all = new Map<string, string[]>();
   const unknown: string[] = [];
+  const missing: string[] = [];
+  const routine = spec === ROUTINE_FLAGS;
   let shortHelpFlags = 0;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
@@ -284,6 +290,10 @@ export function parseArgs(
       flags.set(name, "true");
     } else if (name !== undefined && spec.values?.includes(name)) {
       const next = argv[index + 1];
+      if (routine && inline === undefined && (next === undefined || next.startsWith("--"))) {
+        missing.push(name);
+        continue;
+      }
       const missingValue =
         spec.strict &&
         (next === "--" ||
@@ -297,12 +307,14 @@ export function parseArgs(
       all.set(name, [...(all.get(name) ?? []), value]);
     } else if (name !== undefined && spec.strict === true) {
       unknown.push(name === "help" ? arg : `--${name}`);
+    } else if (routine && arg.startsWith("--")) {
+      unknown.push(arg);
     } else {
       if (spec.strict && arg === "-h") shortHelpFlags += 1;
       positional.push(arg);
     }
   }
-  return { positional, flags, all, unknown, shortHelpFlags };
+  return { positional, flags, all, unknown, missing, shortHelpFlags };
 }
 
 const sendWasNotAccepted = (
@@ -585,7 +597,7 @@ const routineCommand = Effect.fn("ForkBot.routineCommand")(function* (
           .join("\n");
   }
   if (sub === "add") {
-    const schedule = parseSchedule(flags);
+    const schedule = parseSchedule(flags, now.zone, DateTime.getPart(now, "year"));
     if (typeof schedule === "string") return yield* fail(schedule);
     const title = flags.get("title")?.trim() ?? "";
     const prompt = textOf(rest, stdin);
@@ -607,7 +619,9 @@ const routineCommand = Effect.fn("ForkBot.routineCommand")(function* (
   }
   if (sub !== "edit") return yield* fail("routine add | edit | remove | list");
   const changesSchedule = ["daily", "every", "cron", "weekdays"].some((flag) => flags.has(flag));
-  const schedule = changesSchedule ? parseSchedule(flags) : undefined;
+  const schedule = changesSchedule
+    ? parseSchedule(flags, now.zone, DateTime.getPart(now, "year"))
+    : undefined;
   if (typeof schedule === "string") return yield* fail(schedule);
   const prompt = textOf(rest.slice(1), stdin);
   const changed = yield* store.updateRoutine(botId, id, {
@@ -826,22 +840,29 @@ export const makeToolOperations = (
     const parsed = parseArgs(input.argv);
     const { positional, flags } = parsed;
     const [command, sub, ...rest] = positional;
+    const missing = parsed.missing[0];
+    if (missing !== undefined) return yield* fail(`Give --${missing} a value.`);
+    const spec = command === "render" ? RENDER_FLAGS : (FLAGS[`${command} ${sub}`] ?? {});
+    if (spec === ROUTINE_FLAGS) {
+      for (const [name, values] of parsed.all) {
+        if (values.length > 1) return yield* fail(`Give --${name} only once.`);
+      }
+    }
     const strictCommandWords = head === "render" ? 1 : 2;
-    if (
+    const wantsHelp =
       parsed.unknown.includes("--help") ||
       (parsed.shortHelpFlags > 0 &&
-        positional.length === strictCommandWords + parsed.shortHelpFlags)
-    ) {
+        positional.length === strictCommandWords + parsed.shortHelpFlags);
+    if (wantsHelp && (spec !== ROUTINE_FLAGS || parsed.unknown.every(isHelpFlag))) {
       return yield* showHelp(input.bot, head, head === "render" ? undefined : subject);
     }
-    if (parsed.unknown.includes("--context")) {
+    if (command === "thread" && parsed.unknown.includes("--context")) {
       return yield* fail(
         "--context was removed. The memory index and skill references are always included in thread start and thread send --fresh.",
       );
     }
     if (parsed.unknown.length > 0) {
-      const spec = command === "render" ? RENDER_FLAGS : (FLAGS[`${command} ${sub}`] ?? {});
-      const flag = parsed.unknown[0]!;
+      const flag = parsed.unknown.find((arg) => !isHelpFlag(arg))!;
       return yield* fail(
         spec.booleans?.includes(flag.slice(2))
           ? `${flag} takes no value.`

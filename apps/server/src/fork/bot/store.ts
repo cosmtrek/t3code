@@ -11,6 +11,7 @@ import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -196,10 +197,34 @@ export interface LegacyMemoryRow {
   readonly text: string;
 }
 
-export type RoutineSchedule =
-  | { readonly type: "daily"; readonly time: string; readonly weekdays?: ReadonlyArray<number> }
-  | { readonly type: "every"; readonly minutes: number }
-  | { readonly type: "cron"; readonly expression: string };
+export const MAX_ROUTINE_INTERVAL_MINUTES = 525_600;
+
+const RoutineSchedule = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("daily"),
+    time: Schema.String.check(Schema.isPattern(/^([01]?\d|2[0-3]):[0-5]\d$/)),
+    weekdays: Schema.optionalKey(
+      Schema.Array(
+        Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(7)),
+      ),
+    ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("every"),
+    minutes: Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(MAX_ROUTINE_INTERVAL_MINUTES),
+    ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("cron"),
+    expression: Schema.String.check(Schema.isPattern(/\S/)),
+  }),
+]);
+
+export type RoutineSchedule = typeof RoutineSchedule.Type;
+
+const decodeRoutineSchedule = Schema.decodeUnknownOption(Schema.fromJsonString(RoutineSchedule));
 
 export interface Routine {
   readonly id: number;
@@ -689,14 +714,17 @@ const toItem = (row: Row): Item => ({
     : { followUp: JSON.parse(text(row, "follow_up")) as InboxFollowUp }),
 });
 
-const toRoutine = (row: Row): Routine => ({
-  id: Number(row.id),
-  botId: text(row, "bot_id"),
-  title: text(row, "title"),
-  prompt: text(row, "prompt"),
-  schedule: JSON.parse(text(row, "schedule")) as RoutineSchedule,
-  nextDueAt: nullableText(row, "next_due_at"),
-});
+const toRoutine = (row: Row): Routine => {
+  const schedule = decodeRoutineSchedule(text(row, "schedule"));
+  return {
+    id: Number(row.id),
+    botId: text(row, "bot_id"),
+    title: text(row, "title"),
+    prompt: text(row, "prompt"),
+    schedule: Option.getOrElse(schedule, (): RoutineSchedule => ({ type: "cron", expression: "" })),
+    nextDueAt: Option.isSome(schedule) ? nullableText(row, "next_due_at") : null,
+  };
+};
 
 const THREAD_COLUMNS =
   "thread_id, bot_id, project_id, item_id, routine_id, routine_message_id, follow, created_at, status, last_run_key, last_request_id, taken_over, handed_back_at, held_user_input, held_source_run_id, held_routine_firing, routine_failure_run_id, routine_failure_firing";

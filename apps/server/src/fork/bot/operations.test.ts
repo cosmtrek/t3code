@@ -1857,6 +1857,24 @@ describe("bot turns", () => {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
         const store = h.runtime.existingStore()!;
         const tool = (...argv: string[]) => h.bot.runTool({ bot: botId, argv, stdin: "" });
+        for (const argv of [
+          ["routine", "--help"],
+          ["help", "routine"],
+        ]) {
+          expect(yield* tool(...argv)).toContain('--cron "<5-field>"');
+        }
+        for (const [args, error] of [
+          [["--crno", "0 8 * * *"], "has no --crno flag"],
+          [["--context", "plan"], "has no --context flag"],
+          [["--cron", "--title", "oops"], "Give --cron a value"],
+          [["--daily", "--title", "oops"], "Give --daily a value"],
+          [["--cron", "--", "prompt"], "Give --cron a value"],
+          [["--cron", "0 8 * * *", "--cron=0 9 * * *"], "Give --cron only once"],
+          [["--title", "First", "--title=Second", "--every", "5"], "Give --title only once"],
+        ] as const) {
+          expect((yield* httpFailure(tool("routine", "add", ...args))).detail).toContain(error);
+        }
+        expect(yield* store.listRoutines(botId)).toEqual([]);
         const now = DateTime.makeZonedUnsafe("2026-12-18T10:00:00Z");
         yield* TestClock.setTime(DateTime.toEpochMillis(now));
         const brokenId = yield* store.addRoutine(botId, {
@@ -1897,6 +1915,25 @@ describe("bot turns", () => {
           (yield* store.listRoutines(botId)).find((routine) => routine.id === check.id),
         ).toEqual(check);
 
+        expect(
+          (yield* httpFailure(tool("routine", "edit", id, "--crno", "0 8 * * *"))).detail,
+        ).toContain("has no --crno flag");
+        expect(
+          (yield* store.listRoutines(botId)).find((routine) => routine.id === check.id),
+        ).toEqual(check);
+        yield* tool("routine", "edit", id, "--", "--literal prompt");
+        expect(
+          (yield* store.listRoutines(botId)).find((routine) => routine.id === check.id)?.prompt,
+        ).toBe("--literal prompt");
+        yield* h.bot.runTool({
+          bot: botId,
+          argv: ["routine", "edit", id, "-"],
+          stdin: "--stdin prompt",
+        });
+        expect(
+          (yield* store.listRoutines(botId)).find((routine) => routine.id === check.id)?.prompt,
+        ).toBe("--stdin prompt");
+        yield* tool("routine", "edit", id, check.prompt);
         yield* tool("routine", "edit", id, "--every", "10");
         expect(yield* tool("routine", "list")).toContain(`${id}: every 10 min`);
         yield* tool("routine", "edit", id, "--daily", "09:00", "--weekdays", "1-5");
