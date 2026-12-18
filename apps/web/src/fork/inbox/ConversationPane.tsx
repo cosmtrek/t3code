@@ -11,12 +11,14 @@ import {
   ArrowLeftIcon,
   BellOffIcon,
   ChevronDownIcon,
+  CircleAlertIcon,
   ExternalLinkIcon,
   ForwardIcon,
   MessageSquareReplyIcon,
   MessagesSquareIcon,
   PaperclipIcon,
   ReplyIcon,
+  TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -30,6 +32,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { Alert, AlertAction, AlertDescription } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { observeResize } from "../../lib/observeResize";
@@ -56,6 +59,7 @@ import {
   gistOf,
   mentionSuggestions,
   mergeConversationPages,
+  mergeThreadReplies,
   nameOrUnknown,
   quoteOfMessage,
   skippedNotice,
@@ -201,6 +205,7 @@ function placeOf(container: HTMLElement): Place | undefined {
 export function ConversationPane({
   environmentId,
   conversation,
+  contextLabel,
   delegations,
   focus,
   newSince,
@@ -212,6 +217,8 @@ export function ConversationPane({
 }: {
   readonly environmentId: EnvironmentId;
   readonly conversation: InboxConversation;
+  /** Compact `Channel · Kind` (and `Environment` when multi-env) context shown under the title. */
+  readonly contextLabel?: string | undefined;
   readonly delegations: ReadonlyArray<InboxDelegation>;
   /** A message the user asked to see, scrolled to and marked; null opens at the reading place. */
   readonly focus: FocusRequest | null;
@@ -254,13 +261,20 @@ export function ConversationPane({
         >
           <ArrowLeftIcon />
         </Button>
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1">
-          <h2 className="truncate text-sm font-medium">{nameOrUnknown(conversation.name)}</h2>
-          {conversation.muted ? (
-            <BellOffIcon
-              className="size-3.5 shrink-0 text-muted-foreground/70"
-              aria-label="Muted"
-            />
+        <div className="flex min-w-0 flex-1 flex-col justify-center px-1">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h2 className="truncate text-sm leading-tight font-medium">
+              {nameOrUnknown(conversation.name)}
+            </h2>
+            {conversation.muted ? (
+              <BellOffIcon
+                className="size-3.5 shrink-0 text-muted-foreground/70"
+                aria-label="Muted"
+              />
+            ) : null}
+          </div>
+          {contextLabel ? (
+            <p className="truncate text-2xs leading-tight text-muted-foreground">{contextLabel}</p>
           ) : null}
         </div>
         <FollowUpsPopover
@@ -363,6 +377,20 @@ function ConversationMessages({
   const atBottom = useRef(true);
   /** Threads the reader opened, or closed after one opened by itself. */
   const [toggledThreads, setToggledThreads] = useState<ReadonlySet<string>>(new Set());
+  /** Replies fetched on demand when a root's replyCount exceeds what is loaded on the timeline. */
+  const [loadedThreads, setLoadedThreads] = useState<
+    ReadonlyMap<
+      string,
+      {
+        readonly loading: boolean;
+        readonly error: string | null;
+        readonly messages: ReadonlyArray<InboxMessage> | null;
+      }
+    >
+  >(() => new Map());
+  const loadingThreads = useRef<Set<string>>(new Set());
+  /** Message whose inline touch action strip is open on coarse-pointer devices. */
+  const [touchActionsId, setTouchActionsId] = useState<string | null>(null);
   const newLine = useRef<HTMLLIElement>(null);
   /** Scrolled away from the newest message, and whether the new ones are still below. */
   const [away, setAway] = useState<{ readonly far: boolean; readonly newBelow: boolean }>({
@@ -529,17 +557,60 @@ function ConversationMessages({
         ))
       : null;
 
+  const loadThreadReplies = async (rootId: string) => {
+    if (loadingThreads.current.has(rootId)) return;
+    loadingThreads.current.add(rootId);
+    setLoadedThreads((current) => {
+      const next = new Map(current);
+      next.set(rootId, {
+        loading: true,
+        error: null,
+        messages: current.get(rootId)?.messages ?? null,
+      });
+      return next;
+    });
+    const page = await forkRequest<ConversationResponse>(
+      environmentId,
+      `${path}&${new URLSearchParams({ root: rootId }).toString()}`,
+    ).catch((cause: unknown) => (cause instanceof Error ? cause.message : String(cause)));
+    loadingThreads.current.delete(rootId);
+    if (typeof page === "string") {
+      setLoadedThreads((current) => {
+        const next = new Map(current);
+        next.set(rootId, {
+          loading: false,
+          error: page,
+          messages: current.get(rootId)?.messages ?? null,
+        });
+        return next;
+      });
+      return;
+    }
+    setLoadedThreads((current) => {
+      const next = new Map(current);
+      next.set(rootId, { loading: false, error: null, messages: page.messages });
+      return next;
+    });
+  };
+
   const isOpen = (id: string, replies: ReadonlyArray<ConversationRow>) => {
     const holdsFocus = replies.some((reply) => reply.message.id === focusMessageId);
     // A thread opens by itself for the message a delegation points at.
     return toggledThreads.has(id) ? !holdsFocus : holdsFocus;
   };
-  const toggle = (id: string) =>
+  const toggle = (id: string, shouldLoad = false) => {
     setToggledThreads((current) => {
       const next = new Set(current);
       if (!next.delete(id)) next.add(id);
       return next;
     });
+    if (shouldLoad) void loadThreadReplies(id);
+  };
+
+  const existingFollowUpFor = (row: ConversationRow) =>
+    row.delegations.find((delegation) => delegation.settledAt === null) ??
+    row.delegations[0] ??
+    (row.message.rootId ? chainedFollowUps.get(row.message.rootId) : undefined);
 
   const messageRow = (
     row: ConversationRow,
@@ -559,6 +630,8 @@ function ConversationMessages({
     const Row = post ? "div" : "li";
     // A reply to its own thread's root has the context already.
     const quoteShown = !(rootId !== null && row.message.replyTo?.id === rootId);
+    const interactive = post || !isSystemNotice(row.message);
+    const touchActive = interactive && touchActionsId === row.message.id;
     return (
       <Row
         key={row.message.id}
@@ -568,8 +641,32 @@ function ConversationMessages({
           continued ? "py-0.5" : "py-1.5",
           // A topic's post starts its card, which already sets it apart.
           !continued && !(post && rootId === null) && "mt-1",
-          row.message.id === focusMessageId ? "bg-primary/6" : "hover:bg-foreground/3",
+          row.message.id === focusMessageId
+            ? "bg-primary/6"
+            : touchActive
+              ? "pointer-coarse:bg-foreground/5 hover:bg-foreground/3"
+              : "hover:bg-foreground/3",
         )}
+        onClick={
+          interactive
+            ? (event) => {
+                const ownerWindow = event.currentTarget.ownerDocument.defaultView;
+                if (!ownerWindow?.matchMedia("(pointer: coarse)").matches) return;
+                if (ownerWindow.getSelection()?.toString()) return;
+                const target = event.target as HTMLElement | null;
+                if (
+                  target?.closest(
+                    "a, button, input, textarea, video, [role='button'], [role='link']",
+                  )
+                ) {
+                  return;
+                }
+                setTouchActionsId((current) =>
+                  current === row.message.id ? null : row.message.id,
+                );
+              }
+            : undefined
+        }
       >
         <MessageView
           environmentId={environmentId}
@@ -583,10 +680,34 @@ function ConversationMessages({
           {markersFor(row)}
           {replies}
         </MessageView>
-        {post || !isSystemNotice(row.message) ? (
-          <div className="absolute end-2 -top-3 z-10 has-data-popup-open:z-20">
+        {interactive ? (
+          <div className="pointer-coarse:hidden absolute end-2 -top-3 z-10 has-data-popup-open:z-20">
             {toolbarFor(row, later)}
           </div>
+        ) : null}
+        {touchActive ? (
+          <MessageTouchActions
+            environmentId={environmentId}
+            message={row.message}
+            readOnly={readOnly}
+            followUp={existingFollowUpFor(row)}
+            replyModes={replyModesOf(row.message)}
+            onOpenFollowUp={(delegation) => {
+              setTouchActionsId(null);
+              handlers.onOpenDelegation(delegation);
+            }}
+            onReply={(mode) => {
+              setTouchActionsId(null);
+              onReply(row.message, mode);
+            }}
+            onDelegate={() => {
+              setTouchActionsId(null);
+              handlers.onDelegate(
+                row.message,
+                later.map((next) => next.message),
+              );
+            }}
+          />
         ) : null}
       </Row>
     );
@@ -594,19 +715,31 @@ function ConversationMessages({
 
   /** A topic as the chat app shows it: the post, then its newest replies until opened. */
   const topic = ({ id, post, heading, replies }: Topic) => {
-    const open = isOpen(id, replies);
-    const folded = replies.slice(-FOLDED_REPLIES);
+    const threadState = loadedThreads.get(id);
+    const topicReplies = mergeThreadReplies(
+      id,
+      replies,
+      threadState?.messages ?? null,
+      delegations,
+      merged?.messages ?? [],
+    );
+    const open = isOpen(id, topicReplies);
+    const folded = topicReplies.slice(-FOLDED_REPLIES);
     // The adapter's count includes replies older than the pages read.
-    const earlier = Math.max(post?.message.replyCount ?? 0, replies.length) - folded.length;
+    const totalReplies = Math.max(post?.message.replyCount ?? 0, topicReplies.length);
+    const earlier = totalReplies - folded.length;
+    const needsFetch =
+      totalReplies > topicReplies.length &&
+      (threadState === undefined || threadState.error !== null);
     return (
       // Each topic is its own card, as the chat app draws a topic group.
       <li key={id} className="flex min-w-0 flex-col rounded-xl bg-foreground/5 p-1">
         {post ? (
-          messageRow(post, undefined, replies, null, true)
+          messageRow(post, undefined, topicReplies, null, true)
         ) : (
           <TopicHeading heading={heading} />
         )}
-        {replies.length > 0 ? (
+        {totalReplies > 0 ? (
           // Flush with the post's text, so the topic reads as one column.
           <div className="ms-13 flex min-w-0 flex-col items-start gap-1 pe-1 pb-1.5">
             {open ? (
@@ -618,13 +751,29 @@ function ConversationMessages({
                   onClick={() => toggle(id)}
                 >
                   <span className="tabular-nums">
-                    {earlier + folded.length} {earlier + folded.length === 1 ? "reply" : "replies"}
+                    {totalReplies} {totalReplies === 1 ? "reply" : "replies"}
                   </span>
                   <ChevronDownIcon className="size-3.5 rotate-180" />
                 </button>
                 <div className={cn(REPLY_RAIL, "min-w-0 self-stretch")}>
-                  {replies.map((reply, at) =>
-                    messageRow(reply, replies[at - 1], replies.slice(at + 1), id, true),
+                  {threadState?.loading ? (
+                    <p className="px-2.5 py-1.5 text-xs text-muted-foreground">Loading replies…</p>
+                  ) : null}
+                  {threadState?.error ? (
+                    <div className="flex items-center gap-2 px-2.5 py-1.5 text-xs">
+                      <span className="text-error-foreground">{threadState.error}</span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost-muted"
+                        onClick={() => void loadThreadReplies(id)}
+                      >
+                        Retry
+                      </Button>
+                    </div>
+                  ) : null}
+                  {topicReplies.map((reply, at) =>
+                    messageRow(reply, topicReplies[at - 1], topicReplies.slice(at + 1), id, true),
                   )}
                 </div>
               </>
@@ -635,12 +784,14 @@ function ConversationMessages({
                     type="button"
                     className={REPLIES_TOGGLE}
                     aria-expanded={false}
-                    onClick={() => toggle(id)}
+                    onClick={() => toggle(id, needsFetch)}
                   >
                     <span className="tabular-nums">
-                      {earlier} earlier {earlier === 1 ? "reply" : "replies"}
+                      {folded.length === 0
+                        ? `${totalReplies} ${totalReplies === 1 ? "reply" : "replies"}`
+                        : `${earlier} earlier ${earlier === 1 ? "reply" : "replies"}`}
                     </span>
-                    {replies.slice(0, earlier).some((reply) => reply.message.mentionsSelf) ? (
+                    {topicReplies.slice(0, earlier).some((reply) => reply.message.mentionsSelf) ? (
                       <Badge size="sm">@you</Badge>
                     ) : null}
                     <ChevronDownIcon className="size-3.5" />
@@ -651,7 +802,7 @@ function ConversationMessages({
                     key={reply.message.id}
                     type="button"
                     className="group/reply flex min-h-6 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-left text-xs outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                    onClick={() => toggle(id)}
+                    onClick={() => toggle(id, needsFetch)}
                   >
                     <span className="max-w-1/3 shrink-0 truncate font-medium text-foreground">
                       {nameOrUnknown(reply.message.author.name)}
@@ -713,117 +864,153 @@ function ConversationMessages({
           if (container.scrollTop < LOAD_OLDER_PX && !olderStatus.error) void loadOlder();
         }}
       >
-        {merged.nextCursor !== null ? (
-          <div className="flex justify-center pt-3">
-            <Button
-              size="xs"
-              variant="ghost-muted"
-              disabled={olderStatus.loading}
-              onClick={() => void loadOlder()}
-            >
-              {olderStatus.loading
-                ? "Loading…"
-                : olderStatus.error
-                  ? "Could not load earlier messages; retry"
-                  : "Load earlier messages"}
-            </Button>
-          </div>
-        ) : null}
-        {newest.data && skippedNotice(newest.data.skipped) ? (
-          <p className="px-4 pt-3 text-xs text-warning">{skippedNotice(newest.data.skipped)}</p>
-        ) : null}
-        {conversation.kind === "topic_group" ? (
-          <ol className="flex flex-col gap-3 px-3 py-4">{topicsOf(rows).map(topic)}</ol>
-        ) : (
-          <ol className="flex flex-col px-2 py-3">
-            {rows.map((row, index) => {
-              const open = isOpen(row.message.id, row.thread);
-              const replies = Math.max(row.message.replyCount ?? 0, row.thread.length);
-              const previous = rows[index - 1];
-              const timeBreak =
-                previous !== undefined &&
-                Date.parse(row.message.createdAt) - Date.parse(previous.message.createdAt) >=
-                  TIME_BREAK_MS;
-              return (
-                <Fragment key={row.message.id}>
-                  {timeBreak ? (
-                    <li
-                      role="separator"
-                      className="mt-4 self-center text-xs text-muted-foreground/70 tabular-nums"
-                    >
-                      {formatTimestamp(row.message.createdAt)}
-                    </li>
-                  ) : null}
-                  {index === firstNew ? (
-                    <li
-                      ref={newLine}
-                      role="separator"
-                      className="mt-4 flex items-center gap-3 text-xs text-primary"
-                    >
-                      <span className="h-px flex-1 bg-primary/40" />
-                      New messages
-                      <span className="h-px flex-1 bg-primary/40" />
-                    </li>
-                  ) : null}
-                  {messageRow(
-                    row,
-                    timeBreak || index === firstNew ? undefined : previous,
-                    rows.slice(index + 1),
-                    null,
-                    false,
-                    row.thread.length > 0 ? (
-                      <button
-                        type="button"
-                        className={REPLIES_TOGGLE}
-                        aria-expanded={open}
-                        onClick={() => toggle(row.message.id)}
+        <div className="mx-auto w-full max-w-(--chat-content-max-width)">
+          {merged.nextCursor !== null ? (
+            <div className="flex justify-center pt-3">
+              <Button
+                size="xs"
+                variant="ghost-muted"
+                disabled={olderStatus.loading}
+                onClick={() => void loadOlder()}
+              >
+                {olderStatus.loading
+                  ? "Loading…"
+                  : olderStatus.error
+                    ? "Could not load earlier messages; retry"
+                    : "Load earlier messages"}
+              </Button>
+            </div>
+          ) : null}
+          {newest.data && skippedNotice(newest.data.skipped) ? (
+            <p className="px-4 pt-3 text-xs text-warning">{skippedNotice(newest.data.skipped)}</p>
+          ) : null}
+          {conversation.kind === "topic_group" ? (
+            <ol className="flex flex-col gap-3 px-3 py-4">{topicsOf(rows).map(topic)}</ol>
+          ) : (
+            <ol className="flex flex-col px-2 py-3">
+              {rows.map((row, index) => {
+                const threadState = loadedThreads.get(row.message.id);
+                const threadRows = mergeThreadReplies(
+                  row.message.id,
+                  row.thread,
+                  threadState?.messages ?? null,
+                  delegations,
+                  merged.messages,
+                );
+                const open = isOpen(row.message.id, threadRows);
+                const replies = Math.max(row.message.replyCount ?? 0, threadRows.length);
+                const needsFetch =
+                  replies > threadRows.length &&
+                  (threadState === undefined || threadState.error !== null);
+                const previous = rows[index - 1];
+                const timeBreak =
+                  previous !== undefined &&
+                  Date.parse(row.message.createdAt) - Date.parse(previous.message.createdAt) >=
+                    TIME_BREAK_MS;
+                return (
+                  <Fragment key={row.message.id}>
+                    {timeBreak ? (
+                      <li
+                        role="separator"
+                        className="mt-4 self-center text-xs text-muted-foreground/70 tabular-nums"
                       >
-                        <span className="tabular-nums">
-                          {replies} {replies === 1 ? "reply" : "replies"}
-                        </span>
-                        {!open && row.thread.some((reply) => reply.message.mentionsSelf) ? (
-                          <Badge size="sm">@you</Badge>
-                        ) : null}
-                        <ChevronDownIcon className={cn("size-3.5", open && "rotate-180")} />
-                      </button>
-                    ) : null,
-                  )}
-                  {open && row.thread.length > 0 ? (
-                    <li className="ms-13 flex min-w-0 flex-col">
-                      <ol className={REPLY_RAIL}>
-                        {row.thread.map((reply, at) =>
-                          messageRow(
-                            reply,
-                            row.thread[at - 1],
-                            row.thread.slice(at + 1),
-                            row.message.id,
-                          ),
-                        )}
-                      </ol>
-                    </li>
-                  ) : null}
-                </Fragment>
-              );
-            })}
-          </ol>
-        )}
+                        {formatTimestamp(row.message.createdAt)}
+                      </li>
+                    ) : null}
+                    {index === firstNew ? (
+                      <li
+                        ref={newLine}
+                        role="separator"
+                        className="mt-4 flex items-center gap-3 text-xs text-primary"
+                      >
+                        <span className="h-px flex-1 bg-primary/40" />
+                        New messages
+                        <span className="h-px flex-1 bg-primary/40" />
+                      </li>
+                    ) : null}
+                    {messageRow(
+                      row,
+                      timeBreak || index === firstNew ? undefined : previous,
+                      rows.slice(index + 1),
+                      null,
+                      false,
+                      replies > 0 ? (
+                        <button
+                          type="button"
+                          className={REPLIES_TOGGLE}
+                          aria-expanded={open}
+                          onClick={() => toggle(row.message.id, !open && needsFetch)}
+                        >
+                          <span className="tabular-nums">
+                            {replies} {replies === 1 ? "reply" : "replies"}
+                          </span>
+                          {!open && threadRows.some((reply) => reply.message.mentionsSelf) ? (
+                            <Badge size="sm">@you</Badge>
+                          ) : null}
+                          <ChevronDownIcon className={cn("size-3.5", open && "rotate-180")} />
+                        </button>
+                      ) : null,
+                    )}
+                    {open &&
+                    (threadRows.length > 0 || threadState?.loading || threadState?.error) ? (
+                      <li className="ms-13 flex min-w-0 flex-col">
+                        <ol className={REPLY_RAIL}>
+                          {threadState?.loading ? (
+                            <li className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                              Loading replies…
+                            </li>
+                          ) : null}
+                          {threadState?.error ? (
+                            <li className="flex items-center gap-2 px-2.5 py-1.5 text-xs">
+                              <span className="text-error-foreground">{threadState.error}</span>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost-muted"
+                                onClick={() => void loadThreadReplies(row.message.id)}
+                              >
+                                Retry
+                              </Button>
+                            </li>
+                          ) : null}
+                          {threadRows.map((reply, at) =>
+                            messageRow(
+                              reply,
+                              threadRows[at - 1],
+                              threadRows.slice(at + 1),
+                              row.message.id,
+                            ),
+                          )}
+                        </ol>
+                      </li>
+                    ) : null}
+                  </Fragment>
+                );
+              })}
+            </ol>
+          )}
+        </div>
       </div>
       {away.far ? (
-        <div className="absolute end-4 bottom-3">
-          <Button
-            size="sm"
-            variant="glass"
-            onClick={() => {
-              const container = scrollRef.current;
-              if (container === null) return;
-              container.scrollTop = container.scrollHeight;
-            }}
-          >
-            <ArrowDownIcon />
-            {away.newBelow && newCount > 0
-              ? `${newCount} new ${newCount === 1 ? "message" : "messages"}`
-              : "Latest"}
-          </Button>
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3">
+          <div className="flex w-full max-w-(--chat-content-max-width) justify-end">
+            <div className="pointer-events-auto">
+              <Button
+                size="sm"
+                variant="glass"
+                onClick={() => {
+                  const container = scrollRef.current;
+                  if (container === null) return;
+                  container.scrollTop = container.scrollHeight;
+                }}
+              >
+                <ArrowDownIcon />
+                {away.newBelow && newCount > 0
+                  ? `${newCount} new ${newCount === 1 ? "message" : "messages"}`
+                  : "Latest"}
+              </Button>
+            </div>
+          </div>
         </div>
       ) : null}
     </div>
@@ -929,6 +1116,111 @@ function MessageToolbar({
   );
 }
 
+function MessageTouchActions({
+  environmentId,
+  message,
+  readOnly,
+  replyModes: modes,
+  onReply,
+  onDelegate,
+  followUp,
+  onOpenFollowUp,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly message: InboxMessage;
+  readonly readOnly: boolean;
+  readonly replyModes: ReadonlyArray<ReplyMode> | null;
+  readonly onReply: (mode: ReplyMode | null) => void;
+  readonly onDelegate: () => void;
+  readonly followUp: InboxDelegation | undefined;
+  readonly onOpenFollowUp: (delegation: InboxDelegation) => void;
+}) {
+  const both = modes !== null && modes.length > 1;
+  const followUpAction = followUp?.handler ? (
+    <Button
+      size="xs"
+      variant="ghost-muted"
+      render={
+        <Link
+          to="/bots"
+          search={{ environmentId, botId: followUp.handler.id }}
+          onClick={() => onOpenFollowUp(followUp)}
+        />
+      }
+    >
+      <BotAvatar name={followUp.handler.name} size="sm" />
+      Open in {followUp.handler.name}
+    </Button>
+  ) : followUp?.thread && followUp.thread.status !== "deleted" ? (
+    <Button
+      size="xs"
+      variant="ghost-muted"
+      render={
+        <Link
+          to="/$environmentId/$threadId"
+          params={{ environmentId, threadId: ThreadId.make(followUp.thread.threadId) }}
+          onClick={() => onOpenFollowUp(followUp)}
+        />
+      }
+    >
+      <MessagesSquareIcon />
+      Open thread
+    </Button>
+  ) : (
+    <Button type="button" size="xs" variant="ghost-muted" disabled={readOnly} onClick={onDelegate}>
+      <ForwardIcon />
+      Delegate
+    </Button>
+  );
+  return (
+    <div
+      role="toolbar"
+      aria-label="Message actions"
+      className="ms-10.5 mt-1 flex flex-wrap items-center gap-1"
+    >
+      <Button
+        type="button"
+        size="xs"
+        variant="ghost-muted"
+        disabled={readOnly}
+        onClick={() => onReply(both ? "quote" : (modes?.[0] ?? null))}
+      >
+        <ReplyIcon />
+        Reply
+      </Button>
+      {both ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost-muted"
+          disabled={readOnly}
+          onClick={() => onReply("thread")}
+        >
+          <MessageSquareReplyIcon />
+          Reply in thread
+        </Button>
+      ) : null}
+      {followUpAction}
+      {message.openUrl ? (
+        <Button
+          size="xs"
+          variant="ghost-muted"
+          render={<a href={message.openUrl} target="_blank" rel="noreferrer noopener" />}
+        >
+          <ExternalLinkIcon />
+          Open in app
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+interface ComposerError {
+  readonly message: string;
+  readonly tone: "error" | "warning";
+  readonly retryable: boolean;
+}
+
 function Composer({
   environmentId,
   conversation,
@@ -953,7 +1245,7 @@ function Composer({
   const [text, setText] = useState(saved?.text ?? "");
   const [replyTo, setReplyTo] = useState<ReplyTarget | null>(saved?.replyTo ?? null);
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ComposerError | null>(null);
   // What the user types is sent as typed unless they ask for Markdown.
   const [markdown, setMarkdown] = useState(false);
   const [files, setFiles] = useState<ReadonlyArray<AttachedFile>>([]);
@@ -1008,7 +1300,13 @@ function Composer({
       name: file.name,
       file,
     }));
-    if (added.length < picked.length) setError(`Attach up to ${MAX_ATTACHMENTS} files.`);
+    if (added.length < picked.length) {
+      setError({
+        message: `Attach up to ${MAX_ATTACHMENTS} files.`,
+        tone: "error",
+        retryable: false,
+      });
+    }
     setFiles((current) => [
       ...current,
       ...added.map(({ key, name }) => ({ key, name, uploadId: null })),
@@ -1024,9 +1322,11 @@ function Composer({
           ),
         (cause: unknown) => {
           setFiles((current) => current.filter((entry) => entry.key !== key));
-          setError(
-            `Could not attach ${name}: ${cause instanceof Error ? cause.message : String(cause)}`,
-          );
+          setError({
+            message: `Could not attach ${name}: ${cause instanceof Error ? cause.message : String(cause)}`,
+            tone: "error",
+            retryable: false,
+          });
         },
       );
     }
@@ -1066,7 +1366,11 @@ function Composer({
     });
     setSending(false);
     if ("failure" in result) {
-      setError(result.failure);
+      setError({
+        message: result.failure,
+        tone: result.deliveryUnknown ? "warning" : "error",
+        retryable: true,
+      });
       return;
     }
     setText("");
@@ -1078,16 +1382,15 @@ function Composer({
   const sendKey = useSendKey();
   const canSend =
     !disabled && !sending && !uploading && (text.trim().length > 0 || files.length > 0);
-  const status = error ? (
-    <span className="text-error-foreground">{error}</span>
-  ) : mentions.length > 0 ? (
-    <span className="text-muted-foreground">
-      Notifies {mentions.map((mention) => mention.name).join(", ")}
-    </span>
-  ) : null;
+  const status =
+    mentions.length > 0 ? (
+      <span className="text-muted-foreground">
+        Notifies {mentions.map((mention) => mention.name).join(", ")}
+      </span>
+    ) : null;
   return (
     <form
-      className="relative shrink-0 px-3 pb-3"
+      className="shrink-0 px-3 pb-3"
       onFocus={() => {
         onEngage();
         wantPeople(text);
@@ -1097,179 +1400,213 @@ function Composer({
         if (canSend) void send();
       }}
     >
-      <ReplyBox
-        ref={textareaRef}
-        aria-label="Reply"
-        value={text}
-        mentions={mentions.map((mention) => mention.name)}
-        disabled={disabled}
-        placeholder={disabled ? "Sending is off" : `Message ${nameOrUnknown(conversation.name)}`}
-        onChange={(event) => {
-          setText(event.target.value);
-          setCaret(event.target.selectionStart);
-          setActiveSuggestion(0);
-          wantPeople(event.target.value);
-        }}
-        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-        onPaste={(event) => {
-          // A pasted screenshot arrives as a file; pasted text is left to the textarea.
-          if (!canAttach || event.clipboardData.files.length === 0) return;
-          event.preventDefault();
-          attach([...event.clipboardData.files]);
-        }}
-        onKeyDown={(event) => {
-          if (suggestions !== null && !event.metaKey && !event.ctrlKey) {
-            const count = suggestions.people.length;
-            const pick = suggestions.people[active];
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-              event.preventDefault();
-              setActiveSuggestion((active + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
-              return;
-            }
-            if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey && pick) {
-              event.preventDefault();
-              complete(pick);
-              return;
-            }
-            if (event.key === "Escape") {
-              event.preventDefault();
-              setDismissedAt(suggestions.start);
-              return;
-            }
-          }
-          if (sendKey.isSend(event)) {
-            event.preventDefault();
-            event.currentTarget.form?.requestSubmit();
-          }
-        }}
-        above={
-          replyTo !== null || files.length > 0 ? (
-            <>
-              {replyTo !== null ? (
-                <div className="flex min-w-0 items-center gap-2">
-                  <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                    {replyTo.inThread === true ? "Replying in thread to" : "Replying to"}{" "}
-                    {replyTo.quote}
-                  </p>
-                  {replyTo.canSwitch ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost-muted"
-                      onClick={() => retarget({ ...replyTo, inThread: replyTo.inThread !== true })}
-                    >
-                      {replyTo.inThread === true ? "Quote instead" : "Reply in thread"}
-                    </Button>
-                  ) : null}
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    aria-label="Send as a new message"
-                    onClick={() => retarget(null)}
-                  >
-                    <XIcon />
-                  </Button>
-                </div>
+      <div className="relative mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-2">
+        {error ? (
+          <Alert variant={error.tone} size="compact" controlAlignment="first-line">
+            {error.tone === "warning" ? <TriangleAlertIcon /> : <CircleAlertIcon />}
+            <AlertDescription>
+              <p className="whitespace-normal wrap-anywhere">{error.message}</p>
+            </AlertDescription>
+            <AlertAction>
+              {error.retryable ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={!canSend}
+                  onClick={() => void send()}
+                >
+                  Retry
+                </Button>
               ) : null}
-              {files.length > 0 ? (
-                <ul className="flex flex-wrap gap-1" aria-label="Attached files">
-                  {files.map((entry) => (
-                    <li
-                      key={entry.key}
-                      className="flex min-w-0 items-center gap-1 rounded-md border border-border/70 py-0.5 ps-2 pe-0.5 text-xs"
-                    >
-                      <span className="max-w-48 truncate">{entry.name}</span>
-                      {entry.uploadId === null ? (
-                        <span className="text-muted-foreground">Uploading…</span>
-                      ) : null}
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Dismiss error"
+                onClick={() => setError(null)}
+              >
+                <XIcon />
+              </Button>
+            </AlertAction>
+          </Alert>
+        ) : null}
+        <ReplyBox
+          ref={textareaRef}
+          aria-label="Reply"
+          value={text}
+          mentions={mentions.map((mention) => mention.name)}
+          disabled={disabled}
+          placeholder={disabled ? "Sending is off" : `Message ${nameOrUnknown(conversation.name)}`}
+          onChange={(event) => {
+            setText(event.target.value);
+            setCaret(event.target.selectionStart);
+            setActiveSuggestion(0);
+            wantPeople(event.target.value);
+          }}
+          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+          onPaste={(event) => {
+            // A pasted screenshot arrives as a file; pasted text is left to the textarea.
+            if (!canAttach || event.clipboardData.files.length === 0) return;
+            event.preventDefault();
+            attach([...event.clipboardData.files]);
+          }}
+          onKeyDown={(event) => {
+            if (suggestions !== null && !event.metaKey && !event.ctrlKey) {
+              const count = suggestions.people.length;
+              const pick = suggestions.people[active];
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                setActiveSuggestion((active + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
+                return;
+              }
+              if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey && pick) {
+                event.preventDefault();
+                complete(pick);
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setDismissedAt(suggestions.start);
+                return;
+              }
+            }
+            if (sendKey.isSend(event)) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
+          above={
+            replyTo !== null || files.length > 0 ? (
+              <>
+                {replyTo !== null ? (
+                  <div className="flex min-w-0 items-center gap-2">
+                    <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                      {replyTo.inThread === true ? "Replying in thread to" : "Replying to"}{" "}
+                      {replyTo.quote}
+                    </p>
+                    {replyTo.canSwitch ? (
                       <Button
                         type="button"
-                        size="icon-xs"
+                        size="xs"
                         variant="ghost-muted"
-                        aria-label={`Remove ${entry.name}`}
-                        onClick={() => setFiles(files.filter((other) => other.key !== entry.key))}
+                        onClick={() =>
+                          retarget({ ...replyTo, inThread: replyTo.inThread !== true })
+                        }
                       >
-                        <XIcon />
+                        {replyTo.inThread === true ? "Quote instead" : "Reply in thread"}
                       </Button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </>
-          ) : null
-        }
-        status={status}
-        actions={
-          <>
-            {canMarkdown ? (
-              <IconAction
-                type="button"
-                label="Send as Markdown"
-                variant={markdown ? "outline" : "ghost-muted"}
-                aria-pressed={markdown}
-                disabled={disabled}
-                onClick={() => setMarkdown(!markdown)}
-              >
-                <MarkdownIcon />
-              </IconAction>
-            ) : null}
-            {canAttach ? (
-              <>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  hidden
-                  onChange={(event) => {
-                    attach([...(event.target.files ?? [])]);
-                    // The same file can be picked again after it was removed.
-                    event.target.value = "";
-                  }}
-                />
+                    ) : null}
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost-muted"
+                      aria-label="Send as a new message"
+                      onClick={() => retarget(null)}
+                    >
+                      <XIcon />
+                    </Button>
+                  </div>
+                ) : null}
+                {files.length > 0 ? (
+                  <ul className="flex flex-wrap gap-1" aria-label="Attached files">
+                    {files.map((entry) => (
+                      <li
+                        key={entry.key}
+                        className="flex min-w-0 items-center gap-1 rounded-md border border-border/70 py-0.5 ps-2 pe-0.5 text-xs"
+                      >
+                        <span className="max-w-48 truncate">{entry.name}</span>
+                        {entry.uploadId === null ? (
+                          <span className="text-muted-foreground">Uploading…</span>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={`Remove ${entry.name}`}
+                          onClick={() => setFiles(files.filter((other) => other.key !== entry.key))}
+                        >
+                          <XIcon />
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </>
+            ) : null
+          }
+          status={status}
+          actions={
+            <>
+              {canMarkdown ? (
                 <IconAction
                   type="button"
-                  label="Attach files"
-                  disabled={disabled || files.length >= MAX_ATTACHMENTS}
-                  onClick={() => fileInputRef.current?.click()}
+                  label="Send as Markdown"
+                  variant={markdown ? "outline" : "ghost-muted"}
+                  aria-pressed={markdown}
+                  disabled={disabled}
+                  onClick={() => setMarkdown(!markdown)}
                 >
-                  <PaperclipIcon />
+                  <MarkdownIcon />
                 </IconAction>
-              </>
-            ) : null}
-          </>
-        }
-        sending={sending}
-        canSend={canSend}
-      />
-      {suggestions !== null ? (
-        // Above the reply box over the messages, as the chat app opens its picker.
-        <div
-          role="listbox"
-          aria-label="People to mention"
-          className="absolute inset-x-3 bottom-full z-20 mb-1 flex flex-col rounded-lg border border-border/70 bg-popover p-1 text-popover-foreground shadow-lg"
-        >
-          <p className="px-2 py-1 text-xs text-muted-foreground">People in this chat</p>
-          {suggestions.people.map((person, index) => (
-            <button
-              key={person.userId}
-              type="button"
-              role="option"
-              aria-selected={index === active}
-              className={cn(
-                "cursor-pointer rounded-md px-2 py-1.5 text-left text-sm",
-                index === active ? "bg-accent" : "hover:bg-accent/50",
-              )}
-              // Keeps the caret in the textarea, where `complete` reads it.
-              onMouseDown={(event) => event.preventDefault()}
-              onMouseEnter={() => setActiveSuggestion(index)}
-              onClick={() => complete(person)}
-            >
-              {person.name}
-            </button>
-          ))}
-        </div>
-      ) : null}
+              ) : null}
+              {canAttach ? (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={(event) => {
+                      attach([...(event.target.files ?? [])]);
+                      // The same file can be picked again after it was removed.
+                      event.target.value = "";
+                    }}
+                  />
+                  <IconAction
+                    type="button"
+                    label="Attach files"
+                    disabled={disabled || files.length >= MAX_ATTACHMENTS}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <PaperclipIcon />
+                  </IconAction>
+                </>
+              ) : null}
+            </>
+          }
+          sending={sending}
+          canSend={canSend}
+        />
+        {suggestions !== null ? (
+          // Above the reply box over the messages, as the chat app opens its picker.
+          <div
+            role="listbox"
+            aria-label="People to mention"
+            className="absolute inset-x-0 bottom-full z-20 mb-1 flex flex-col rounded-lg border border-border/70 bg-popover p-1 text-popover-foreground shadow-lg"
+          >
+            <p className="px-2 py-1 text-xs text-muted-foreground">People in this chat</p>
+            {suggestions.people.map((person, index) => (
+              <button
+                key={person.userId}
+                type="button"
+                role="option"
+                aria-selected={index === active}
+                className={cn(
+                  "cursor-pointer rounded-md px-2 py-1.5 text-left text-sm",
+                  index === active ? "bg-accent" : "hover:bg-accent/50",
+                )}
+                // Keeps the caret in the textarea, where `complete` reads it.
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setActiveSuggestion(index)}
+                onClick={() => complete(person)}
+              >
+                {person.name}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
     </form>
   );
 }

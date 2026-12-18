@@ -37,7 +37,7 @@ export interface ReplyToSend {
 export async function sendReply(
   environmentId: EnvironmentId,
   reply: ReplyToSend,
-): Promise<SendResult | { readonly failure: string }> {
+): Promise<SendResult | { readonly failure: string; readonly deliveryUnknown?: boolean }> {
   const mentioned = reply.text.includes("@") ? mentionsIn(reply.text, reply.people) : [];
   const result = await forkRequest<SendResult>(environmentId, "/inbox/send", {
     method: "POST",
@@ -55,14 +55,17 @@ export async function sendReply(
           }
         : {}),
     },
-  }).catch((cause: unknown) => ({
-    failure:
-      cause instanceof ForkApiError && cause.code === "delivery_unknown"
+  }).catch((cause: unknown) => {
+    const deliveryUnknown = cause instanceof ForkApiError && cause.code === "delivery_unknown";
+    return {
+      failure: deliveryUnknown
         ? "Delivery unknown: the adapter did not confirm the message. Check the chat before sending again."
         : cause instanceof Error
           ? cause.message
           : String(cause),
-  }));
+      deliveryUnknown,
+    };
+  });
   if ("failure" in result) return result;
   if (result.failedAttachments.length > 0) {
     toastManager.add({

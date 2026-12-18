@@ -47,8 +47,7 @@ export function ReplyBox({
         );
   const colored = parts !== null && parts.some((part) => part.mention !== null);
   return (
-    // The pane sets the width; the chat column cap would leave it narrower than the messages.
-    <ComposerSurface.Shell className="max-w-none">
+    <ComposerSurface.Shell>
       <ComposerSurface.Host>
         <div className="relative z-10 flex flex-col">
           {above ? <div className="flex flex-col gap-1.5 px-4 pt-2.5">{above}</div> : null}

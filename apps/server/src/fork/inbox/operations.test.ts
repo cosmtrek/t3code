@@ -338,6 +338,7 @@ const harnessWith = Effect.fn("Test.harnessWith")(function* (
       workThreads: new Map(),
       ownedThreads: new Map(),
       activity: new Map(),
+      recentActivity: new Map(),
       publish: () => undefined,
       publishActivity: () => undefined,
       subscribe: () => () => undefined,
@@ -565,6 +566,19 @@ describe("inbox listing", () => {
       const older = yield* conversation(newest.nextCursor!);
       expect(older.messages.map((message) => message.id)).toEqual(["s1"]);
       expect(h.requests.filter((path) => path.includes("order=desc"))).toHaveLength(2);
+
+      // Reading with `?root=` loads the whole reply thread on demand.
+      const thread = yield* h.inbox
+        .readConversation(
+          new URLSearchParams({
+            channelId: h.channelId,
+            conversationId: "c-second",
+            root: "j1",
+          }),
+        )
+        .pipe(Effect.provide(h.layer));
+      expect(thread.messages.map((message) => message.id)).toEqual(["j1", "j2", "j3"]);
+      expect(thread.nextCursor).toBeNull();
 
       // A delegation reads its whole reply thread, every page, oldest first.
       const delegationId = yield* saveDelegation(h, "c-second", "j1");
