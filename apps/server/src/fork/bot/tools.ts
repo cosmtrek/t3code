@@ -91,7 +91,7 @@ const READ_CHARS = 1_500;
 /** The text of a thread command may also come as a flag, since bots reach for one. */
 const TEXT_FLAGS = ["prompt", "message"];
 
-const ROUTINE_FLAGS: FlagSpec = { values: ["title", "daily", "weekdays", "every"] };
+const ROUTINE_FLAGS: FlagSpec = { values: ["title", "daily", "weekdays", "every", "cron"] };
 const THREAD_CONTAINER_FLAGS = ["item", "new-item", "routine"];
 const THREAD_CONTAINER_USAGE = "--item <id>, --new-item <title>, or --routine <id>";
 /**
@@ -166,11 +166,11 @@ const CORE_HELP = new Map([
   ["item list", `  item list [--all]              --all includes done and set-aside items`],
   [
     "routine add",
-    `  routine add --title <t> (--daily HH:MM [--weekdays 1-5] | --every <minutes>) <prompt>`,
+    `  routine add --title <t> (--daily HH:MM [--weekdays 1-5] | --every <minutes> | --cron "<5-field>") <prompt>`,
   ],
   [
     "routine edit",
-    `  routine edit <id> [--title t] [--daily HH:MM [--weekdays ..] | --every <min>] [prompt]`,
+    `  routine edit <id> [--title t] [--daily HH:MM [--weekdays ..] | --every <min> | --cron "<5-field>"] [prompt]`,
   ],
   ["routine remove", `  routine remove <id>`],
   ["routine list", `  routine list`],
@@ -606,7 +606,7 @@ const routineCommand = Effect.fn("ForkBot.routineCommand")(function* (
     return `Routine ${id} removed.`;
   }
   if (sub !== "edit") return yield* fail("routine add | edit | remove | list");
-  const changesSchedule = flags.has("daily") || flags.has("every");
+  const changesSchedule = ["daily", "every", "cron", "weekdays"].some((flag) => flags.has(flag));
   const schedule = changesSchedule ? parseSchedule(flags) : undefined;
   if (typeof schedule === "string") return yield* fail(schedule);
   const prompt = textOf(rest.slice(1), stdin);
