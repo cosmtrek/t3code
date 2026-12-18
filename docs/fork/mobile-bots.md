@@ -114,13 +114,11 @@ The screen's parts:
   as "Working · 1m" or "Paused". Use the ⋯ menu to open the work thread or pause and resume the bot.
 - **Chat.** The bot's chat. Messages render as Markdown with the thread view's renderer, steps use
   the thread's work-log rows, and the newest message stays in view as messages arrive.
-- **Questions.** A waiting question docks above the composer and can be collapsed, the way a
-  thread's pending input does on mobile. It does not sit in the feed as it does on desktop. It is
-  built from `PendingUserInputCard`'s parts: question text, options, and "Other…". It is not that
-  component, which is bound to a thread's runtime request. Answering a question removes its card,
-  and the next question takes its place.
-- **Working.** While the bot works, a row shows its current step and opens that thread when
-  tapped.
+- **Questions.** Pending approvals dock above the composer in a single-card stepper (`‹ 1 / N ›`)
+  capped at 32% viewport height, matching desktop. Approving or declining removes the active card
+  and advances to the next pending request.
+- **Working.** While the bot works, a single-line row shows its latest step and elapsed time;
+  tapping expands the recent step trace with a link to open the thread, alongside a Stop action.
 - **Paused.** A paused bot shows a notice above the composer with a Resume button.
 - **Composer.** Built on `ComposerSurface`, without the model controls. See
   [Attachments](#attachments). The user can
@@ -140,9 +138,10 @@ Open Workspace from the grid button beside the bot chat's ⋯ menu. On iOS Duo, 
 Workspace opens alongside the chat when there is an inspector column. On phones it opens as a
 page, and Back returns to the chat.
 
-Workspace has Work and Profile tabs on mobile and desktop. In Work, Active shows work that
-needs you first, then work in progress, then items waiting on others. Newer work comes first within
-each group. An item includes its work threads and the bot's next step. Routines lists live threads
+Workspace has Work and Profile tabs on mobile and desktop. In Work, active items and live loose
+threads are grouped into attention-ordered **Needs you**, **Ready** (with **Settle**), and
+**Working** sections; empty groups are omitted and an empty state shows a single `Nothing active.`
+card. An item includes its work threads and the bot's next step. Routines lists live threads
 under their schedule. Running threads show how long the current run has been active when its start
 time is available. Done starts folded and groups finished work into Today, This week and Older.
 

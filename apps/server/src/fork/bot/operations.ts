@@ -49,11 +49,13 @@ import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { delegationIdFor } from "../inbox/derive.ts";
+import { InboxRuntime } from "../inbox/InboxRuntime.ts";
 import {
   delegationLock,
   firstProviderDefault,
   FollowUpInput,
   InboxOperations,
+  settleFromDelegate,
 } from "../inbox/operations.ts";
 import { chatConfig, configuredChannels } from "./connectors/chat/chat.ts";
 import { BotOperationError, BotRejection } from "./errors.ts";
@@ -495,6 +497,24 @@ const activityOf = (runtime: BotRuntime["Service"], botId: string, since: string
       };
 };
 
+const recentActivityOf = (runtime: BotRuntime["Service"], botId: string, since: string | null) => {
+  if (since === null) return [];
+  const entries = (
+    runtime as BotRuntime["Service"] & {
+      readonly recentActivity?: BotRuntime["Service"]["recentActivity"];
+    }
+  ).recentActivity?.get(botId);
+  if (!entries || entries.length === 0 || entries[0]?.since !== since) {
+    const latest = activityOf(runtime, botId, since);
+    return latest === null ? [] : [latest];
+  }
+  return entries.map((entry) => ({
+    text: entry.text,
+    threadId: entry.threadId,
+    ...(entry.step === undefined ? {} : { step: entry.step }),
+  }));
+};
+
 const readWorkspaceFields = Effect.fn("ForkBot.readWorkspaceFields")(function* (botId: string) {
   const runtime = yield* BotRuntime;
   const memory = yield* (yield* runtime.store).getMemoryState(botId);
@@ -535,6 +555,7 @@ const readChatFields = Effect.fn("ForkBot.readChatFields")(function* (
   return {
     workingSince: since,
     activity: activityOf(runtime, botId, since),
+    recentActivity: recentActivityOf(runtime, botId, since),
     ...(yield* store.chatPage(botId, CHAT_PAGE)),
     questions: yield* store.openQuestions(botId),
     workspacePath: runtime.files.workspacePath(runtime.botsDir, botId),
@@ -575,7 +596,8 @@ const readProfile = Effect.fn("ForkBot.readProfile")(function* (params: URLSearc
 
 const ChatPageInput = Schema.Struct({
   botId: Schema.String,
-  beforeSeq: Schema.String,
+  beforeSeq: Schema.optional(Schema.String),
+  aroundMessageId: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.String),
 });
 
@@ -586,7 +608,7 @@ const readChatPage = Effect.fn("ForkBot.readChatPage")(function* (params: URLSea
   const runtime = yield* BotRuntime;
   const input = yield* decode(ChatPageInput, Object.fromEntries(params));
   if (input.botId.trim() === "") return yield* badRequest("Name a bot.", "botId");
-  if (!positiveInteger(input.beforeSeq)) {
+  if (input.beforeSeq !== undefined && !positiveInteger(input.beforeSeq)) {
     return yield* badRequest("Use a positive integer cursor.", "beforeSeq");
   }
   if (input.limit !== undefined && !positiveInteger(input.limit)) {
@@ -595,7 +617,19 @@ const readChatPage = Effect.fn("ForkBot.readChatPage")(function* (params: URLSea
   const bot = yield* requireBot(input.botId);
   const limit =
     input.limit === undefined ? CHAT_PAGE : Math.min(Number(input.limit), MAX_CHAT_PAGE);
-  return yield* (yield* runtime.store).chatPage(bot.id, limit, Number(input.beforeSeq));
+  const store = yield* runtime.store;
+  if (input.aroundMessageId !== undefined && input.aroundMessageId.trim() !== "") {
+    return yield* store.chatPageAroundMessage(
+      bot.id,
+      input.aroundMessageId,
+      Math.max(limit, MAX_CHAT_PAGE),
+      input.beforeSeq === undefined ? undefined : Number(input.beforeSeq),
+    );
+  }
+  if (input.beforeSeq === undefined) {
+    return yield* badRequest("Use a positive integer cursor.", "beforeSeq");
+  }
+  return yield* store.chatPage(bot.id, limit, Number(input.beforeSeq));
 });
 
 const WorkspaceFileInput = Schema.Struct({
@@ -1583,6 +1617,124 @@ const reopenItem = Effect.fn("ForkBot.reopenItem")(function* (input: unknown) {
   return {};
 });
 
+/** Marks an active or waiting item done and settles any linked inbox follow-up. */
+const settleItem = Effect.fn("ForkBot.settleItem")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(ItemInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  const store = yield* runtime.store;
+  const at = yield* nowIso;
+  const item = (yield* store.listItems(bot.id)).find(
+    (candidate) => candidate.id === decoded.itemId,
+  );
+  if (!item || !(yield* store.updateItem(bot.id, item.id, { status: "done" }, at))) {
+    return yield* new BotRejection({
+      code: "not_found",
+      message: "That item does not exist.",
+    });
+  }
+  const inbox = yield* Effect.serviceOption(InboxRuntime);
+  if (item.followUp && Option.isSome(inbox)) {
+    const itemIsCurrent = store
+      .listFollowUps(item.followUp.channelId)
+      .pipe(
+        Effect.map((followUps) =>
+          followUps.some((entry) => entry.item.id === item.id && entry.item.status === "done"),
+        ),
+      );
+    yield* settleFromDelegate(item.followUp, { botId: bot.id, itemIsCurrent }, at).pipe(
+      Effect.provideService(InboxRuntime, inbox.value),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not settle inbox follow-up from bot item settle.", {
+          botId: bot.id,
+          itemId: item.id,
+          cause,
+        }),
+      ),
+    );
+  } else {
+    yield* requestMemory();
+  }
+  runtime.publish(bot.id, "profile");
+  return {};
+});
+
+const ThreadActionInput = Schema.Struct({ botId: Schema.String, threadId: Schema.String });
+
+/** Settles an owned worker thread from the Workspace panel. */
+const settleThread = Effect.fn("ForkBot.settleThread")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const decoded = yield* decode(ThreadActionInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  const store = yield* runtime.store;
+  const registered = yield* store.getThread(decoded.threadId);
+  if (registered?.botId !== bot.id) {
+    return yield* new BotRejection({
+      code: "not_found",
+      message: "That thread does not belong to this bot.",
+    });
+  }
+  const id = ThreadId.make(decoded.threadId);
+  const shell = yield* threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null));
+  if (shell === null || shell.deletedAt != null) {
+    return yield* new BotRejection({ code: "not_found", message: "That thread does not exist." });
+  }
+  if (shell.archivedAt == null && !isBotThreadSettled(shell)) {
+    yield* threads
+      .settleThread({
+        threadId: id,
+        commandId: CommandId.make(newId("fork-bot")),
+        byOwnAgent: false,
+      })
+      .pipe(
+        Effect.mapError((cause) => new BotOperationError({ stage: "settle-owned-thread", cause })),
+      );
+  }
+  runtime.publish(bot.id, "profile");
+  return {};
+});
+
+const StopInput = Schema.Struct({ botId: Schema.String });
+
+/** Interrupts the bot's currently running turn on its work thread. */
+const stopTurn = Effect.fn("ForkBot.stopTurn")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const decoded = yield* decode(StopInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  const store = yield* runtime.store;
+  const turn = yield* store.getTurn(bot.id);
+  const threadId = turn?.threadId ?? bot.workThreadId;
+  if (threadId === null || bot.workProjectId === null) return { stopped: false };
+  yield* threads
+    .interruptThread({
+      projectId: ProjectId.make(bot.workProjectId),
+      commandId: CommandId.make(newId("fork-bot")),
+      threadId: ThreadId.make(threadId),
+      ...(turn ? { runId: RunId.make(turn.runId) } : {}),
+    })
+    .pipe(Effect.mapError((cause) => new BotOperationError({ stage: "interrupt-turn", cause })));
+  runtime.publish(bot.id, "chat");
+  return { stopped: true };
+});
+
+const CancelMessageInput = Schema.Struct({ botId: Schema.String, messageId: Schema.String });
+
+/** Cancels a queued user message that no bot turn has taken yet. */
+const cancelWaitingMessage = Effect.fn("ForkBot.cancelWaitingMessage")(function* (input: unknown) {
+  const runtime = yield* BotRuntime;
+  const decoded = yield* decode(CancelMessageInput, input);
+  const bot = yield* requireBot(decoded.botId);
+  const cancelled = yield* runtime.turnLock.withPermit(
+    Effect.gen(function* () {
+      return yield* (yield* runtime.store).cancelWaitingMessage(bot.id, decoded.messageId);
+    }),
+  );
+  if (cancelled) runtime.publish(bot.id, "chat");
+  return { cancelled };
+});
+
 /** On startup: a turn whose run ended while the server was down is finished now. */
 const reconcile = Effect.fn("ForkBot.reconcile")(function* () {
   const runtime = yield* BotRuntime;
@@ -1845,6 +1997,10 @@ const makeCore = Effect.gen(function* () {
       runRoutineNow: bind(runRoutineNow),
       removeRoutine: bind(removeRoutine),
       reopenItem: bind(reopenItem),
+      settleItem: bind(settleItem),
+      settleThread: bind(settleThread),
+      stopTurn: bind(stopTurn),
+      cancelWaitingMessage: bind(cancelWaitingMessage),
       reconcile: bind(reconcile),
       markSeen: bind(markSeen),
       setPaused: bind(setPaused),

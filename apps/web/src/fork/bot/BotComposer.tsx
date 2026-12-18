@@ -1,6 +1,7 @@
 import type { AssistantCitation, EnvironmentId } from "@t3tools/contracts";
 import { matchComposerThreadItems } from "@t3tools/client-runtime/composerThreadItems";
 import { useMessages } from "gt-react";
+import { SquareIcon } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -11,6 +12,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { Button } from "../../components/ui/button";
 
 import {
   ComposerCommandMenu,
@@ -88,6 +90,9 @@ export function BotComposer({
   botId,
   placeholder,
   status,
+  working,
+  stopping,
+  onStop,
   onSend,
 }: {
   readonly ref: Ref<BotComposerHandle>;
@@ -95,6 +100,9 @@ export function BotComposer({
   readonly botId: string;
   readonly placeholder: string;
   readonly status?: ReactNode;
+  readonly working?: boolean;
+  readonly stopping?: boolean;
+  readonly onStop?: () => void;
   readonly onSend: SendBotMessage;
 }) {
   const editorRef = useRef<ComposerPromptEditorHandle>(null);
@@ -413,6 +421,19 @@ export function BotComposer({
                   status
                 )}
               </div>
+              {working && onStop ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost-muted"
+                  disabled={stopping}
+                  onClick={onStop}
+                  aria-label="Stop"
+                >
+                  <SquareIcon aria-hidden className="size-3 fill-current" />
+                  Stop
+                </Button>
+              ) : null}
               <SendButton
                 sending={sending}
                 disabled={!attachments.canSend}

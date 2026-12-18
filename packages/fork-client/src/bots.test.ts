@@ -934,6 +934,12 @@ describe("Workspace", () => {
         { kind: "item", item: waiting, status: "in-progress", threads: [stopped, owned, linked] },
         { kind: "thread", thread: unlinked },
       ],
+      needsYou: [],
+      ready: [],
+      working: [
+        { kind: "item", item: waiting, status: "in-progress", threads: [stopped, owned, linked] },
+        { kind: "thread", thread: unlinked },
+      ],
       routines: [],
       done: [
         {
@@ -981,7 +987,7 @@ describe("Workspace", () => {
       startedAt: null,
       updatedAt,
     });
-    const { active, routines, done } = partitionBotWorkspace(
+    const { active, needsYou, ready, working, routines, done } = partitionBotWorkspace(
       {
         items,
         threads: [
@@ -1038,6 +1044,22 @@ describe("Workspace", () => {
       [6, undefined],
       ["handback", undefined],
     ]);
+    expect(
+      needsYou.map((card) =>
+        card.kind === "item"
+          ? [card.item.id, card.attentionKind]
+          : [card.thread.threadId, card.attentionKind],
+      ),
+    ).toEqual([
+      [2, "input"],
+      [1, "approval"],
+    ]);
+    expect(
+      ready.map((card) => (card.kind === "item" ? card.item.id : card.thread.threadId)),
+    ).toEqual([5, 6, "handback"]);
+    expect(
+      working.map((card) => (card.kind === "item" ? card.item.id : card.thread.threadId)),
+    ).toEqual([4, 3]);
     expect(
       routines.map(({ routine, threads }) => [routine.id, threads.map((t) => t.threadId)]),
     ).toEqual([[5, ["routine-takeover", "routine-input", "routine"]]]);

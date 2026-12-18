@@ -911,4 +911,35 @@ describe("BotStore", () => {
       expect(close).toHaveBeenCalledTimes(1);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("fetches chat around an older message and cancels waiting user messages", () =>
+    Effect.gen(function* () {
+      const file = yield* filePath;
+      const store = yield* BotStore.make(file);
+      yield* store.createBot(
+        { id: "bot-cancel", name: "Bot", modelSelection: MODEL, createdAt: AT },
+        "auto",
+      );
+      for (let i = 1; i <= 10; i++) {
+        yield* store.addChat({
+          id: `msg-${i}`,
+          botId: "bot-cancel",
+          role: i % 2 === 0 ? "bot" : "user",
+          text: `Line ${i}`,
+          createdAt: AT,
+          turnRunId: i <= 8 ? "run-1" : null,
+        });
+      }
+      const around = yield* store.chatPageAroundMessage("bot-cancel", "msg-2", 20, 8);
+      expect(around.targetMessage?.id).toBe("msg-2");
+      expect(around.chat.map((m) => m.id)).toContain("msg-2");
+      expect(around.chat.every((m) => (m.seq ?? 0) < 8)).toBe(true);
+
+      // Cannot cancel a message already taken by a turn, can cancel a waiting user message.
+      expect(yield* store.cancelWaitingMessage("bot-cancel", "msg-1")).toBe(false);
+      expect(yield* store.cancelWaitingMessage("bot-cancel", "msg-9")).toBe(true);
+      expect(yield* store.cancelWaitingMessage("bot-cancel", "msg-9")).toBe(false);
+      expect(yield* store.waitingMessage("bot-cancel", "msg-9")).toBeNull();
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });
