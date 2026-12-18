@@ -300,7 +300,8 @@ t3bot say <text>                        reply in the chat with the user
 t3bot ask <question> [--action <json>]  ask the user; with an action, approving runs it
 t3bot workspace                        print items, threads, routines, and the memory index
 t3bot memory flush -                   queue a memory update with the user's exact words on stdin
-t3bot item|routine add|edit|done        update work in the workspace
+t3bot item add|edit|done                update work in the workspace
+t3bot routine add|edit|remove|list      manage routines, with --cron "<5-field>" on add and edit
 t3bot item list [--all]                 --all includes set-aside items
 t3bot instructions                      print the bot's instructions
 t3bot instructions add <rule>           append one rule from the user
