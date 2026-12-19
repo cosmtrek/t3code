@@ -1,0 +1,377 @@
+[DevBot #901 2026-12-02T08:07 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.5811` → `v2.4.1-nightly.20261202.5820`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #481 2026-12-03T09:14 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #482 2026-12-03T09:14 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #902 2026-12-04T10:21 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #903 2026-12-04T10:21 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #483 2026-12-05T11:28 bot] 今日行情与服务健康简报（2026-12-05）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-05` 校验和一致，日志归档正常。
+[DevBot #904 2026-12-06T12:35 bot] 执行线程 `worker-maint-5` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #484 2026-12-07T13:42 bot] ops-host 每日磁盘与内存巡检正常：`/` 27%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #905 2026-12-08T14:49 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.5877` → `v2.4.1-nightly.20261208.5886`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #485 2026-12-09T15:56 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #486 2026-12-09T15:56 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #906 2026-12-10T16:03 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #907 2026-12-10T16:03 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #487 2026-12-11T17:10 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #908 2026-12-12T18:17 bot] 执行线程 `worker-maint-11` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #488 2026-12-13T19:24 bot] ops-host 每日磁盘与内存巡检正常：`/` 25%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #909 2026-12-14T20:31 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.5943` → `v2.4.1-nightly.20261214.5952`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #489 2026-12-15T07:38 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #490 2026-12-15T07:38 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #910 2026-12-16T08:45 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #911 2026-12-16T08:45 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #491 2026-12-17T09:52 bot] 今日行情与服务健康简报（2026-12-17）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-17` 校验和一致，日志归档正常。
+[DevBot #912 2026-12-18T10:59 bot] 执行线程 `worker-maint-17` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #492 2026-12-01T11:06 bot] ops-host 每日磁盘与内存巡检正常：`/` 23%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #913 2026-12-02T12:13 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.6009` → `v2.4.1-nightly.20261202.6018`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #493 2026-12-03T13:20 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #494 2026-12-03T13:20 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #914 2026-12-04T14:27 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #915 2026-12-04T14:27 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #495 2026-12-05T15:34 bot] 今日行情与服务健康简报（2026-12-05）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-05` 校验和一致，日志归档正常。
+[DevBot #916 2026-12-06T16:41 bot] 执行线程 `worker-maint-23` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #496 2026-12-07T17:48 bot] ops-host 每日磁盘与内存巡检正常：`/` 21%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #917 2026-12-08T18:55 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.6075` → `v2.4.1-nightly.20261208.6084`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #497 2026-12-09T19:02 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #498 2026-12-09T19:02 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #918 2026-12-10T20:09 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #919 2026-12-10T20:09 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #499 2026-12-11T07:16 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #920 2026-12-12T08:23 bot] 执行线程 `worker-maint-29` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #500 2026-12-13T09:30 bot] ops-host 每日磁盘与内存巡检正常：`/` 27%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #921 2026-12-14T10:37 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.6141` → `v2.4.1-nightly.20261214.6150`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #501 2026-12-15T11:44 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #502 2026-12-15T11:44 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #922 2026-12-16T12:51 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #923 2026-12-16T12:51 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[DevBot #924 2026-12-07T09:50 user] 可以的，提交收尾吧。
+[DevBot #925 2026-12-07T09:51 bot] 已完成并收尾：
+- **已提交**：`/home/user/workspace/agent-kit` 的 `master` 分支已提交 `bot-audit` 技能优化，commit `c4b1e09`（pre-commit 隐私检查通过，工作区干净，暂未 push）。
+- **已结项与自动 Settle**：「优化 bot-audit 技能」已标记完成，对应执行线程已按规则自动 settle。
+[DevBot #926 2026-12-18T14:05 bot] 执行线程 `worker-maint-35` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #503 2026-12-01T15:12 bot] ops-host 每日磁盘与内存巡检正常：`/` 25%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #927 2026-12-02T16:19 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.6207` → `v2.4.1-nightly.20261202.6216`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #504 2026-12-03T17:26 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #505 2026-12-03T17:26 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #928 2026-12-04T18:33 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #929 2026-12-04T18:33 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #506 2026-12-05T19:40 bot] 今日行情与服务健康简报（2026-12-05）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-05` 校验和一致，日志归档正常。
+[DevBot #930 2026-12-06T20:47 bot] 执行线程 `worker-maint-41` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #507 2026-12-07T07:54 bot] ops-host 每日磁盘与内存巡检正常：`/` 23%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #931 2026-12-08T08:01 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.6273` → `v2.4.1-nightly.20261208.6282`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #508 2026-12-09T09:08 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #509 2026-12-09T09:08 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #932 2026-12-10T10:15 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #933 2026-12-10T10:15 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #510 2026-12-11T11:22 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #934 2026-12-12T12:29 bot] 执行线程 `worker-maint-47` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #511 2026-12-13T13:36 bot] ops-host 每日磁盘与内存巡检正常：`/` 21%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #935 2026-12-14T14:43 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.6339` → `v2.4.1-nightly.20261214.6348`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #512 2026-12-15T15:50 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #513 2026-12-15T15:50 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #936 2026-12-16T16:57 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #937 2026-12-16T16:57 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #514 2026-12-17T17:04 bot] 今日行情与服务健康简报（2026-12-17）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-17` 校验和一致，日志归档正常。
+[DevBot #938 2026-12-18T18:11 bot] 执行线程 `worker-maint-53` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #515 2026-12-01T19:18 bot] ops-host 每日磁盘与内存巡检正常：`/` 27%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #939 2026-12-02T20:25 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.6405` → `v2.4.1-nightly.20261202.6414`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #516 2026-12-03T07:32 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #517 2026-12-03T07:32 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #940 2026-12-04T08:39 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #941 2026-12-04T08:39 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #518 2026-12-05T09:46 bot] 今日行情与服务健康简报（2026-12-05）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-05` 校验和一致，日志归档正常。
+[DevBot #942 2026-12-06T10:53 bot] 执行线程 `worker-maint-59` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #519 2026-12-07T11:00 bot] ops-host 每日磁盘与内存巡检正常：`/` 25%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #943 2026-12-08T12:07 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.6471` → `v2.4.1-nightly.20261208.6480`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #520 2026-12-09T13:14 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #521 2026-12-09T13:14 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #944 2026-12-10T14:21 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #945 2026-12-10T14:21 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #522 2026-12-11T15:28 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #946 2026-12-12T16:35 bot] 执行线程 `worker-maint-65` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #523 2026-12-13T17:42 bot] ops-host 每日磁盘与内存巡检正常：`/` 23%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #947 2026-12-14T18:49 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.6537` → `v2.4.1-nightly.20261214.6546`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #524 2026-12-15T19:56 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #525 2026-12-15T19:56 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #948 2026-12-16T20:03 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #949 2026-12-16T20:03 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #526 2026-12-17T07:10 bot] 今日行情与服务健康简报（2026-12-17）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-17` 校验和一致，日志归档正常。
+[DevBot #950 2026-12-18T08:17 bot] 执行线程 `worker-maint-71` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #527 2026-12-01T09:24 bot] ops-host 每日磁盘与内存巡检正常：`/` 21%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #951 2026-12-02T10:31 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.6603` → `v2.4.1-nightly.20261202.6612`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #528 2026-12-03T11:38 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #529 2026-12-03T11:38 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #952 2026-12-04T12:45 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #953 2026-12-04T12:45 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #530 2026-12-05T13:52 bot] 今日行情与服务健康简报（2026-12-05）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-05` 校验和一致，日志归档正常。
+[DevBot #954 2026-12-06T14:59 bot] 执行线程 `worker-maint-77` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #531 2026-12-07T15:06 bot] ops-host 每日磁盘与内存巡检正常：`/` 27%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #955 2026-12-08T16:13 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.6669` → `v2.4.1-nightly.20261208.6678`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #532 2026-12-09T17:20 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #533 2026-12-09T17:20 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #956 2026-12-10T18:27 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #957 2026-12-10T18:27 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #534 2026-12-11T19:34 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #958 2026-12-12T20:41 bot] 执行线程 `worker-maint-83` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #535 2026-12-13T07:48 bot] ops-host 每日磁盘与内存巡检正常：`/` 25%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #959 2026-12-14T08:55 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.6735` → `v2.4.1-nightly.20261214.6744`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #536 2026-12-15T09:02 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #537 2026-12-15T09:02 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #960 2026-12-16T10:09 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #961 2026-12-16T10:09 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #538 2026-12-17T11:16 bot] 今日行情与服务健康简报（2026-12-17）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-17` 校验和一致，日志归档正常。
+[DevBot #962 2026-12-18T12:23 bot] 执行线程 `worker-maint-89` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #539 2026-12-01T13:30 bot] ops-host 每日磁盘与内存巡检正常：`/` 23%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #963 2026-12-02T14:37 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.6801` → `v2.4.1-nightly.20261202.6810`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #540 2026-12-03T15:44 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #541 2026-12-03T15:44 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #964 2026-12-04T16:51 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #965 2026-12-04T16:51 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #542 2026-12-05T17:58 bot] 今日行情与服务健康简报（2026-12-05）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-05` 校验和一致，日志归档正常。
+[DevBot #966 2026-12-06T18:05 bot] 执行线程 `worker-maint-95` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #543 2026-12-07T19:12 bot] ops-host 每日磁盘与内存巡检正常：`/` 21%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #967 2026-12-08T20:19 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.6867` → `v2.4.1-nightly.20261208.6876`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #544 2026-12-09T07:26 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #545 2026-12-09T07:26 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #968 2026-12-10T08:33 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #969 2026-12-10T08:33 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #546 2026-12-11T09:40 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #970 2026-12-12T10:47 bot] 执行线程 `worker-maint-101` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #547 2026-12-13T11:54 bot] ops-host 每日磁盘与内存巡检正常：`/` 27%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #971 2026-12-14T12:01 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.6933` → `v2.4.1-nightly.20261214.6942`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #548 2026-12-15T13:08 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #549 2026-12-15T13:08 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #972 2026-12-16T14:15 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #973 2026-12-16T14:15 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #550 2026-12-17T15:22 bot] 今日行情与服务健康简报（2026-12-17）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-17` 校验和一致，日志归档正常。
+[DevBot #974 2026-12-18T16:29 bot] 执行线程 `worker-maint-107` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #551 2026-12-01T17:36 bot] ops-host 每日磁盘与内存巡检正常：`/` 25%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #975 2026-12-02T18:43 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.6999` → `v2.4.1-nightly.20261202.7008`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #552 2026-12-03T19:50 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #553 2026-12-03T19:50 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #976 2026-12-04T20:57 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #977 2026-12-04T20:57 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[DevBot #978 2026-12-07T11:44 user] 核实一下远程检查机上次开机到现在运行了多久，是一直没关闭么？分析下原因。
+[DevBot #979 2026-12-07T11:46 bot] 核实结果：**是的，一直没关闭**（连续运行 21 小时 41 分钟）。
+找到确切根因：`/usr/local/sbin/runner-idle-guard` 第 **13** 行的 `pgrep -af` 正则包含 `node `，误匹配了空闲常驻的 `RunnerService.js` 进程，导致空闲计时器每分钟被清零。已修复该行过滤规则，远端 `ci-runner-west` 随后正常进入 `TERMINATED` 状态。
+[DevBot #980 2026-12-06T08:11 bot] 执行线程 `worker-maint-113` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #554 2026-12-07T09:18 bot] ops-host 每日磁盘与内存巡检正常：`/` 23%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #981 2026-12-08T10:25 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.7065` → `v2.4.1-nightly.20261208.7074`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #555 2026-12-09T11:32 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #556 2026-12-09T11:32 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #982 2026-12-10T12:39 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #983 2026-12-10T12:39 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #557 2026-12-11T13:46 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #984 2026-12-12T14:53 bot] 执行线程 `worker-maint-119` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #558 2026-12-13T15:00 bot] ops-host 每日磁盘与内存巡检正常：`/` 21%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #985 2026-12-14T16:07 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.7131` → `v2.4.1-nightly.20261214.7140`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #559 2026-12-15T17:14 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #560 2026-12-15T17:14 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #986 2026-12-16T18:21 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #987 2026-12-16T18:21 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #561 2026-12-17T19:28 bot] 今日行情与服务健康简报（2026-12-17）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-17` 校验和一致，日志归档正常。
+[DevBot #988 2026-12-18T20:35 bot] 执行线程 `worker-maint-125` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #562 2026-12-01T07:42 bot] ops-host 每日磁盘与内存巡检正常：`/` 27%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #989 2026-12-02T08:49 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.7197` → `v2.4.1-nightly.20261202.7206`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #563 2026-12-03T09:56 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #564 2026-12-03T09:56 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #990 2026-12-04T10:03 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #991 2026-12-04T10:03 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #565 2026-12-05T11:10 bot] 今日行情与服务健康简报（2026-12-05）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-05` 校验和一致，日志归档正常。
+[DevBot #992 2026-12-06T12:17 bot] 执行线程 `worker-maint-131` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #566 2026-12-07T13:24 bot] ops-host 每日磁盘与内存巡检正常：`/` 25%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #993 2026-12-08T14:31 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.7263` → `v2.4.1-nightly.20261208.7272`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #567 2026-12-09T15:38 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #568 2026-12-09T15:38 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #994 2026-12-10T16:45 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #995 2026-12-10T16:45 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #569 2026-12-11T17:52 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #996 2026-12-12T18:59 bot] 执行线程 `worker-maint-137` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #570 2026-12-13T19:06 bot] ops-host 每日磁盘与内存巡检正常：`/` 23%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #997 2026-12-14T20:13 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.7329` → `v2.4.1-nightly.20261214.7338`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #571 2026-12-15T07:20 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #572 2026-12-15T07:20 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #998 2026-12-16T08:27 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #999 2026-12-16T08:27 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #573 2026-12-17T09:34 bot] 今日行情与服务健康简报（2026-12-17）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-17` 校验和一致，日志归档正常。
+[DevBot #1000 2026-12-18T10:41 bot] 执行线程 `worker-maint-143` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #574 2026-12-01T11:48 bot] ops-host 每日磁盘与内存巡检正常：`/` 21%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1001 2026-12-02T12:55 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.7395` → `v2.4.1-nightly.20261202.7404`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #575 2026-12-03T13:02 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #576 2026-12-03T13:02 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1002 2026-12-04T14:09 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1003 2026-12-04T14:09 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #577 2026-12-05T15:16 bot] 今日行情与服务健康简报（2026-12-05）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-05` 校验和一致，日志归档正常。
+[DevBot #1004 2026-12-06T16:23 bot] 执行线程 `worker-maint-149` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #578 2026-12-07T17:30 bot] ops-host 每日磁盘与内存巡检正常：`/` 27%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1005 2026-12-08T18:37 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.7461` → `v2.4.1-nightly.20261208.7470`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #579 2026-12-09T19:44 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #580 2026-12-09T19:44 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1006 2026-12-10T20:51 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1007 2026-12-10T20:51 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #581 2026-12-11T07:58 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #1008 2026-12-12T08:05 bot] 执行线程 `worker-maint-155` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #582 2026-12-13T09:12 bot] ops-host 每日磁盘与内存巡检正常：`/` 25%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1009 2026-12-14T10:19 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.7527` → `v2.4.1-nightly.20261214.7536`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #583 2026-12-15T11:26 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #584 2026-12-15T11:26 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1010 2026-12-16T12:33 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1011 2026-12-16T12:33 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #585 2026-12-17T13:40 bot] 今日行情与服务健康简报（2026-12-17）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-17` 校验和一致，日志归档正常。
+[DevBot #1012 2026-12-18T14:47 bot] 执行线程 `worker-maint-161` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #586 2026-12-01T15:54 bot] ops-host 每日磁盘与内存巡检正常：`/` 23%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1013 2026-12-02T16:01 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.7593` → `v2.4.1-nightly.20261202.7602`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #587 2026-12-03T17:08 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #588 2026-12-03T17:08 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1014 2026-12-04T18:15 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1015 2026-12-04T18:15 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #589 2026-12-05T19:22 bot] 今日行情与服务健康简报（2026-12-05）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-05` 校验和一致，日志归档正常。
+[DevBot #1016 2026-12-06T20:29 bot] 执行线程 `worker-maint-167` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #590 2026-12-07T07:36 bot] ops-host 每日磁盘与内存巡检正常：`/` 21%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1017 2026-12-08T08:43 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.7659` → `v2.4.1-nightly.20261208.7668`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #591 2026-12-09T09:50 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #592 2026-12-09T09:50 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1018 2026-12-10T10:57 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1019 2026-12-10T10:57 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #593 2026-12-11T11:04 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #1020 2026-12-12T12:11 bot] 执行线程 `worker-maint-173` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #594 2026-12-13T13:18 bot] ops-host 每日磁盘与内存巡检正常：`/` 27%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1021 2026-12-14T14:25 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.7725` → `v2.4.1-nightly.20261214.7734`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #595 2026-12-15T15:32 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #596 2026-12-15T15:32 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1022 2026-12-16T16:39 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1023 2026-12-16T16:39 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #597 2026-12-17T17:46 bot] 今日行情与服务健康简报（2026-12-17）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-17` 校验和一致，日志归档正常。
+[DevBot #1024 2026-12-18T18:53 bot] 执行线程 `worker-maint-179` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #598 2026-12-01T19:00 bot] ops-host 每日磁盘与内存巡检正常：`/` 25%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1025 2026-12-02T20:07 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.7791` → `v2.4.1-nightly.20261202.7800`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #599 2026-12-03T07:14 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #600 2026-12-03T07:14 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1026 2026-12-04T08:21 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1027 2026-12-04T08:21 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #601 2026-12-05T09:28 bot] 今日行情与服务健康简报（2026-12-05）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-05` 校验和一致，日志归档正常。
+[DevBot #1028 2026-12-06T10:35 bot] 执行线程 `worker-maint-185` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #602 2026-12-07T11:42 bot] ops-host 每日磁盘与内存巡检正常：`/` 23%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1029 2026-12-08T12:49 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.7857` → `v2.4.1-nightly.20261208.7866`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #603 2026-12-09T13:56 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #604 2026-12-09T13:56 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1030 2026-12-10T14:03 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1031 2026-12-10T14:03 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #605 2026-12-11T15:10 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #1032 2026-12-12T16:17 bot] 执行线程 `worker-maint-191` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #606 2026-12-18T05:18 user] 升级本机 acme-app。
+[OpsBot #607 2026-12-18T05:18 bot] 升级本机 `acme-app` 会重启后台服务，按规则先核对状态并向你确认：
+- **版本变更**：当前 `2.4.1-r.3` → 最新可用版本 **`2.4.1-r.4`**
+- **活跃任务**：除本轮对话外无运行中的子线程。
+[OpsBot #608 2026-12-18T06:03 user] 执行吧。
+[OpsBot #609 2026-12-18T06:03 bot] 已启动本机 `acme-app` 升级（`2.4.1-r.3` → `2.4.1-r.4`，日志见 `/home/user/.app/logs/acme-ctl-upgrade-2.4.1-r.4.log`），服务已重启恢复正常。
+[DevBot #1033 2026-12-14T18:31 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.7923` → `v2.4.1-nightly.20261214.7932`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #610 2026-12-15T19:38 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #611 2026-12-15T19:38 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1034 2026-12-16T20:45 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1035 2026-12-16T20:45 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #612 2026-12-17T07:52 bot] 今日行情与服务健康简报（2026-12-17）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-17` 校验和一致，日志归档正常。
+[DevBot #1036 2026-12-18T08:59 bot] 执行线程 `worker-maint-197` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #613 2026-12-01T09:06 bot] ops-host 每日磁盘与内存巡检正常：`/` 27%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1037 2026-12-02T10:13 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.7989` → `v2.4.1-nightly.20261202.7998`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #614 2026-12-03T11:20 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #615 2026-12-03T11:20 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1038 2026-12-04T12:27 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1039 2026-12-04T12:27 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #616 2026-12-05T13:34 bot] 今日行情与服务健康简报（2026-12-05）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-05` 校验和一致，日志归档正常。
+[DevBot #1040 2026-12-06T14:41 bot] 执行线程 `worker-maint-203` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #617 2026-12-07T15:48 bot] ops-host 每日磁盘与内存巡检正常：`/` 25%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1041 2026-12-08T16:55 bot] ### 上游 `acme/app` 动态（2026-12-08）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261208.8055` → `v2.4.1-nightly.20261208.8064`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #618 2026-12-09T17:02 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #619 2026-12-09T17:02 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1042 2026-12-10T18:09 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1043 2026-12-10T18:09 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #620 2026-12-11T19:16 bot] 今日行情与服务健康简报（2026-12-11）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-11` 校验和一致，日志归档正常。
+[DevBot #1044 2026-12-12T20:23 bot] 执行线程 `worker-maint-209` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #621 2026-12-13T07:30 bot] ops-host 每日磁盘与内存巡检正常：`/` 23%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1045 2026-12-14T08:37 bot] ### 上游 `acme/app` 动态（2026-12-14）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261214.8121` → `v2.4.1-nightly.20261214.8130`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #622 2026-12-15T09:44 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #623 2026-12-15T09:44 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1046 2026-12-16T10:51 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1047 2026-12-16T10:51 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
+[OpsBot #624 2026-12-17T11:58 bot] 今日行情与服务健康简报（2026-12-17）：核心网关延迟 P50 18ms / P95 62ms，错误率 0.01%，备份任务 `backup-daily-17` 校验和一致，日志归档正常。
+[DevBot #1048 2026-12-18T12:05 bot] 执行线程 `worker-maint-215` 已完成常规依赖审计（无高危漏洞，未修改锁文件），按规则无需用户额外确认，已标记对应 item 完成并自动 settle 该线程。
+[OpsBot #625 2026-12-01T13:12 bot] ops-host 每日磁盘与内存巡检正常：`/` 21%（42G/197G，inode 7%），`/home/user/data` 33%（17G/49G，inode 10%），`/tmp` 2%（240M/12G），可用内存 20.6Gi/22Gi，Swap 190Mi/4.0Gi；无超期大占用目录，无需人工确认。
+[DevBot #1049 2026-12-02T14:19 bot] ### 上游 `acme/app` 动态（2026-12-02）
+- **Stable 版本**：暂无新稳定版（上游最新 `v2.4.0`；已通过 `acme-ctl status` 实测本机基线一致，无需同步）。
+- **Nightly 增量**：`v2.4.1-nightly.20261202.8187` → `v2.4.1-nightly.20261202.8196`，主要为设置面板布局微调、移动端滚动性能优化与测试框架升级，无破坏性协议变更。
+[OpsBot #626 2026-12-03T15:26 user] 帮我看下今天 DigestSvc 精选里关于分布式队列和本地缓存的条目。
+[OpsBot #627 2026-12-03T15:26 bot] 今日精选 3 条工程实践摘要：1) SQLite WAL 模式在高并发读场景下的 checkpoint 调优；2) TypeScript monorepo 增量类型检查的分片策略；3) 面向多 Agent 协作的工作区状态隔离设计（均已归档至 `/home/user/workspace/ops-hub/apps/digest`）。
+[DevBot #1050 2026-12-04T16:33 user] 检查一下 `acme/app` 最近一次 PR 回归单测有没有 flaky 用例。
+[DevBot #1051 2026-12-04T16:33 bot] 已检查最近 5 次 `ci-check` 运行记录：核心单测 164/164 全绿，无超时重试或偶发失败，平均执行耗时 24.3s；工作区干净，无未清理临时 worktree。
