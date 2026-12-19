@@ -765,13 +765,11 @@ function ChatRow({
     );
   }
   return (
-    <View className="gap-4">
+    <View className="gap-2">
       {row.timeBreak ? (
-        <ChatDivider>
-          <Text className="font-t3-medium text-xs text-foreground-muted tabular-nums opacity-70">
-            {chatTime(row.message.createdAt)}
-          </Text>
-        </ChatDivider>
+        <Text className="pt-2 text-center text-xs text-foreground-muted tabular-nums opacity-70">
+          {chatTime(row.message.createdAt)}
+        </Text>
       ) : null}
       <ChatLine {...lineProps} message={row.message} />
     </View>
@@ -907,17 +905,6 @@ function BotReply(props: BotReplyProps) {
           onCite={props.onCite}
         />
       ) : null}
-    </View>
-  );
-}
-
-/** As a thread marks a new session, with the time the next message came. */
-function ChatDivider(props: { readonly children: React.ReactNode }) {
-  return (
-    <View className="flex-row items-center gap-3 px-1">
-      <View className="h-px min-w-4 flex-1 bg-separator" />
-      {props.children}
-      <View className="h-px min-w-4 flex-1 bg-separator" />
     </View>
   );
 }
