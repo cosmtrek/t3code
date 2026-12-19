@@ -19,7 +19,6 @@ import { ThreadSettingsPickerScreen } from "../../features/threads/ThreadSetting
 import { runtimeModeChoicesForSupportedModes } from "../../features/threads/thread-settings-options";
 import { cn } from "../../lib/cn";
 import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
-import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { forkRequest } from "../forkApi";
 import { useForkResource } from "../useForkResource";
@@ -364,11 +363,6 @@ export function BotModelRouteScreen({ route }: StaticScreenProps<BotModelParams>
           bot.modelSelection);
   const selectedModel = picked.model ?? saved;
   const models = buildModelOptions(config, selectedModel, undefined, null);
-  const selectedOption = models.find(
-    (option) =>
-      option.selection.instanceId === selectedModel?.instanceId &&
-      option.selection.model === selectedModel.model,
-  );
 
   if (!settings || !selectedModel) {
     return (
@@ -409,10 +403,6 @@ export function BotModelRouteScreen({ route }: StaticScreenProps<BotModelParams>
       prompt=""
       onPromptChange={() => {}}
       onSelectModel={(option) => pickModel(option.selection)}
-      optionDescriptors={resolveProviderOptionDescriptors({
-        capabilities: selectedOption?.capabilities,
-        selections: selectedModel.options,
-      })}
       onUpdateOptionSelections={(options) => pickModel({ ...selectedModel, options })}
       runtimeMode={picked.runtimeMode ?? settings.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => {

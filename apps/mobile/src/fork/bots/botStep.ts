@@ -3,7 +3,9 @@ import { OrchestrationV2TurnItemJson } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import { mSource } from "gt-react-native";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 const decodeStep = Schema.decodeUnknownOption(OrchestrationV2TurnItemJson);
 
@@ -13,7 +15,7 @@ const labels = new WeakMap<
 >();
 
 /** A bot's tool step, labelled as the thread feed shows the same call. */
-export function botStepLabel(step: unknown, resolve: MessageResolver = m): string | null {
+export function botStepLabel(step: unknown, resolve: MessageResolver = mSource): string | null {
   if (step === null || typeof step !== "object") return null;
   const cached = labels.get(step);
   if (cached !== undefined && cached.resolve === resolve) return cached.label;

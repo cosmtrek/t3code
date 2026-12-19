@@ -851,7 +851,7 @@ export interface AcpAdapterFlavor {
    * changes, the runtime restarts before the next turn so the new policy takes effect.
    */
   readonly runtimeProcessPolicyKey?: (
-    policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+    policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
   ) => string;
   readonly preserveRuntimeOnSettledInterrupt?: boolean;
   readonly enablePostSettleContinuation?: AcpNegotiatedFlag;

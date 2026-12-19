@@ -1,5 +1,6 @@
 import type { AssistantCitation, EnvironmentId } from "@t3tools/contracts";
 import { matchComposerThreadItems } from "@t3tools/client-runtime/composerThreadItems";
+import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { useMessages } from "gt-react";
 import { SquareIcon } from "lucide-react";
 import {
@@ -48,11 +49,11 @@ import { EMPTY_COMPOSER_CONTEXT_RECORDS } from "../../components/composerContext
 import { useComposerDraftStore } from "../../composerDraftStore";
 import {
   collapseExpandedComposerCursor,
-  composerRequiresModifier,
   extendReplacementRangeForTrailingSpace,
   formatAssistantCitationForComposer,
   replaceTextRange,
 } from "../../composer-logic";
+import { threadOpens } from "../../state/threadOpens";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
 import { configuredHostedAppUrl } from "../../hostedPairing";
@@ -163,6 +164,7 @@ export function BotComposer({
           excludeThreadId: null,
           query: mentionQuery,
           now,
+          threadOpens,
         },
         messages,
       )

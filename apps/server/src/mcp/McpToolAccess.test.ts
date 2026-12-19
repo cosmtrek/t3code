@@ -756,13 +756,36 @@ it.effect(
       const worker = ThreadId.make("bot-worker");
       const graduated = ThreadId.make("bot-graduated");
       const botId = "bot";
-      const threadLayer = Layer.mock(ThreadManagement.ThreadManagementService)({
-        getThreadShell: (threadId) =>
-          Effect.succeed({
-            ...liveThreadShell(threadId),
-            ...(threadId === graduated ? { group: { id: "user-group", name: "User group" } } : {}),
-          }),
+      const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({
+        prefix: "t3-mcp-bot-guard-threads-",
+        name: "mcp-bot-guard",
+        environmentDescriptor: descriptorOf(here, "Here"),
       });
+      const seedBotThreads = Layer.effectDiscard(
+        Effect.gen(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          for (const threadId of [work, memory, worker]) {
+            yield* seedThread(projections, threadId);
+            yield* seedRun(projections, threadId, "running");
+          }
+          yield* projections.apply({
+            id: EventId.make(`thread:${graduated}`),
+            type: "thread.created",
+            threadId: graduated,
+            occurredAt: EPOCH,
+            payload: {
+              ...McpToolAccessTestkit.idleThreadProjection({
+                ...McpToolAccessTestkit.liveThreadShell(graduated),
+                projectId,
+                group: { id: "user-group", name: "User group" },
+              }).thread,
+              archivedAt: null,
+            },
+          });
+          yield* seedRun(projections, graduated, "running");
+        }),
+      );
+      const threadLayer = seedBotThreads.pipe(Layer.provideMerge(layerBase));
       const registeredBotThreads = Layer.effectDiscard(
         Effect.gen(function* () {
           const runtime = yield* BotRuntime.BotRuntime;
@@ -782,6 +805,20 @@ it.effect(
       const onTarget: string[] = [];
       const delegated: string[] = [];
       const createLocally = () => Effect.sync(() => ({ ran: (local.push("new thread"), "here") }));
+      const layerPeerClient = Layer.succeed(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: (input) => {
+            onTarget.push(input.environmentId);
+            // oxlint-disable-next-line t3code/no-inline-schema-compile -- each tool call carries its own response schema
+            return Schema.decodeEffect(input.success)({ ran: "remote" }).pipe(Effect.orDie);
+          },
+        }),
+      );
+      const layerPeerForwarding = PeerForwarding.layer.pipe(
+        Layer.provide(layerPeerClient),
+        Layer.provide(threadLayer),
+      );
       const registration = McpHttpServer.toolkitRegistration(
         BotGuardToolkit,
         McpToolAccess.toLayer(BotGuardToolkit, {
@@ -794,16 +831,8 @@ it.effect(
       ).pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provideMerge(accessLayer),
+        Layer.provide(layerPeerForwarding),
         Layer.provideMerge(threadLayer),
-        Layer.provide(
-          Layer.mock(PeerForwarding.PeerForwarding)({
-            call: (_scope, _tool, environmentId) =>
-              Effect.sync(() => {
-                onTarget.push(environmentId);
-                return { ran: "remote" } as never;
-              }),
-          }),
-        ),
       );
 
       yield* Effect.gen(function* () {

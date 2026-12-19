@@ -664,8 +664,7 @@ export function HomeScreen(props: HomeScreenProps) {
         : Math.max(insets.bottom, 16, (fabTop ?? 0) + 12),
   );
   const listMounted =
-    hasVisibleBots ||
-    (hasAnyThreads && (Platform.OS !== "android" || threadListItems.length > 0));
+    hasVisibleBots || (hasAnyThreads && (Platform.OS !== "android" || threadListItems.length > 0));
   // Android unmounts the list for an empty search. A remount measures rows afresh, so a pixel
   // offset drifts; anchor on the row that was at the top when returning to the unfiltered list.
   const [lastListMounted, setLastListMounted] = useState(listMounted);

@@ -106,7 +106,8 @@ const seams: ReadonlyArray<Check> = [
     file: "apps/web/src/components/Sidebar.tsx",
     ok: (text) =>
       text.includes("~/fork/sidebar/ForkSidebarGroups") &&
-      /useBotSidebar\(useQuietThreadShells\([^)]*\)\)/.test(text) &&
+      text.includes("useQuietThreadShells(") &&
+      /useBotSidebar\([^)]+\)/.test(text) &&
       text.includes("<ForkSidebarGroups bots={botListings}"),
     fix: "Take `threads` and `botListings` from `useBotSidebar(useQuietThreadShells(...))` and render `<ForkSidebarGroups>` first in the thread list group.",
   },

@@ -43,8 +43,8 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
 import { Inspector } from "../../features/layout/AdaptiveWorkspaceLayout";
 import { SettingsSection } from "../../features/settings/components/SettingsSection";
-import { resolveThreadListV2RowStatus } from "../../features/threads/threadListV2";
-import { STATUS_LABEL_BY_STATUS } from "../../features/threads/thread-list-v2-items";
+import { resolveThreadListRowStatus } from "../../features/threads/threadList";
+import { STATUS_LABEL_BY_STATUS } from "../../features/threads/thread-list-items";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { cn } from "../../lib/cn";
 import { useNowMinuteMs } from "../../lib/clock";
@@ -374,7 +374,7 @@ const workspaceThreadStates = Atom.family((key: string) => {
           scopeThreadRef(environmentId, ThreadId.make(id)),
         ),
       );
-      const status = shell ? resolveThreadListV2RowStatus(shell) : undefined;
+      const status = shell ? resolveThreadListRowStatus(shell) : undefined;
       // A connection state says nothing about the work; the server's item state stands.
       if (
         shell &&
@@ -986,6 +986,7 @@ const THREAD_STATUS = {
 const LIVE_THREAD_STATUS_LABELS = {
   approval: "Approval",
   input: "Input",
+  action: "Needs you",
   request: "Request",
   working: "Working",
   waiting: "Waiting",

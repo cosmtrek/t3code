@@ -1,7 +1,7 @@
 import { useRef, type ComponentProps, type KeyboardEvent, type ReactNode } from "react";
 
 import { ComposerSurface } from "../../components/chat/ComposerSurface";
-import { composerRequiresModifier } from "../../composer-logic";
+import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { Spinner } from "../../components/ui/spinner";

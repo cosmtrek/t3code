@@ -1,5 +1,4 @@
 import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts";
-import { pipe } from "effect/Function";
 import {
   ACP_REGISTRY_SEARCH_QUERY_MAX_LENGTH,
   type AcpRegistryPrepareResult,
