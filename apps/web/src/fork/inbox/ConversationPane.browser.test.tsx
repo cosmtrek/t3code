@@ -143,6 +143,29 @@ describe("ConversationPane reply box", () => {
   });
 });
 
+it("fills the conversation even when the global chat width is narrow", async () => {
+  pages.current = page;
+  await using screen = await render(
+    <div className="w-[640px] [--chat-content-max-width:240px]">{pane(conversation)}</div>,
+  );
+  const bounds = screen
+    .getByRole("region", { name: "Conversation" })
+    .element()
+    .getBoundingClientRect();
+  const list = screen.getByText(message.text).element().closest("ol")!;
+  const messages = list.getBoundingClientRect();
+  const scroller = list.parentElement!.parentElement!;
+  const composer = screen
+    .getByRole("textbox", { name: "Reply" })
+    .element()
+    .closest('[data-slot="composer-shell"]')!
+    .getBoundingClientRect();
+  expect(messages.left).toBe(bounds.left);
+  expect(messages.width).toBe(scroller.clientWidth);
+  expect(composer.left - bounds.left).toBeCloseTo(bounds.right - composer.right);
+  expect(composer.width).toBeGreaterThan(600);
+});
+
 it("resumes the author header after a break between messages from the same sender", async () => {
   pages.current = {
     ...page,

@@ -2,12 +2,12 @@ import "~/index.css";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { OpenFileInPanelContext } from "../openFileInPanel";
 import { BotWorkspacePanel, DETAIL_VIEWS, useBotWorkspace } from "./BotWorkspacePanel";
-import { BOT_PANEL_WIDTHS_STORAGE_KEY, useBotWorkspaceStore } from "./botWorkspaceStore";
+import { BOT_PANEL_WIDTH_STORAGE_KEY, useBotWorkspaceStore } from "./botWorkspaceStore";
 
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
@@ -50,7 +50,7 @@ function Harness({
   const files = useBotWorkspace(EnvironmentId.make("test"), "bot", threadId, "/workspace");
   const [open, setOpen] = useState(true);
   return (
-    <div className="relative flex h-dvh w-full">
+    <div className="relative flex h-dvh w-full [--workspace-titlebar-content-left:calc(2rem+16px)]">
       <div className="flex flex-1 flex-col gap-2 p-2">
         <ChatMarkdown
           text="[first](/workspace/a.ts#L4)"
@@ -98,7 +98,7 @@ function Harness({
 it.each([null, "work-thread"])(
   "uses a fixed Work|Profile root switcher and pushes files onto the unified Back stack: %s",
   async (threadId) => {
-    localStorage.removeItem(BOT_PANEL_WIDTHS_STORAGE_KEY);
+    localStorage.removeItem(BOT_PANEL_WIDTH_STORAGE_KEY);
     useBotWorkspaceStore.setState({ byBot: {} });
     await page.viewport(1440, 900);
     await using _screen = await render(<Harness threadId={threadId} />);
@@ -111,15 +111,15 @@ it.each([null, "work-thread"])(
     await expect.element(page.getByRole("tab", { name: "Profile", exact: true })).toBeVisible();
     expect(Object.keys(DETAIL_VIEWS)).toEqual(["thread", "file", "memory", "skill", "preview"]);
     expect(document.querySelectorAll('[role="tab"]')).toHaveLength(2);
-    expect(document.querySelector("aside")?.getAttribute("data-bot-workspace-tier")).toBe(
-      "overview",
-    );
+    const panel = document.querySelector("aside")!;
+    const rootWidth = panel.getBoundingClientRect().width;
+    expect(rootWidth).toBe(420);
 
     await page.getByRole("link", { name: "first" }).click();
     await expect
       .element(page.getByRole("tabpanel"))
       .toHaveTextContent(panelText("/workspace/a.ts", 4, targetKind));
-    expect(document.querySelector("aside")?.getAttribute("data-bot-workspace-tier")).toBe("detail");
+    expect(panel.getBoundingClientRect().width).toBe(rootWidth);
     // No horizontal file tab bar; detail header shows Back + Close detail.
     await expect.element(page.getByRole("tablist")).not.toBeInTheDocument();
 
@@ -152,28 +152,116 @@ it.each([null, "work-thread"])(
   },
 );
 
-it("supports accessible keyboard resizing per width tier and narrow overlay backdrop", async () => {
-  localStorage.removeItem(BOT_PANEL_WIDTHS_STORAGE_KEY);
+it("resizes within the current container and restores the saved width when it grows", async () => {
+  localStorage.removeItem(BOT_PANEL_WIDTH_STORAGE_KEY);
   useBotWorkspaceStore.setState({ byBot: {} });
   await page.viewport(1440, 900);
   await using _screen = await render(<Harness threadId="work-thread" />);
 
+  const panel = document.querySelector("aside")!;
+  const parent = panel.parentElement!;
   const separator = page.getByRole("separator", { name: "Resize workspace" });
-  await expect.element(separator).toHaveAttribute("aria-valuenow", "380");
+  await expect.element(separator).toHaveAttribute("aria-valuenow", "420");
   await expect.element(separator).toHaveAttribute("aria-valuemin", "300");
-  await expect.element(separator).toHaveAttribute("aria-valuemax", "520");
+  await expect.element(separator).toHaveAttribute("aria-valuemax", "1020");
 
   separator.element().focus();
   await userEvent.keyboard("{ArrowLeft}");
-  await expect.element(separator).toHaveAttribute("aria-valuenow", "396");
-  await userEvent.keyboard("{Enter}");
-  await expect.element(separator).toHaveAttribute("aria-valuenow", "380");
+  await expect.element(separator).toHaveAttribute("aria-valuenow", "436");
+  expect(localStorage.getItem(BOT_PANEL_WIDTH_STORAGE_KEY)).toBe("436");
 
-  // Opening a file switches to detail tier (default 560, bounds 420–840).
   await page.getByRole("button", { name: "Second file", exact: true }).click();
-  await expect.element(separator).toHaveAttribute("aria-valuenow", "560");
-  await expect.element(separator).toHaveAttribute("aria-valuemin", "420");
-  await expect.element(separator).toHaveAttribute("aria-valuemax", "840");
+  expect(panel.getBoundingClientRect().width).toBe(436);
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  expect(panel.getBoundingClientRect().width).toBe(436);
+
+  parent.style.width = "760px";
+  await expect.element(separator).toHaveAttribute("aria-valuemax", "340");
+  await expect.element(separator).toHaveAttribute("aria-valuenow", "340");
+  expect(panel.getBoundingClientRect().width).toBe(340);
+  expect(localStorage.getItem(BOT_PANEL_WIDTH_STORAGE_KEY)).toBe("436");
+
+  parent.style.removeProperty("width");
+  await expect.element(separator).toHaveAttribute("aria-valuenow", "436");
+  separator.element().focus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(separator).toHaveAttribute("aria-valuenow", "420");
+  await userEvent.keyboard("{ArrowLeft}{Enter}");
+  await expect.element(separator).toHaveAttribute("aria-valuenow", "420");
+  expect(localStorage.getItem(BOT_PANEL_WIDTH_STORAGE_KEY)).toBe("420");
+});
+
+it("keeps the saved width after dragging against the dynamic maximum", async () => {
+  localStorage.setItem(BOT_PANEL_WIDTH_STORAGE_KEY, "900");
+  using _clearWidth = {
+    [Symbol.dispose]: () => localStorage.removeItem(BOT_PANEL_WIDTH_STORAGE_KEY),
+  };
+  useBotWorkspaceStore.setState({ byBot: {} });
+  await page.viewport(1020, 900);
+  await using _screen = await render(<Harness threadId="work-thread" />);
+
+  const separator = page.getByRole("separator", { name: "Resize workspace" });
+  const panel = document.querySelector("aside")!;
+  await expect.element(separator).toHaveAttribute("aria-valuemax", "600");
+  await expect.element(separator).toHaveAttribute("aria-valuenow", "600");
+
+  const handle = separator.element().getBoundingClientRect();
+  const frame = window.frameElement?.getBoundingClientRect();
+  const x = handle.left + handle.width / 2 + (frame?.left ?? 0);
+  const y = handle.top + 40 + (frame?.top ?? 0);
+  const mouse = (type: "mousePressed" | "mouseMoved" | "mouseReleased", delta: number) =>
+    cdp().send("Input.dispatchMouseEvent", {
+      type,
+      x: x + delta,
+      y,
+      button: "left",
+      buttons: type === "mouseReleased" ? 0 : 1,
+      clickCount: 1,
+    });
+
+  await mouse("mousePressed", 0);
+  try {
+    await mouse("mouseMoved", 40);
+    await expect.element(separator).toHaveAttribute("aria-valuenow", "560");
+    expect(panel.getBoundingClientRect().width).toBe(560);
+    expect(localStorage.getItem(BOT_PANEL_WIDTH_STORAGE_KEY)).toBe("900");
+    await mouse("mouseMoved", -40);
+    await expect.element(separator).toHaveAttribute("aria-valuenow", "600");
+  } finally {
+    await mouse("mouseReleased", -40);
+  }
+  expect(panel.getBoundingClientRect().width).toBe(600);
+  expect(localStorage.getItem(BOT_PANEL_WIDTH_STORAGE_KEY)).toBe("900");
+
+  await page.viewport(1440, 900);
+  await expect.element(separator).toHaveAttribute("aria-valuenow", "900");
+  expect(panel.getBoundingClientRect().width).toBe(900);
+});
+
+it("reads a legacy width and clamps the overlay to the resolved titlebar inset", async () => {
+  const legacy = JSON.stringify({ overview: 960, detail: 560 });
+  localStorage.setItem(BOT_PANEL_WIDTH_STORAGE_KEY, legacy);
+  using _clearWidth = {
+    [Symbol.dispose]: () => localStorage.removeItem(BOT_PANEL_WIDTH_STORAGE_KEY),
+  };
+  useBotWorkspaceStore.setState({ byBot: {} });
+  await page.viewport(900, 768);
+  await using _screen = await render(<Harness threadId="work-thread" overlay />);
+
+  const separator = page.getByRole("separator", { name: "Resize workspace" });
+  const panel = document.querySelector("aside")!;
+  await expect.element(separator).toHaveAttribute("aria-valuemax", "852");
+  await expect.element(separator).toHaveAttribute("aria-valuenow", "852");
+  expect(panel.getBoundingClientRect().width).toBe(852);
+  expect(localStorage.getItem(BOT_PANEL_WIDTH_STORAGE_KEY)).toBe(legacy);
+
+  await page.viewport(1100, 768);
+  await expect.element(separator).toHaveAttribute("aria-valuenow", "960");
+  expect(panel.getBoundingClientRect().width).toBe(960);
+  separator.element().focus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(separator).toHaveAttribute("aria-valuenow", "944");
+  expect(localStorage.getItem(BOT_PANEL_WIDTH_STORAGE_KEY)).toBe("944");
 });
 
 it("closes overlay panel when clicking the narrow backdrop", async () => {

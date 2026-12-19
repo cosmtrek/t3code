@@ -251,7 +251,7 @@ export function ConversationPane({
       aria-label="Conversation"
       className={cn("min-h-0 min-w-0 flex-1 flex-col", className)}
     >
-      <PaneHeader edge="detail">
+      <PaneHeader edge="detail" className="pr-3 @2xl/inbox:pl-3">
         <Button
           size="icon-xs"
           variant="ghost"
@@ -261,7 +261,7 @@ export function ConversationPane({
         >
           <ArrowLeftIcon />
         </Button>
-        <div className="flex min-w-0 flex-1 flex-col justify-center px-1">
+        <div className="flex min-w-0 flex-1 flex-col justify-center">
           <div className="flex min-w-0 items-center gap-1.5">
             <h2 className="truncate text-sm leading-tight font-medium">
               {nameOrUnknown(conversation.name)}
@@ -844,7 +844,7 @@ function ConversationMessages({
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollRef}
-        className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
         onScroll={(event) => {
           const container = event.currentTarget;
           atBottom.current = isAtBottom(container);
@@ -864,7 +864,7 @@ function ConversationMessages({
           if (container.scrollTop < LOAD_OLDER_PX && !olderStatus.error) void loadOlder();
         }}
       >
-        <div className="mx-auto w-full max-w-(--chat-content-max-width)">
+        <div className="w-full">
           {merged.nextCursor !== null ? (
             <div className="flex justify-center pt-3">
               <Button
@@ -992,8 +992,8 @@ function ConversationMessages({
         </div>
       </div>
       {away.far ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3">
-          <div className="flex w-full max-w-(--chat-content-max-width) justify-end">
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 w-full px-3">
+          <div className="flex w-full justify-end">
             <div className="pointer-events-auto">
               <Button
                 size="sm"
@@ -1400,7 +1400,7 @@ function Composer({
         if (canSend) void send();
       }}
     >
-      <div className="relative mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-2">
+      <div className="relative flex w-full flex-col gap-2">
         {error ? (
           <Alert variant={error.tone} size="compact" controlAlignment="first-line">
             {error.tone === "warning" ? <TriangleAlertIcon /> : <CircleAlertIcon />}
@@ -1432,6 +1432,7 @@ function Composer({
           </Alert>
         ) : null}
         <ReplyBox
+          shellClassName="mx-0 max-w-none"
           ref={textareaRef}
           aria-label="Reply"
           value={text}

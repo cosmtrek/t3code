@@ -6,16 +6,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { resolveStorage } from "../../lib/storage";
 import type { BotThreadTarget } from "./botWorkspacePanelActions";
 
-export type BotWorkspaceWidthTier = "overview" | "detail";
-
-export const BOT_PANEL_WIDTHS_STORAGE_KEY = "t3code:bots-panel-widths:v2";
-export const BOT_PANEL_WIDTH_TIERS = {
-  overview: { defaultWidth: 380, minWidth: 300, maxWidth: 520 },
-  detail: { defaultWidth: 560, minWidth: 420, maxWidth: 840 },
-} as const satisfies Record<
-  BotWorkspaceWidthTier,
-  { readonly defaultWidth: number; readonly minWidth: number; readonly maxWidth: number }
->;
+export const BOT_PANEL_WIDTH_STORAGE_KEY = "t3code:bots-panel-widths:v2";
 
 export interface BotWorkspaceRecentFile {
   readonly relativePath: string;

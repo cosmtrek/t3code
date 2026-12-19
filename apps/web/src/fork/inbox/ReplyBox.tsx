@@ -14,6 +14,7 @@ import { mentionParts } from "./inboxView";
  * above the text, the status and actions in a row along the bottom edge, Send in the corner.
  */
 export function ReplyBox({
+  shellClassName,
   above,
   status,
   actions,
@@ -27,6 +28,7 @@ export function ReplyBox({
   /** Names whose `@name` the box colors as the chat app does once it is sent. */
   readonly mentions?: ReadonlyArray<string>;
   readonly above?: ReactNode;
+  readonly shellClassName?: string;
   /** One line at the bottom-left: an error, or who the reply notifies. */
   readonly status?: ReactNode;
   readonly actions?: ReactNode;
@@ -47,7 +49,7 @@ export function ReplyBox({
         );
   const colored = parts !== null && parts.some((part) => part.mention !== null);
   return (
-    <ComposerSurface.Shell>
+    <ComposerSurface.Shell className={shellClassName}>
       <ComposerSurface.Host>
         <div className="relative z-10 flex flex-col">
           {above ? <div className="flex flex-col gap-1.5 px-4 pt-2.5">{above}</div> : null}
