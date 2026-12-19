@@ -105,7 +105,11 @@ export function attentionItems(
             : followUp.threadId !== null
               ? (() => {
                   const status = threadStatuses?.get(`${inbox.environmentId}:${followUp.threadId}`);
-                  return status === "approval" || status === "input" ? status : null;
+                  return status === "approval"
+                    ? "approval"
+                    : status === "input" || status === "action"
+                      ? "input"
+                      : null;
                 })()
               : null;
         if (candidate === null) continue;

@@ -174,16 +174,19 @@ const FORK_BOTS_HEADER_ROW_ID = "fork:bots";
 export function ForkSidebarGroups({
   bots,
   projectScope,
+  excludedEnvironmentIds,
 }: {
   readonly bots: ReadonlyArray<EnvironmentBots>;
   readonly projectScope: ReadonlyArray<{
     readonly memberProjectRefs: ReadonlyArray<ScopedProjectRef>;
   }>;
+  readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
 }) {
   const refs = projectScope.flatMap((project) => project.memberProjectRefs);
   const environments = new Set(refs.map((ref) => ref.environmentId));
   const inScope = (environmentId: EnvironmentId) =>
-    projectScope.length === 0 || environments.has(environmentId);
+    !excludedEnvironmentIds?.has(environmentId) &&
+    (projectScope.length === 0 || environments.has(environmentId));
   const allowedProjectKeys =
     projectScope.length === 0 ? undefined : new Set(refs.map(scopedProjectKey));
   const inboxes = useInboxOverviews().filter((inbox) => inScope(inbox.environmentId));
