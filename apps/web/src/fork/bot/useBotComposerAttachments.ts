@@ -276,6 +276,7 @@ export function useBotComposerAttachments(
   return {
     draft,
     canAttach,
+    canOperate,
     canSend,
     sending,
     error: submission?.error,

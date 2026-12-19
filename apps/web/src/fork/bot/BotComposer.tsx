@@ -2,7 +2,7 @@ import type { AssistantCitation, EnvironmentId } from "@t3tools/contracts";
 import { matchComposerThreadItems } from "@t3tools/client-runtime/composerThreadItems";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { useMessages } from "gt-react";
-import { SquareIcon } from "lucide-react";
+import { showBotComposerStop, useBotComposerStop } from "@t3tools/fork-client/botComposerStop";
 import {
   useEffect,
   useId,
@@ -13,7 +13,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { Button } from "../../components/ui/button";
+import { StopGenerationButton } from "../../components/chat/ComposerPrimaryActions";
 
 import {
   ComposerCommandMenu,
@@ -91,8 +91,7 @@ export function BotComposer({
   botId,
   placeholder,
   status,
-  working,
-  stopping,
+  workingSince,
   onStop,
   onSend,
 }: {
@@ -101,8 +100,7 @@ export function BotComposer({
   readonly botId: string;
   readonly placeholder: string;
   readonly status?: ReactNode;
-  readonly working?: boolean;
-  readonly stopping?: boolean;
+  readonly workingSince: string | null;
   readonly onStop?: () => void;
   readonly onSend: SendBotMessage;
 }) {
@@ -110,8 +108,16 @@ export function BotComposer({
   const pickerRef = useRef<HTMLInputElement>(null);
   const draftKey = botComposerDraftId(environmentId, botId);
   const attachments = useBotComposerAttachments(environmentId, draftKey, editorRef, onSend);
-  const { draft, sending, canAttach } = attachments;
+  const { draft, sending, canAttach, canOperate } = attachments;
   const { prompt, images, files } = draft;
+  const hasDraftContent =
+    prompt.trim() !== "" ||
+    images.length > 0 ||
+    files.length > 0 ||
+    attachments.preparingImages.length > 0;
+  const stop = useBotComposerStop(workingSince, canOperate ? onStop : undefined);
+  const showStop =
+    onStop !== undefined && showBotComposerStop(workingSince, hasDraftContent, stop.phase);
   const videos = files.filter((file) => isPreviewableComposerVideo(file, environmentId));
   const otherFiles = composerOtherFilesForPresentation(files, environmentId, new Set());
   const { resolvedTheme } = useTheme();
@@ -423,29 +429,39 @@ export function BotComposer({
                   status
                 )}
               </div>
-              {working && onStop ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost-muted"
-                  disabled={stopping}
-                  onClick={onStop}
-                  aria-label="Stop"
+              {showStop ? (
+                <StopGenerationButton
+                  stopPhase={stop.phase}
+                  canOperateThread={canOperate}
+                  insidePendingAction={false}
+                  stopShortcutLabel={null}
+                  preserveComposerFocusOnPointerDown
+                  onStop={stop.requestStop}
+                  labels={
+                    stop.phase === "pending"
+                      ? { accessible: "Stopping", tooltip: "Stopping…" }
+                      : { accessible: "Stop", tooltip: "Interrupt" }
+                  }
+                />
+              ) : (
+                <span
+                  className="contents"
+                  onClickCapture={(event) => {
+                    if (stop.phase === "landed") event.preventDefault();
+                  }}
                 >
-                  <SquareIcon aria-hidden className="size-3 fill-current" />
-                  Stop
-                </Button>
-              ) : null}
-              <SendButton
-                sending={sending}
-                disabled={!attachments.canSend}
-                label="Send"
-                shortcut={
-                  needsModifier
-                    ? `${isMacPlatform(navigator.platform) ? "⌘" : "Ctrl+"}Enter`
-                    : "Enter"
-                }
-              />
+                  <SendButton
+                    sending={sending}
+                    disabled={!attachments.canSend}
+                    label="Send"
+                    shortcut={
+                      needsModifier
+                        ? `${isMacPlatform(navigator.platform) ? "⌘" : "Ctrl+"}Enter`
+                        : "Enter"
+                    }
+                  />
+                </span>
+              )}
             </div>
           </div>
         </ComposerSurface.Host>

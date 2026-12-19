@@ -19,6 +19,10 @@
       "types": "./src/forges/admin.ts",
       "import": "./src/forges/admin.ts"
     },
+    "./botComposerStop": {
+      "types": "./src/botComposerStop.ts",
+      "import": "./src/botComposerStop.ts"
+    },
     "./bots": {
       "types": "./src/bots.ts",
       "import": "./src/bots.ts"

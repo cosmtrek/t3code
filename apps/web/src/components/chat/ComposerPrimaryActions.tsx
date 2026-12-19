@@ -161,13 +161,14 @@ function useStopPhase(input: {
   return [stopPhase, requestStop] as const;
 }
 
-function StopGenerationButton({
+export function StopGenerationButton({
   stopPhase,
   canOperateThread,
   insidePendingAction,
   stopShortcutLabel,
   preserveComposerFocusOnPointerDown,
   onStop,
+  labels,
 }: {
   stopPhase: StopPhase;
   canOperateThread: boolean;
@@ -175,6 +176,7 @@ function StopGenerationButton({
   stopShortcutLabel: string | null;
   preserveComposerFocusOnPointerDown: boolean;
   onStop: () => void;
+  labels?: { readonly accessible: string; readonly tooltip: string };
 }) {
   const gt = useGT();
   const isStopDisabled = stopPhase === "pending";
@@ -190,15 +192,18 @@ function StopGenerationButton({
           onPointerDown={preserveComposerFocusOnPointerDown ? preventPointerFocus : undefined}
           disabled={!canOperateThread || isStopDisabled}
           onClick={onStop}
-          aria-label={stopPhase === "pending" ? gt`Stopping` : gt`Stop generation`}
+          aria-label={
+            labels?.accessible ?? (stopPhase === "pending" ? gt`Stopping` : gt`Stop generation`)
+          }
         />
       }
       label={
-        stopPhase === "pending"
+        labels?.tooltip ??
+        (stopPhase === "pending"
           ? gt`Stopping…`
           : stopShortcutLabel
             ? gt`Interrupt (${{ shortcut: stopShortcutLabel }})`
-            : gt({ context: "verb, stops the running agent" })`Interrupt`
+            : gt({ context: "verb, stops the running agent" })`Interrupt`)
       }
     >
       <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
