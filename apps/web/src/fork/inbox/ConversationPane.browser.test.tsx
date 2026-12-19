@@ -93,12 +93,10 @@ const pane = (
   onDelegate: ConversationPaneHandlers["onDelegate"] = () => {},
   onOpenDelegation: ConversationPaneHandlers["onOpenDelegation"] = () => {},
   onSettleDelegation: ConversationPaneHandlers["onSettleDelegation"] = async () => {},
-  contextLabel?: string,
 ) => (
   <ConversationPane
     environmentId={EnvironmentId.make("env")}
     conversation={shown}
-    contextLabel={contextLabel}
     delegations={delegations}
     focus={null}
     newSince={null}
@@ -458,15 +456,12 @@ it("lists a forward by speaker and shows a forwarded card without the upgrade no
 });
 
 describe("ConversationPane ergonomics, errors, touch actions, and on-demand replies", () => {
-  it("shows header context subtitle and renders non-truncating Delivery unknown alert with Retry and Dismiss", async () => {
+  it("renders non-truncating Delivery unknown alert with Retry and Dismiss", async () => {
     localStorage.clear();
     sent.length = 0;
     sendFailure.current = new ForkApiError(504, "delivery_unknown", "Timed out");
     try {
-      await using screen = await render(
-        pane(conversation, [], undefined, undefined, undefined, "Feishu · Group · Work Mac"),
-      );
-      await expect.element(screen.getByText("Feishu · Group · Work Mac")).toBeVisible();
+      await using screen = await render(pane(conversation));
 
       const box = screen.getByRole("textbox", { name: "Reply" });
       await userEvent.fill(box, "Checking deployment now");

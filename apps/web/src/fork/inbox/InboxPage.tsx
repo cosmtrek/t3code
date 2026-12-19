@@ -60,7 +60,6 @@ import { ConversationList, type ConversationListItem } from "./InboxList";
 import {
   INBOX_FILTERS,
   channelBanner,
-  conversationContextLabel,
   emptyListTitle,
   followUpMarkerState,
   matchesFilter,
@@ -606,11 +605,6 @@ function EnvironmentInboxView({
           <ConversationPane
             environmentId={environmentId}
             conversation={conversation}
-            contextLabel={conversationContextLabel(
-              channel.name,
-              conversation.kind,
-              inboxes.length > 1 ? inbox.label : null,
-            )}
             delegations={conversationDelegations}
             focus={focus}
             newSince={opened.id === conversation.id ? opened.newSince : null}

@@ -342,7 +342,7 @@ describe("Inbox follow-ups", () => {
     await expect.element(popover.getByText("Done", { exact: true })).not.toBeInTheDocument();
   });
 
-  it("declutters single-channel header, filters by search/draft/open follow-up, and shows context subtitle", async () => {
+  it("shows a single-line conversation header and filters by search/draft/open follow-up", async () => {
     localStorage.clear();
     await page.viewport(1280, 800);
     const testId = "inbox-search-filter";
@@ -377,9 +377,10 @@ describe("Inbox follow-ups", () => {
     await expect.element(list.getByRole("button", { name: /\bOther\b/ })).not.toBeInTheDocument();
     expect(screen.container.querySelector("[data-filter-active='true']")).toBeInTheDocument();
 
-    // Opening the conversation displays its Channel · Kind header subtitle.
     await list.getByRole("button", { name: /\bTeam\b/ }).click();
-    await expect.element(screen.getByText("Example · Group")).toBeVisible();
+    const detail = screen.getByRole("region", { name: "Conversation", exact: true });
+    await expect.element(detail.getByRole("heading", { name: "Team", exact: true })).toBeVisible();
+    await expect.element(detail.getByText("Example · Group")).not.toBeInTheDocument();
     localStorage.clear();
   });
 

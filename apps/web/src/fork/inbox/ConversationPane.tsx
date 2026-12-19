@@ -205,7 +205,6 @@ function placeOf(container: HTMLElement): Place | undefined {
 export function ConversationPane({
   environmentId,
   conversation,
-  contextLabel,
   delegations,
   focus,
   newSince,
@@ -217,8 +216,6 @@ export function ConversationPane({
 }: {
   readonly environmentId: EnvironmentId;
   readonly conversation: InboxConversation;
-  /** Compact `Channel · Kind` (and `Environment` when multi-env) context shown under the title. */
-  readonly contextLabel?: string | undefined;
   readonly delegations: ReadonlyArray<InboxDelegation>;
   /** A message the user asked to see, scrolled to and marked; null opens at the reading place. */
   readonly focus: FocusRequest | null;
@@ -261,20 +258,15 @@ export function ConversationPane({
         >
           <ArrowLeftIcon />
         </Button>
-        <div className="flex min-w-0 flex-1 flex-col justify-center">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <h2 className="truncate text-sm leading-tight font-medium">
-              {nameOrUnknown(conversation.name)}
-            </h2>
-            {conversation.muted ? (
-              <BellOffIcon
-                className="size-3.5 shrink-0 text-muted-foreground/70"
-                aria-label="Muted"
-              />
-            ) : null}
-          </div>
-          {contextLabel ? (
-            <p className="truncate text-2xs leading-tight text-muted-foreground">{contextLabel}</p>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <h2 className="truncate text-sm leading-tight font-medium">
+            {nameOrUnknown(conversation.name)}
+          </h2>
+          {conversation.muted ? (
+            <BellOffIcon
+              className="size-3.5 shrink-0 text-muted-foreground/70"
+              aria-label="Muted"
+            />
           ) : null}
         </div>
         <FollowUpsPopover

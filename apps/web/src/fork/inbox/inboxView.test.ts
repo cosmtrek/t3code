@@ -12,7 +12,6 @@ import { wordsHast } from "../../markdown/wordsHast";
 import type { InboxConversation, InboxDelegation, InboxMessage } from "../types";
 import {
   anchorOf,
-  conversationContextLabel,
   conversationRows,
   emptyListTitle,
   followUpMarkerState,
@@ -55,16 +54,6 @@ describe("emptyListTitle", () => {
       "No conversations with open follow-ups",
     );
     expect(emptyListTitle("dm", { onlyOpenFollowUp: true })).toBe("No DMs with open follow-ups");
-  });
-});
-
-describe("conversationContextLabel", () => {
-  it("formats Channel · Kind and appends environment when multi-env", () => {
-    expect(conversationContextLabel("Feishu", "dm")).toBe("Feishu · DM");
-    expect(conversationContextLabel("Feishu", "group", null)).toBe("Feishu · Group");
-    expect(conversationContextLabel("Feishu", "topic_group", "Work Mac")).toBe(
-      "Feishu · Topic group · Work Mac",
-    );
   });
 });
 

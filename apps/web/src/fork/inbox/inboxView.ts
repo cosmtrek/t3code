@@ -40,22 +40,6 @@ export function emptyListTitle(
   return `No ${FILTER_NOUNS[filter]}`;
 }
 
-const CONVERSATION_KIND_LABELS: Readonly<Record<ConversationKind, string>> = {
-  dm: "DM",
-  group: "Group",
-  topic_group: "Topic group",
-};
-
-/** Compact header subtitle: `Channel · Kind`, plus `Environment` when more than one is connected. */
-export function conversationContextLabel(
-  channelName: string,
-  kind: ConversationKind,
-  environmentLabel?: string | null,
-): string {
-  const base = `${channelName} · ${CONVERSATION_KIND_LABELS[kind]}`;
-  return environmentLabel ? `${base} · ${environmentLabel}` : base;
-}
-
 /** Local case-insensitive match against conversation title, last message preview, or unsent draft. */
 export function matchesSearch(
   conversation: Pick<InboxConversation, "kind" | "name" | "lastMessage">,

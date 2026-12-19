@@ -38,7 +38,6 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import {
-  Fragment,
   useEffect,
   useEffectEvent,
   useId,
@@ -194,7 +193,6 @@ import {
   pendingBotMessage,
   withPendingMessages,
 } from "@t3tools/fork-client/bots";
-import { TimelineSystemDivider } from "../../components/chat/TimelineSystemDivider";
 import { useProject, useQuietThreadShell } from "../../state/entities";
 import { environmentThreadShells } from "../../state/threads";
 import { botStep } from "./botStep";
@@ -1104,9 +1102,14 @@ export function BotChat({
                         headerActions={viewThread}
                       />
                     ) : (
-                      <Fragment key={row.message.id}>
+                      <div key={row.message.id} className="flex flex-col gap-2">
                         {row.timeBreak ? (
-                          <TimelineSystemDivider label={formatTimestamp(row.message.createdAt)} />
+                          <div
+                            role="separator"
+                            className="pt-2 text-center text-xs text-muted-foreground/70 tabular-nums"
+                          >
+                            {formatTimestamp(row.message.createdAt)}
+                          </div>
                         ) : null}
                         <ChatLine
                           message={row.message}
@@ -1118,7 +1121,7 @@ export function BotChat({
                           onRetry={retryChatMessage}
                           onCancel={cancelChatMessage}
                         />
-                      </Fragment>
+                      </div>
                     ),
                   )}
                 </MarkdownThreadChipContext>
@@ -1715,7 +1718,7 @@ function WorkspaceSection({
 }) {
   const heading = <span className="min-w-0 truncate">{title}</span>;
   return (
-    <section className="flex flex-col gap-1.5 px-3">
+    <section className="flex flex-col gap-1.5 ps-3 pe-1.5">
       <div className={cn("flex items-center gap-2", onCollapsedChange ? "h-7" : "h-6")}>
         {onCollapsedChange ? (
           <button
@@ -1912,8 +1915,8 @@ function WorkspaceContent({
   const hasActiveWork = needsYou.length > 0 || ready.length > 0 || working.length > 0;
 
   return (
-    <div className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col gap-5 overflow-y-auto py-4">
-      {error ? <p className="px-3 text-xs text-error-foreground">{error}</p> : null}
+    <div className="flex min-h-0 flex-1 scrollbar-gutter-stable flex-col gap-5 overflow-y-auto py-4">
+      {error ? <p className="ps-3 pe-1.5 text-xs text-error-foreground">{error}</p> : null}
       {view === "work" ? (
         <>
           {!hasActiveWork ? (

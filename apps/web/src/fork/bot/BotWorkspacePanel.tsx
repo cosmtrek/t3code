@@ -375,7 +375,7 @@ function BotWorkspaceDocDetail({
     (event) => invalidatesBot(event, botId, "profile"),
   );
   return (
-    <div className="min-h-0 flex-1 scrollbar-gutter-both overflow-y-auto px-4 py-4">
+    <div className="min-h-0 flex-1 scrollbar-gutter-stable overflow-y-auto py-4 ps-3 pe-1.5">
       {resource.data ? (
         /\.md$/i.test(filename) ? (
           <ChatMarkdown
@@ -428,7 +428,7 @@ function BotWorkspacePreviewDetail({
   readonly onOpenFile: (path: string, line?: number) => void;
 }) {
   return (
-    <div className="flex min-h-0 flex-1 scrollbar-gutter-both flex-col gap-3 overflow-y-auto px-4 py-4">
+    <div className="flex min-h-0 flex-1 scrollbar-gutter-stable flex-col gap-3 overflow-y-auto py-4 ps-3 pe-1.5">
       {entry.subtitle || entry.meta ? (
         <div className="flex flex-col gap-0.5">
           {entry.subtitle ? (
@@ -741,7 +741,7 @@ export function BotWorkspacePanel(props: {
         />
         <PaneHeader
           edge="detail"
-          className="pr-(--workspace-controls-right) after:w-8 after:shrink-0 wco:pr-(--workspace-controls-right)"
+          className="pr-(--workspace-controls-right) pl-3 after:w-8 after:shrink-0 wco:pr-(--workspace-controls-right)"
         >
           {renderedDetail ? (
             <div className="flex min-w-0 flex-1 items-center gap-1 [-webkit-app-region:no-drag]">
