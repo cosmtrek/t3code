@@ -86,7 +86,10 @@ export const matchesFilter = (filter: InboxFilter, kind: ConversationKind | unde
 
 const attentionThreadStatuses = ["approval", "input", "request", "limited", "failed"] as const;
 
-export const NEEDS_YOU_STATUSES: ReadonlySet<ForkThreadStatus> = new Set(attentionThreadStatuses);
+export const NEEDS_YOU_STATUSES: ReadonlySet<ForkThreadStatus> = new Set([
+  ...attentionThreadStatuses,
+  "action",
+]);
 
 /** The one word a follow-up's marker on its message says. */
 export type FollowUpMarkerState =
@@ -139,7 +142,8 @@ export function followUpMarkerState(
   }
   const live = delegation.thread?.detachedAt === null && delegation.thread.status !== "deleted";
   if (live) {
-    const attention = attentionThreadStatuses.find((candidate) => candidate === status);
+    const normalized = status === "action" ? "input" : status;
+    const attention = attentionThreadStatuses.find((candidate) => candidate === normalized);
     if (attention) return attention;
     if (status === "working" || status === "preparing") return "working";
   }

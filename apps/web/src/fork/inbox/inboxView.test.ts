@@ -25,6 +25,7 @@ import {
   mergeThreadReplies,
   cardText,
   forwardEntries,
+  NEEDS_YOU_STATUSES,
   nestChatListMarkdown,
   needsYou,
   minuteToMs,
@@ -143,6 +144,11 @@ describe("followUpMarkerState", () => {
         ),
       ).toBe(status),
   );
+
+  it("treats action threads as waiting on the user", () => {
+    expect(followUpMarkerState(base, "action")).toBe("input");
+    expect(NEEDS_YOU_STATUSES.has("action")).toBe(true);
+  });
 
   it("says Working while running, Replied/Ready while open, and Done only when settled", () => {
     expect(followUpMarkerState(base, "working")).toBe("working");

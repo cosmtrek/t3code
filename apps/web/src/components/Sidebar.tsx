@@ -3871,7 +3871,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             </>
           ) : null}
           {showThreadList ? (
-            <ForkSidebarGroups bots={botListings} projectScope={chosenProjectGroups} />
+            <ForkSidebarGroups
+              bots={botListings}
+              projectScope={chosenProjectGroups}
+              excludedEnvironmentIds={excludedEnvironmentIds}
+            />
           ) : null}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (

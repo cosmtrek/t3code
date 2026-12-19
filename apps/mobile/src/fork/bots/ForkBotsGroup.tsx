@@ -59,6 +59,7 @@ import { botSidebarState, type BotSidebarShortcut } from "./botSidebar";
 const BLOCKED: ReadonlySet<ThreadListStatus> = new Set([
   "approval",
   "input",
+  "action",
   "request",
   "failed",
   "limited",
