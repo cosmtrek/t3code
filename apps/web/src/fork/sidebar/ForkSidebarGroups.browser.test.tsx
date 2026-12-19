@@ -283,6 +283,11 @@ it("shows top 3 Needs you conversations with approval indicator on Inbox hover a
       channelId: "channel",
       conversationId: "3",
     });
+
+  // Already on /inbox: hovering the active Inbox row should not pop the preview card.
+  await expect.poll(() => previewPopup()).toBeNull();
+  await inbox.hover();
+  await expect.poll(() => previewPopup()).toBeNull();
 });
 
 it("surfaces bg-error indicator and channel error in preview when a channel is offline or timed out", async () => {

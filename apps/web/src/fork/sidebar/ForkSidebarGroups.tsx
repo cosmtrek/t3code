@@ -1187,6 +1187,7 @@ function InboxDestination({
   const shown = items.slice(0, SIDEBAR_INBOX_ROWS);
   const more = items.length - shown.length;
   const active = pathname === "/inbox";
+  if (active && previewOpen) setPreviewOpen(false);
 
   const open = (item: AttentionItem | null) => {
     setPreviewOpen(false);
@@ -1256,7 +1257,10 @@ function InboxDestination({
 
   return (
     <li className="list-none">
-      <PreviewCard open={previewOpen} onOpenChange={setPreviewOpen}>
+      <PreviewCard
+        open={!active && previewOpen}
+        onOpenChange={(next) => setPreviewOpen(!active && next)}
+      >
         <PreviewCardTrigger render={trigger} />
         <PreviewCardPopup side="right" align="start" sideOffset={4}>
           <div className="flex w-72 max-w-80 flex-col gap-1.5 px-2 py-2">
