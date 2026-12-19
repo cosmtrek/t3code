@@ -27,6 +27,23 @@ describe("botStep", () => {
     });
   });
 
+  it("shows workspace-relative Read paths and preserves paths outside the workspace", () => {
+    const read = {
+      ...base,
+      type: "dynamic_tool",
+      toolName: "Read",
+      input: { file_path: "/bots/workspace/src/notes.md" },
+    };
+    expect(botStep(read, "/bots/workspace")).toEqual({
+      label: "Read workspace/src/notes.md",
+      icon: "eye",
+    });
+    expect(botStep(read, "/bots/other")).toEqual({
+      label: "Read /bots/workspace/src/notes.md",
+      icon: "eye",
+    });
+  });
+
   it("gives nothing for a step it cannot read, so the line falls back to its text", () => {
     expect(botStep({ type: "command_execution" })).toBeNull();
     expect(botStep(undefined)).toBeNull();

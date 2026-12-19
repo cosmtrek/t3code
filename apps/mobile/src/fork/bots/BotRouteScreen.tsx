@@ -93,7 +93,8 @@ import { BotMessageAttachments } from "./BotMessageAttachments";
 import { activateBotRender, emptyBotRenderPool, updateBotRenderPool } from "./botRenderPool";
 import { BotMessageRenders } from "./BotMessageRenders";
 import { useBotThreadLinkStatus } from "./useBotThreadLinkStatus";
-import { botStepLabel } from "./botStep";
+import { botStep } from "./botStep";
+import { BotStepIcon } from "./BotStepIcon";
 import { useBotChatPaging } from "@t3tools/fork-client/useBotChatPaging";
 import {
   THREAD_FEED_MAINTAIN_SCROLL_AT_END,
@@ -155,7 +156,6 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const [composerFocused, setComposerFocused] = useState(false);
   const [dockHeight, setDockHeight] = useState(0);
   const [pending, setPending] = useState<ReadonlyArray<PendingBotMessage>>([]);
-  const [stopping, setStopping] = useState(false);
   const retries = useRef(new Set<string>());
   const connected = useRemoteEnvironmentRuntime(environmentId)?.connectionState === "connected";
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -288,22 +288,16 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
       .catch((cause: unknown) => setError(asForkError(cause).message));
   });
   const stopTurn = useStableCallback(async () => {
-    if (
-      stopping ||
-      !connected ||
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
-    ) {
+    if (!connected || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
       return;
     }
-    setStopping(true);
     setError(null);
     await forkRequest(environmentId, "/bots/stop", {
       method: "POST",
       body: { botId },
     })
       .then(() => detail.refresh())
-      .catch((cause: unknown) => setError(asForkError(cause).message))
-      .finally(() => setStopping(false));
+      .catch((cause: unknown) => setError(asForkError(cause).message));
   });
   const setPaused = (paused: boolean) => {
     setError(null);
@@ -434,8 +428,6 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                     botId={botId}
                     data={data}
                     onOpen={openThread}
-                    onStop={connected && canOperate ? stopTurn : undefined}
-                    stopping={stopping}
                   />
                 </View>
               ) : null
@@ -527,6 +519,8 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
               environmentId={environmentId}
               botId={botId}
               botName={data?.bot.name}
+              workingSince={data?.workingSince ?? null}
+              onStop={connected && canOperate ? stopTurn : undefined}
               bottomInset={composerBottomInset}
               contentMaxWidth={contentMaxWidth}
               onFocusChange={setComposerFocused}
@@ -953,14 +947,17 @@ function WorkingRow(props: {
   readonly botId: string;
   readonly data: BotChatView;
   readonly onOpen: (threadId: string) => void;
-  readonly onStop?: (() => void) | undefined;
-  readonly stopping?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const steps = useRecentActivities(props.environmentId, props.botId, props.data);
   const latest = steps.at(-1) ?? null;
   const messages = useMessages();
-  const latestLabel = latest === null ? null : (botStepLabel(latest.step, messages) ?? latest.text);
+  const parsedSteps = steps.map((entry) => ({
+    entry,
+    step: botStep(entry.step, props.data.workspacePath, messages),
+  }));
+  const latestStep = parsedSteps.at(-1)?.step;
+  const latestLabel = latestStep?.label ?? latest?.text;
   const nowMs = toServerClock(props.environmentId, useVisibleSecondClock(true));
   const elapsed =
     props.data.workingSince === null
@@ -979,13 +976,7 @@ function WorkingRow(props: {
           onPress={() => setExpanded((open) => !open)}
           className="min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
         >
-          <SymbolView
-            name="circle.dashed"
-            size={13}
-            tintColorClassName="accent-adaptive-sky-600-400"
-            type="monochrome"
-            weight="semibold"
-          />
+          <BotStepIcon icon={latestStep?.icon} highlighted />
           <Text className="flex-1 text-sm text-foreground-muted" numberOfLines={1}>
             {latestLabel ? `Working · ${latestLabel}` : "Working"}
           </Text>
@@ -1001,46 +992,36 @@ function WorkingRow(props: {
             />
           ) : null}
         </Pressable>
-        {props.onStop ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Stop bot"
-            disabled={props.stopping}
-            onPress={props.onStop}
-            className="flex-row items-center gap-1 rounded-full bg-foreground/8 px-2.5 py-1 active:bg-foreground/12 disabled:opacity-50"
-          >
-            <SymbolView name="stop.fill" size={10} tintColorClassName="accent-icon" />
-            <Text className="font-t3-medium text-xs text-foreground">Stop</Text>
-          </Pressable>
-        ) : null}
       </View>
       {expanded && canExpand ? (
         <View
           className="gap-2 border-continuous bg-grouped-card px-3.5 py-2.5"
           style={{ borderRadius: GROUP_RADIUS }}
         >
-          {steps.map((entry, index) => {
-            const label = botStepLabel(entry.step, messages) ?? entry.text;
-            const isLatest = index === steps.length - 1;
-            return (
+          {parsedSteps.map(({ entry, step }, index) => (
+            <View key={`${entry.threadId}:${entry.text}`} className="flex-row items-start gap-2">
+              <BotStepIcon icon={step?.icon} />
               <Text
-                key={`${entry.threadId}:${entry.text}`}
                 numberOfLines={2}
-                className={isLatest ? "text-xs text-foreground" : "text-xs text-foreground-muted"}
+                className={
+                  index === parsedSteps.length - 1
+                    ? "min-w-0 flex-1 text-xs text-foreground"
+                    : "min-w-0 flex-1 text-xs text-foreground-muted"
+                }
               >
-                {label}
+                {step?.label ?? entry.text}
               </Text>
-            );
-          })}
+            </View>
+          ))}
           {targetThreadId ? (
             <Pressable
               accessibilityRole="button"
               onPress={() => props.onOpen(targetThreadId)}
-              className="flex-row items-center gap-1.5 self-start pt-0.5 active:opacity-70"
+              className="flex-row items-center gap-2 self-start pt-0.5 active:opacity-70"
             >
               <SymbolView
                 name="arrow.up.right.square"
-                size={12}
+                size={14}
                 tintColorClassName="accent-icon-muted"
               />
               <Text className="font-t3-medium text-xs text-foreground-muted">Open thread</Text>

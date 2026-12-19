@@ -63,6 +63,8 @@ export function BotComposerField(props: {
     readonly onPasteImages: (uris: ReadonlyArray<string>) => void;
     readonly onPasteImagesPending: (delta: number) => void;
   };
+  readonly stopAction: { readonly pending: boolean; readonly onPress: () => void } | null;
+  readonly guardSendPress: boolean;
   /** Resolves true once the message is sent. */
   readonly onSubmit: (body: string) => Promise<boolean>;
   readonly onHeightChange: (height: number) => void;
@@ -119,14 +121,26 @@ export function BotComposerField(props: {
       sending.current = false;
     });
   };
-  const sendButton = (
+  const stopAction = props.stopAction;
+  const primaryButton = stopAction ? (
+    <ComposerActionButton
+      size={chrome.controlSize}
+      accessibilityLabel={stopAction.pending ? "Stopping bot" : "Stop bot"}
+      icon="stop.fill"
+      variant="danger"
+      disabled={stopAction.pending}
+      onPress={stopAction.onPress}
+    />
+  ) : (
     <ComposerActionButton
       size={chrome.controlSize}
       accessibilityLabel={props.posting ? props.copy.sending : props.copy.send}
       icon="arrow.up"
       variant="primary"
       disabled={!canSend}
-      onPress={() => void send()}
+      onPress={() => {
+        if (!props.guardSendPress) void send();
+      }}
     />
   );
   const editor = (
@@ -240,7 +254,7 @@ export function BotComposerField(props: {
               >
                 {props.blocked}
               </Text>
-              {sendButton}
+              {primaryButton}
             </View>
           ) : (
             <>
@@ -284,7 +298,7 @@ export function BotComposerField(props: {
                     }
                   >
                     {dictationButton}
-                    {sendButton}
+                    {primaryButton}
                   </View>
                 </View>
               </View>

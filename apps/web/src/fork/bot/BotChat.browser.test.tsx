@@ -1357,6 +1357,10 @@ it("steps through approvals, inspects them, expands working trace, cancels waiti
     body: { botId },
   });
 
+  await expect
+    .element(screen.getByRole("button", { name: "Stopping", exact: true }))
+    .toBeDisabled();
+
   // Cancel queued waiting user message.
   await screen.getByRole("button", { name: "Cancel", exact: true }).click();
   expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/chat/cancel", {

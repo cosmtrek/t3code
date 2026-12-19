@@ -4,6 +4,7 @@ import { defineConfig, normalizePath } from "vite-plus";
 import "vite-plus/test/config";
 
 const reactTests = [
+  "src/fork/bots/botComposerStop.test.tsx",
   "src/fork/bots/BotMessageAttachments.test.tsx",
   "src/fork/bots/BotMessageRenders.test.tsx",
   "src/fork/bots/BotInboxCard.test.tsx",

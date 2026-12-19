@@ -144,6 +144,7 @@ import { PanelLayoutControls } from "../../components/chat/PanelLayoutControls";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isElectron } from "../../env";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../../keybindings";
+import { observeResize } from "../../lib/observeResize";
 import { isTerminalFocused } from "../../lib/terminalFocus";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import { forkRequest } from "../forkApiAccess";
@@ -686,9 +687,17 @@ export function BotChat({
   );
   const composerRef = useRef<BotComposerHandle>(null);
   const [chatViewport, setChatViewport] = useState<HTMLDivElement | null>(null);
+  const [timelineGutter, setTimelineGutter] = useState(0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- matches the composer lane to the scrollport's classic scrollbar gutters
+  useEffect(() => {
+    if (!chatViewport) return;
+    const measure = () =>
+      setTimelineGutter((chatViewport.offsetWidth - chatViewport.clientWidth) / 2);
+    measure();
+    return observeResize(chatViewport, measure);
+  }, [chatViewport]);
   const [pending, setPending] = useState<ReadonlyArray<PendingBotMessage>>([]);
   const [error, setError] = useState<string | null>(null);
-  const [stopping, setStopping] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
@@ -850,8 +859,6 @@ export function BotChat({
     }
   };
   const stopTurn = async () => {
-    if (stopping) return;
-    setStopping(true);
     setError(null);
     try {
       await forkRequest(environmentId, "/bots/stop", { method: "POST", body: { botId } });
@@ -859,7 +866,6 @@ export function BotChat({
     } catch (cause) {
       setError(errorText(cause));
     }
-    setStopping(false);
   };
 
   const setPaused = async (paused: boolean) => {
@@ -1129,7 +1135,8 @@ export function BotChat({
             </div>
             <div
               // Same bottom gap and reading width as the thread composer, so both composers align.
-              className="mx-auto w-full max-w-(--chat-content-max-width) px-4 pb-4 sm:pb-5"
+              className="mx-auto max-w-(--chat-content-max-width) px-4 pb-4 sm:pb-5"
+              style={{ width: `calc(100% - ${timelineGutter * 2}px)` }}
               onClickCapture={revealOnCitationClick}
             >
               {data.questions.length > 0 ? (
@@ -1179,8 +1186,7 @@ export function BotChat({
                 botId={botId}
                 placeholder={`Message ${data.bot.name}`}
                 status={error ? <span className="text-error-foreground">{error}</span> : null}
-                working={data.workingSince !== null}
-                stopping={stopping}
+                workingSince={data.workingSince}
                 onStop={() => void stopTurn()}
                 onSend={send}
               />
@@ -1397,7 +1403,7 @@ function WorkingRow({
   const project = useProject(
     thread === null ? null : scopeProjectRef(environmentId, thread.projectId),
   );
-  const root = thread?.worktreePath ?? project?.workspaceRoot ?? undefined;
+  const root = thread?.worktreePath ?? project?.workspaceRoot ?? data.workspacePath;
   const m = useMessages();
   const parsedSteps = steps.map((entry) => ({
     entry,
@@ -1407,13 +1413,13 @@ function WorkingRow({
   const canExpand = parsedSteps.length > 0 || ref !== null;
 
   return (
-    <div className="flex min-w-0 flex-col gap-1.5 px-1 text-sm text-muted-foreground">
+    <div className="flex min-w-0 flex-col gap-1.5 text-sm text-muted-foreground">
       {canExpand ? (
         <button
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded((open) => !open)}
-          className="group -mx-1.5 flex w-fit max-w-[calc(100%+--spacing(3))] min-w-0 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors duration-120 outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="group flex w-fit max-w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-1 py-1 text-left transition-colors duration-120 outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
           <WorkEntryIcon
             name={latestParsed?.step?.icon ?? "message-circle"}
@@ -1451,7 +1457,7 @@ function WorkingRow({
           />
         </button>
       ) : (
-        <span className="text-xs font-medium tabular-nums">
+        <span className="px-1 text-xs font-medium tabular-nums">
           Working for{" "}
           <span ref={tickTextContent(() => formatWorkingTimerNow(since, environmentId, m), true)} />
         </span>
@@ -1486,9 +1492,9 @@ function WorkingRow({
               <button
                 type="button"
                 {...trigger((intent) => onOpen(ref, intent))}
-                className={cn(INLINE_ACTION, "inline-flex items-center gap-1 text-xs")}
+                className={cn(INLINE_ACTION, "inline-flex items-center gap-2 text-xs")}
               >
-                <ExternalLinkIcon aria-hidden className="size-3" />
+                <ExternalLinkIcon aria-hidden className="size-3.5 shrink-0" />
                 Open thread
               </button>
             </div>

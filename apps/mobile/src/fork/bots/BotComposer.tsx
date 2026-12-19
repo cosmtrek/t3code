@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
+import { showBotComposerStop, useBotComposerStop } from "@t3tools/fork-client/botComposerStop";
 import type { PendingBotMessage } from "@t3tools/fork-client/bots";
 import { Atom } from "effect/reactivity";
 import { useEffect, useRef, useState } from "react";
@@ -49,6 +50,8 @@ export function BotComposer(props: {
   readonly environmentId: EnvironmentId;
   readonly botId: string;
   readonly botName: string | undefined;
+  readonly workingSince: string | null;
+  readonly onStop: (() => void) | undefined;
   readonly bottomInset: number;
   readonly contentMaxWidth: number | undefined;
   readonly onFocusChange: (focused: boolean) => void;
@@ -76,6 +79,12 @@ export function BotComposer(props: {
     setIntake(next);
   };
   const preparing = intake.pickers + intake.images > 0;
+  const stop = useBotComposerStop(props.workingSince, props.onStop);
+  const hasDraftContent = draft.text.trim() !== "" || draft.attachments.length > 0 || preparing;
+  const showStop =
+    draftsLoaded &&
+    props.onStop !== undefined &&
+    showBotComposerStop(props.workingSince, hasDraftContent, stop.phase);
   const canAttach = draftsLoaded && connected && canOperate && config !== null;
   const actions = useComposerAttachmentActions({
     draftKey: key,
@@ -220,6 +229,10 @@ export function BotComposer(props: {
           void withIntake("images", uris.length, () => actions.onNativePasteImages(uris)),
         onPasteImagesPending: (delta) => changeIntake("images", delta),
       }}
+      stopAction={
+        showStop ? { pending: stop.phase === "pending", onPress: stop.requestStop } : null
+      }
+      guardSendPress={stop.phase === "landed"}
       onSubmit={submit}
       onHeightChange={() => undefined}
       onFocusChange={props.onFocusChange}
