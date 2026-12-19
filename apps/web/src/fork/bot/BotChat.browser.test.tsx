@@ -33,7 +33,7 @@ import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFo
 import { BotChat } from "./BotsPage";
 import { botComposerDraftId } from "./useBotComposerAttachments";
 import {
-  BOT_PANEL_WIDTHS_STORAGE_KEY,
+  BOT_PANEL_WIDTH_STORAGE_KEY,
   botWorkspaceKey,
   useBotWorkspaceStore,
 } from "./botWorkspaceStore";
@@ -303,7 +303,7 @@ it.each([1024, 1440])("toggles Workspace from one spot at %ipx", async (width) =
 
 it("pauses and applies changes in folding Settings", async () => {
   const botId = "inline-settings";
-  const widthKey = BOT_PANEL_WIDTHS_STORAGE_KEY;
+  const widthKey = BOT_PANEL_WIDTH_STORAGE_KEY;
   const previousWidth = localStorage.getItem(widthKey);
   using _restoreWidth = {
     [Symbol.dispose]: () => {
@@ -1189,7 +1189,7 @@ it("folds Done and keeps it open with item and loose thread cards at one panel w
 
   await screen.getByText("Shipping work").click();
   await expect.element(screen.getByText("This thread is unavailable.")).toBeVisible();
-  expect(document.querySelector("aside")?.getAttribute("data-bot-workspace-tier")).toBe("detail");
+  expect(panel()).toBe(width);
   await screen.getByRole("button", { name: "Back", exact: true }).click();
   await expect.element(screen.getByText("Shipping work")).toBeVisible();
   await settledThread.click();

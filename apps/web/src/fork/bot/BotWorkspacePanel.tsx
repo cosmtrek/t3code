@@ -33,6 +33,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useRef,
   useState,
   type ComponentProps,
   type CSSProperties,
@@ -53,6 +54,7 @@ import { DraftId } from "../../composerDraftStore";
 import { useResizeDrag } from "../../hooks/useResizeDrag";
 import { RESIZABLE_WIDTH_PROPERTY } from "../../hooks/useResizableWidth";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { linkedThreadSurface, linkedThreadTitle } from "../../linkedThreadSurface";
 import { useThreadShell } from "../../state/entities";
@@ -64,8 +66,7 @@ import { PaneHeader } from "../inbox/PaneHeader";
 import { useForkResource } from "../useForkResource";
 import { openFullBotThread, type BotThreadTarget } from "./botWorkspacePanelActions";
 import {
-  BOT_PANEL_WIDTHS_STORAGE_KEY,
-  BOT_PANEL_WIDTH_TIERS,
+  BOT_PANEL_WIDTH_STORAGE_KEY,
   DEFAULT_BOT_WORKSPACE_VIEW,
   botWorkspaceKey,
   useBotWorkspaceStore,
@@ -73,7 +74,6 @@ import {
   type BotWorkspaceDetailEntry,
   type BotWorkspaceRecentFile,
   type BotWorkspaceView,
-  type BotWorkspaceWidthTier,
 } from "./botWorkspaceStore";
 
 let revealRequestCounter = 0;
@@ -87,100 +87,112 @@ const PAGES = [
   { id: "profile", label: "Profile", Icon: CircleUserRoundIcon },
 ] as const;
 
-type PersistedWidths = Record<BotWorkspaceWidthTier, number>;
+const DEFAULT_PANEL_WIDTH = 420;
+const MIN_PANEL_WIDTH = 300;
+const INLINE_CHAT_MIN_WIDTH = 420;
 
-function clampTierWidth(tier: BotWorkspaceWidthTier, value: number): number {
-  const { defaultWidth, minWidth, maxWidth } = BOT_PANEL_WIDTH_TIERS[tier];
-  if (!Number.isFinite(value)) return defaultWidth;
-  return Math.max(minWidth, Math.min(maxWidth, Math.round(value)));
+function readPersistedWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(BOT_PANEL_WIDTH_STORAGE_KEY);
+    const parsed: unknown = raw === null ? null : JSON.parse(raw);
+    const legacy =
+      typeof parsed === "object" && parsed !== null
+        ? (parsed as { overview?: unknown; detail?: unknown })
+        : null;
+    for (const value of [parsed, legacy?.overview, legacy?.detail]) {
+      if (typeof value === "number" && Number.isFinite(value)) {
+        return Math.max(MIN_PANEL_WIDTH, Math.round(value));
+      }
+    }
+  } catch {
+    // Storage may be unavailable or contain malformed JSON.
+  }
+  return DEFAULT_PANEL_WIDTH;
 }
 
-function readPersistedWidths(): PersistedWidths {
-  const defaults: PersistedWidths = {
-    overview: BOT_PANEL_WIDTH_TIERS.overview.defaultWidth,
-    detail: BOT_PANEL_WIDTH_TIERS.detail.defaultWidth,
-  };
-  if (typeof window === "undefined") return defaults;
-  try {
-    const raw = window.localStorage.getItem(BOT_PANEL_WIDTHS_STORAGE_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<PersistedWidths> | null;
-    if (!parsed || typeof parsed !== "object") return defaults;
-    return {
-      overview:
-        typeof parsed.overview === "number"
-          ? clampTierWidth("overview", parsed.overview)
-          : defaults.overview,
-      detail:
-        typeof parsed.detail === "number"
-          ? clampTierWidth("detail", parsed.detail)
-          : defaults.detail,
+function useBotPanelWidth(overlay: boolean) {
+  const panelRef = useRef<HTMLElement>(null);
+  const insetRef = useRef<HTMLSpanElement>(null);
+  const [preferredWidth, setPreferredWidth] = useState(readPersistedWidth);
+  const [measuredMax, setMeasuredMax] = useState<number>();
+  const maxWidth = measuredMax ?? DEFAULT_PANEL_WIDTH;
+  const clamp = (width: number) => Math.max(MIN_PANEL_WIDTH, Math.min(maxWidth, Math.round(width)));
+  const width = clamp(preferredWidth);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the panel's containing block and the resolved CSS titlebar inset
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const parent = panel?.parentElement;
+    const view = panel?.ownerDocument.defaultView;
+    if (!parent || !view) return;
+    const inset = insetRef.current;
+    const measure = () => {
+      const parentWidth = parent.getBoundingClientRect().width;
+      const left = overlay ? (inset?.getBoundingClientRect().width ?? 0) : INLINE_CHAT_MIN_WIDTH;
+      setMeasuredMax(
+        parentWidth > 0 ? Math.max(MIN_PANEL_WIDTH, Math.floor(parentWidth - left)) : undefined,
+      );
     };
-  } catch {
-    return defaults;
-  }
-}
+    measure();
+    const stopObserving = observeResize(inset ? [parent, inset] : parent, measure);
+    view.addEventListener("resize", measure);
+    return () => {
+      view.removeEventListener("resize", measure);
+      stopObserving();
+    };
+  }, [overlay]);
 
-function writePersistedWidths(widths: PersistedWidths) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(BOT_PANEL_WIDTHS_STORAGE_KEY, JSON.stringify(widths));
-  } catch {
-    // Private mode: width choices last for this session only.
-  }
-}
-
-function useBotPanelWidth(tier: BotWorkspaceWidthTier) {
-  const [widths, setWidths] = useState<PersistedWidths>(readPersistedWidths);
-  const bounds = BOT_PANEL_WIDTH_TIERS[tier];
-  const currentWidth = clampTierWidth(tier, widths[tier]);
-
-  const commit = useStableCallback((targetTier: BotWorkspaceWidthTier, nextWidth: number) => {
-    const clamped = clampTierWidth(targetTier, nextWidth);
-    setWidths((previous) => {
-      const next = { ...previous, [targetTier]: clamped };
-      writePersistedWidths(next);
-      return next;
-    });
+  const persist = useStableCallback((nextWidth: number) => {
+    setPreferredWidth(nextWidth);
+    try {
+      window.localStorage.setItem(BOT_PANEL_WIDTH_STORAGE_KEY, JSON.stringify(nextWidth));
+    } catch {
+      // Private mode: width choices last for this session only.
+    }
   });
 
+  const applyWidth = (handle: HTMLElement, nextWidth: number) => {
+    panelRef.current?.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${nextWidth}px`);
+    handle.setAttribute("aria-valuenow", String(nextWidth));
+  };
+  const restoreWidth = useStableCallback((handle: HTMLElement) => applyWidth(handle, width));
+
   const drag = useResizeDrag<HTMLElement>((event) => {
-    const host = event.currentTarget.parentElement;
-    host?.style.setProperty("transition-property", "none");
-    const startTier = tier;
-    const startWidth = currentWidth;
-    const tierBounds = BOT_PANEL_WIDTH_TIERS[startTier];
+    const handle = event.currentTarget;
+    const startWidth = width;
     return {
       width: startWidth,
       edge: "left",
-      bounds: { min: tierBounds.minWidth, max: tierBounds.maxWidth },
+      bounds: { min: MIN_PANEL_WIDTH, max: maxWidth },
       resize(nextWidth) {
-        host?.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${nextWidth}px`);
-        return nextWidth;
+        const rounded = Math.round(nextWidth);
+        applyWidth(handle, rounded);
+        return rounded;
       },
       finish(finalWidth, moved) {
-        if (moved) commit(startTier, finalWidth);
-        else host?.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${startWidth}px`);
+        if (moved && finalWidth !== startWidth) persist(finalWidth);
+        else restoreWidth(handle);
       },
       cleanup(committed) {
-        host?.style.removeProperty("transition-property");
-        if (!committed) host?.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${startWidth}px`);
+        if (!committed) restoreWidth(handle);
       },
     };
   });
 
   const { refresh } = drag;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reapplies active drag bounds before paint if the tier changes mid-drag
-  useLayoutEffect(
-    () => refresh({ min: bounds.minWidth, max: bounds.maxWidth }),
-    [refresh, bounds.minWidth, bounds.maxWidth],
-  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reapplies the live drag after React updates the bounds
+  useLayoutEffect(() => refresh({ min: MIN_PANEL_WIDTH, max: maxWidth }), [refresh, maxWidth]);
 
   return {
-    width: currentWidth,
-    bounds,
-    setWidth: (next: number) => commit(tier, next),
-    resetWidth: () => commit(tier, bounds.defaultWidth),
+    panelRef,
+    insetRef,
+    width,
+    maxWidth,
+    setWidth(next: number) {
+      const clamped = clamp(next);
+      if (clamped !== width) persist(clamped);
+    },
+    resetWidth: () => persist(DEFAULT_PANEL_WIDTH),
     handlers: {
       ref: drag.ref,
       onPointerDown: drag.onPointerDown,
@@ -278,7 +290,6 @@ interface DetailViewContext {
 }
 
 interface DetailViewSpec<K extends BotWorkspaceDetailEntry["kind"]> {
-  readonly widthTier: BotWorkspaceWidthTier;
   readonly icon: (entry: Extract<BotWorkspaceDetailEntry, { kind: K }>) => ReactNode;
   readonly title: (
     entry: Extract<BotWorkspaceDetailEntry, { kind: K }>,
@@ -457,7 +468,6 @@ export const DETAIL_VIEWS: {
   readonly [K in BotWorkspaceDetailEntry["kind"]]: DetailViewSpec<K>;
 } = {
   thread: {
-    widthTier: "detail",
     icon: () => <MessageSquareIcon aria-hidden className="size-3.5 shrink-0" />,
     title: (entry, ctx) => {
       const linked = "viaEnvironmentId" in entry.target ? linkedThreadSurface(entry.target) : null;
@@ -490,7 +500,6 @@ export const DETAIL_VIEWS: {
     },
   },
   file: {
-    widthTier: "detail",
     icon: () => <FileTextIcon aria-hidden className="size-3.5 shrink-0" />,
     title: (entry) => fileBasename(entry.relativePath),
     tooltip: (entry) => entry.relativePath,
@@ -543,7 +552,6 @@ export const DETAIL_VIEWS: {
     },
   },
   memory: {
-    widthTier: "detail",
     icon: () => <BookOpenIcon aria-hidden className="size-3.5 shrink-0" />,
     title: (entry) => entry.title,
     body: (entry, ctx) => (
@@ -559,7 +567,6 @@ export const DETAIL_VIEWS: {
     ),
   },
   skill: {
-    widthTier: "detail",
     icon: () => <WrenchIcon aria-hidden className="size-3.5 shrink-0" />,
     title: (entry) => entry.title,
     body: (entry, ctx) => (
@@ -574,7 +581,6 @@ export const DETAIL_VIEWS: {
     ),
   },
   preview: {
-    widthTier: "detail",
     icon: (entry) =>
       entry.previewKind === "approval" ? (
         <MessageSquareWarningIcon
@@ -608,7 +614,6 @@ function renderDetailView<K extends BotWorkspaceDetailEntry["kind"]>(
 ) {
   const spec = DETAIL_VIEWS[entry.kind] as DetailViewSpec<K>;
   return {
-    widthTier: spec.widthTier,
     icon: spec.icon(entry),
     title: spec.title(entry, ctx),
     tooltip: spec.tooltip?.(entry, ctx),
@@ -662,8 +667,7 @@ export function BotWorkspacePanel(props: {
   };
 
   const renderedDetail = topDetail ? renderDetailView(topDetail, detailContext) : null;
-  const widthTier: BotWorkspaceWidthTier = renderedDetail?.widthTier ?? "overview";
-  const panelWidth = useBotPanelWidth(widthTier);
+  const panelWidth = useBotPanelWidth(props.overlay);
 
   const handleEscape = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -710,22 +714,29 @@ export function BotWorkspacePanel(props: {
         />
       ) : null}
       <aside
-        data-bot-workspace-tier={widthTier}
+        ref={panelWidth.panelRef}
         className={cn(
-          "relative flex w-(--resizable-width) min-w-[300px] flex-col border-l bg-background transition-[width] duration-150 ease-out",
+          "relative flex w-(--resizable-width) min-w-[300px] shrink-0 flex-col border-l bg-background",
           props.overlay
-            ? "absolute inset-y-0 right-0 z-30 max-w-[calc(100%-var(--workspace-titlebar-content-left))] shadow-lg"
+            ? "absolute inset-y-0 right-0 z-30 max-w-[calc(100%-var(--workspace-titlebar-content-left,0px))] shadow-lg"
             : "max-w-[calc(100%-420px)]",
         )}
         style={{ [RESIZABLE_WIDTH_PROPERTY]: `${panelWidth.width}px` } as CSSProperties}
       >
+        {props.overlay ? (
+          <span
+            ref={panelWidth.insetRef}
+            aria-hidden="true"
+            className="invisible pointer-events-none absolute h-0 w-[var(--workspace-titlebar-content-left,0px)]"
+          />
+        ) : null}
         <RightPanelResizeHandle
           handlers={panelWidth.handlers}
           label="Resize workspace"
           tabIndex={0}
           aria-valuenow={panelWidth.width}
-          aria-valuemin={panelWidth.bounds.minWidth}
-          aria-valuemax={panelWidth.bounds.maxWidth}
+          aria-valuemin={MIN_PANEL_WIDTH}
+          aria-valuemax={panelWidth.maxWidth}
           onKeyDown={onResizeKeyDown}
         />
         <PaneHeader
