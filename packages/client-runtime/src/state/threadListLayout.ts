@@ -136,13 +136,6 @@ export function resolveThreadListProviderStack(
   return stack.at(-1)?.instanceId === currentInstanceId ? stack : [];
 }
 
-export function resolveThreadListProviderDrivers(
-  thread: Pick<EnvironmentThreadShell, "providerInstanceHistory" | "modelSelection" | "runtime">,
-  providers: ReadonlyArray<ThreadListProvider> | undefined,
-): ReadonlyArray<string> {
-  return resolveThreadListProviderStack(thread, providers).map((provider) => provider.driver);
-}
-
 export type { ThreadListStatus };
 export type ThreadListSwipeAction = "archive" | "settle" | "unsettle" | "snooze" | "unsnooze";
 

@@ -91,7 +91,7 @@ it("coalesces concurrent writes in order so the latest snapshot always wins", as
     onSecondWrite = resolve;
   });
   vi.mocked(writeFileAtomically).mockImplementation(async (_file, content) => {
-    written.push(content);
+    written.push(typeof content === "string" ? content : new TextDecoder().decode(content));
     if (written.length === 2) onSecondWrite?.();
     await new Promise<void>((resolve) => {
       resolvers.push(resolve);

@@ -89,7 +89,7 @@ vi.mock("../../components/ui/RowPressable", () => ({ RowPressable: NativeButton 
 vi.mock("../../features/layout/workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => selectDetail,
 }));
-vi.mock("../../features/threads/thread-list-v2-items", () => ({
+vi.mock("../../features/threads/thread-list-items", () => ({
   STATUS_LABEL_BY_STATUS: {
     approval: { label: "Approval" },
     input: { label: "Input" },

@@ -3,8 +3,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { liveWorkEntryLabel } from "../../components/chat/MessagesTimeline.logic";
-import { workEntryIconName } from "../../components/chat/TimelineWorkEntryRow.logic";
-import type { WorkEntryIconName } from "../../components/chat/TimelineToolActivityIcon";
+import {
+  workEntryIconName,
+  type WorkEntryIconName,
+} from "@t3tools/client-runtime/work-log/entry-icon";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic";
 
 const decodeStep = Schema.decodeUnknownOption(OrchestrationV2TurnItemJson);

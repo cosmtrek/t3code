@@ -23,6 +23,7 @@ import * as Project from "../project/ProjectService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderSessions from "../orchestration-v2/ProviderSessionManager.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Hub from "./channels/hub.ts";
@@ -141,6 +142,7 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
           workThreads: new Map(),
           ownedThreads: new Map(),
           activity: new Map(),
+          recentActivity: new Map(),
           publish: (botId, scope) => {
             const event = {
               type: "bots" as const,
@@ -173,6 +175,7 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/fixture" }),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),
     Layer.mock(DocumentText.DocumentText)({}),
+    Layer.mock(HtmlRender.HtmlRender)({}),
     Layer.mock(ServerSettings.ServerSettingsService)({}),
     configLayer.pipe(Layer.provide(NodeServices.layer)),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({
@@ -381,6 +384,7 @@ describe("fork HTTP contract", () => {
         },
         workingSince: null,
         activity: null,
+        recentActivity: [],
         chat: [
           {
             id: "message",

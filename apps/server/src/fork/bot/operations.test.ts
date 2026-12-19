@@ -320,6 +320,7 @@ const harness = (
         ),
       ),
       activity: new Map(),
+      recentActivity: new Map(),
       publish: (botId, scope) => {
         const event = { type: "bots" as const, botId, ...(scope === undefined ? {} : { scope }) };
         for (const listener of listeners) listener(event);

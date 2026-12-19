@@ -106,7 +106,7 @@ export function saveReply(key: string, reply: SavedReply): void {
 }
 
 /** All non-empty unsent drafts for one channel, keyed by conversation ID as single-line previews. */
-export function readChannelDrafts(
+function readChannelDrafts(
   environmentId: string,
   channelId: string,
   _version?: number,

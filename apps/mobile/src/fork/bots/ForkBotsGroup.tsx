@@ -30,16 +30,16 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { usePaneRole } from "../../components/ui/Pane";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { useSelectWorkspaceDetail } from "../../features/layout/workspace/useSelectWorkspaceDetail";
-import { STATUS_LABEL_BY_STATUS } from "../../features/threads/thread-list-v2-items";
+import { STATUS_LABEL_BY_STATUS } from "../../features/threads/thread-list-items";
 import {
-  THREAD_LIST_V2_ROW_DIVIDERS,
-  getThreadListV2RowAppearance,
+  THREAD_LIST_ROW_DIVIDERS,
+  getThreadListRowAppearance,
   selectedThreadRowColors,
-} from "../../features/threads/thread-list-v2-row-appearance";
+} from "../../features/threads/thread-list-row-appearance";
 import {
-  resolveThreadListV2RowStatus,
-  type ThreadListV2Status,
-} from "../../features/threads/threadListV2";
+  resolveThreadListRowStatus,
+  type ThreadListStatus,
+} from "../../features/threads/threadList";
 import { useThreadListNow } from "../../features/threads/use-thread-list-now";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -56,7 +56,7 @@ import type { BotListing } from "./botListings";
 import { botSidebarState, type BotSidebarShortcut } from "./botSidebar";
 
 /** The work thread's statuses that wait on the user; any other shows the bot's own status. */
-const BLOCKED: ReadonlySet<ThreadListV2Status> = new Set([
+const BLOCKED: ReadonlySet<ThreadListStatus> = new Set([
   "approval",
   "input",
   "request",
@@ -142,7 +142,7 @@ export function ForkBotsGroup(props: {
     listings: mergedListings,
     shells,
     blocked: (shell) => {
-      const status = resolveThreadListV2RowStatus(shell);
+      const status = resolveThreadListRowStatus(shell);
       return BLOCKED.has(status) ? status : null;
     },
     selectedThreadKey: selectedBotKey === null ? selectedThreadKey : null,
@@ -248,9 +248,9 @@ function blockedOutsideScopeLabel(projectNames: ReadonlyArray<string>): string {
 }
 
 function mobileDetailAppearance(
-  status: BotRowStatus<ThreadListV2Status>,
+  status: BotRowStatus<ThreadListStatus>,
   bot: BotSummary,
-  workBlocked: ThreadListV2Status | null,
+  workBlocked: ThreadListStatus | null,
   shortcutRows: ReadonlyArray<BotSidebarShortcut<EnvironmentThreadShell>>,
   preview: string,
   selected: boolean,
@@ -309,8 +309,8 @@ function BotRow(props: {
   readonly listing: BotListing;
   readonly environmentLabel: string | null;
   readonly bot: BotSummary;
-  readonly statusWithShortcuts: BotRowStatus<ThreadListV2Status>;
-  readonly workBlocked: ThreadListV2Status | null;
+  readonly statusWithShortcuts: BotRowStatus<ThreadListStatus>;
+  readonly workBlocked: ThreadListStatus | null;
   readonly pane: "screen" | "sidebar";
   readonly selected: boolean;
   readonly showTrailingDivider: boolean;
@@ -324,7 +324,7 @@ function BotRow(props: {
   const theme = useUniwindTheme();
   const selectDetail = useSelectWorkspaceDetail();
   const sidebarPane = props.pane === "sidebar";
-  const appearance = getThreadListV2RowAppearance(theme, sidebarPane, props.selected);
+  const appearance = getThreadListRowAppearance(theme, sidebarPane, props.selected);
   const { bot, selected, shortcutRows, revealShortcuts } = props;
   const preferenceKey = `botShortcutsExpanded:${props.listing.environmentId}:${bot.id}`;
   const preferredExpanded = useSyncExternalStore(
@@ -541,7 +541,7 @@ function BotRow(props: {
             />
           ))
         : null}
-      {THREAD_LIST_V2_ROW_DIVIDERS && props.showTrailingDivider ? (
+      {THREAD_LIST_ROW_DIVIDERS && props.showTrailingDivider ? (
         <View className="h-px bg-border-subtle" style={{ marginLeft: SHORTCUT_TEXT_LEFT }} />
       ) : null}
     </View>
@@ -563,7 +563,7 @@ function BotShortcutRow({
 }) {
   const theme = useUniwindTheme();
   const m = useMessages();
-  const appearance = getThreadListV2RowAppearance(theme, pane === "sidebar", selected);
+  const appearance = getThreadListRowAppearance(theme, pane === "sidebar", selected);
   const title = shell.title || "Untitled thread";
   const displayStatus = status === "attention" ? request : status === "idle" ? undefined : status;
   const entry = displayStatus ? STATUS_LABEL_BY_STATUS[displayStatus] : undefined;
@@ -668,7 +668,7 @@ function useBotProvider(environmentId: EnvironmentId, bot: BotSummary) {
 
 /** The status's words; Working, the blocked statuses and Input are the thread list's own. */
 function statusText(
-  status: BotRowStatus<ThreadListV2Status>,
+  status: BotRowStatus<ThreadListStatus>,
   m: ReturnType<typeof useMessages>,
 ): string | null {
   switch (status.kind) {
@@ -696,7 +696,7 @@ function statusText(
 }
 
 function BotStatus(props: {
-  readonly status: BotRowStatus<ThreadListV2Status>;
+  readonly status: BotRowStatus<ThreadListStatus>;
   readonly selected: boolean;
   readonly tertiary: string;
 }) {

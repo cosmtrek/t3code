@@ -9,22 +9,22 @@ import {
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
 import {
-  resolveThreadListV2RowStatus,
-  type ThreadListV2Status,
-} from "../../features/threads/threadListV2";
+  resolveThreadListRowStatus,
+  type ThreadListStatus,
+} from "../../features/threads/threadList";
 import { CONTEXT_CHIP_ICON_SOURCES } from "../../lib/contextChipIcons.generated";
 import type { MarkdownLinkCustomization } from "../../native/SelectableMarkdownText";
 import { enrichedThreadLinkCustomization } from "../../native/useEnrichedLinkVariants";
 import { environmentThreadShells } from "../../state/threads";
 
-const noStatuses = Atom.make<ReadonlyMap<string, ThreadListV2Status>>(new Map());
+const noStatuses = Atom.make<ReadonlyMap<string, ThreadListStatus>>(new Map());
 const threadStatuses = Atom.family((key: string) => {
   const refs = JSON.parse(key) as ReadonlyArray<ScopedThreadRef>;
   return Atom.make((get) => {
-    const statuses = new Map<string, ThreadListV2Status>();
+    const statuses = new Map<string, ThreadListStatus>();
     for (const ref of refs) {
       const shell = get(environmentThreadShells.quietThreadShellAtom(ref));
-      if (shell) statuses.set(scopedThreadKey(ref), resolveThreadListV2RowStatus(shell));
+      if (shell) statuses.set(scopedThreadKey(ref), resolveThreadListRowStatus(shell));
     }
     return statuses;
   });
@@ -51,6 +51,7 @@ export function useBotThreadLinkStatus(markdown: string, environmentId: Environm
     waiting: muted,
     approval: warning,
     input,
+    action: input,
     request,
     failed,
     limited: warning,

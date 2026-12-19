@@ -12,7 +12,7 @@ import type { ProjectionRecordFilter } from "../../orchestration-v2/ProjectionSt
 export const BOT_USER_TURN_BUSY =
   "The user has an active or queued turn in this thread. Wait for it to finish, then use `thread read` before deciding what to do next.";
 
-export const USER_TURN_PENDING_STATUSES: ReadonlyArray<OrchestrationV2RunStatus> = [
+const USER_TURN_PENDING_STATUSES: ReadonlyArray<OrchestrationV2RunStatus> = [
   "preparing",
   "queued",
   "starting",

@@ -5348,7 +5348,7 @@ describe("AcpAdapter", () => {
           runtimeProcessPolicyKey: (policy) => String(policy.runtimeMode === "full-access"),
         },
         runtime: (index, runtimeInput) => {
-          spawnedModes.push(runtimeInput.runtimePolicy.runtimeMode);
+          spawnedModes.push(runtimeInput.runtimePolicy!.runtimeMode);
           return {
             onPrompt: () =>
               Effect.sync(() => {
@@ -5369,7 +5369,7 @@ describe("AcpAdapter", () => {
           yield* opened.harness.session.startTurn(
             makeTurnInput({
               threadId,
-              providerThread: opened.thread!,
+              providerThread: opened.thread.currentProviderThread(),
               instanceId,
               modelSelection: { instanceId, model: "default" },
               runtimePolicy,
@@ -5377,7 +5377,7 @@ describe("AcpAdapter", () => {
               ordinal,
             }),
           );
-          yield* opened.harness.drainUntilTerminal();
+          yield* opened.harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === ordinal);
         });
 
       yield* runTurn(1, policy("full-access"));

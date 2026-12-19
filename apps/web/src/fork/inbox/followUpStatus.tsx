@@ -30,6 +30,11 @@ export const SIDEBAR_STATUS: Readonly<
     icon: MessageCircleQuestionIcon,
     className: "text-indigo-600 dark:text-indigo-300",
   },
+  action: {
+    label: "Needs you",
+    icon: CircleAlertIcon,
+    className: "text-indigo-600 dark:text-indigo-300",
+  },
   request: { label: "Request", icon: UserRoundIcon, className: "text-guest-foreground" },
   limited: { label: "Limited", icon: CircleAlertIcon, className: "text-warning-foreground" },
   failed: { label: "Failed", icon: CircleAlertIcon, className: "text-error-foreground" },

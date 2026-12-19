@@ -474,7 +474,7 @@ export function ChunkedMarkdown(props: {
   const selectedRows = useSelectedRowIndices(container);
   const listRef = useRef<LegendListRef | null>(null);
   const math = useClientSettings((settings) => settings.mathRenderingEnabled);
-  const configAtom = serverEnvironment.configValueAtom(props.threadRef.environmentId);
+  const configAtom = serverEnvironment.configValueAtom(props.threadRef?.environmentId ?? null);
   const homeDirectory = useAtomValue(configAtom, (config) => config?.homeDirectory);
   const windowsDrivePaths = useAtomValue(
     configAtom,

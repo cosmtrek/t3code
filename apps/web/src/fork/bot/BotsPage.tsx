@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useMessages } from "gt-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import {
   ThreadId,
@@ -1027,6 +1028,7 @@ export function BotChat({
           <>
             <AssistantSelectionToolbar
               viewport={chatViewport}
+              isWorking={data.workingSince !== null}
               // Citations name a thread; here it stands for the bot's chat, which owns the message ids.
               threadRef={{ environmentId, threadId: ThreadId.make(botId) }}
               onCite={(citation, sourceAnchor) =>
@@ -1396,6 +1398,7 @@ function WorkingRow({
     thread === null ? null : scopeProjectRef(environmentId, thread.projectId),
   );
   const root = thread?.worktreePath ?? project?.workspaceRoot ?? undefined;
+  const m = useMessages();
   const parsedSteps = steps.map((entry) => ({
     entry,
     step: botStep(entry.step, root),
@@ -1418,7 +1421,9 @@ function WorkingRow({
           />
           <span className="shrink-0 text-xs font-medium tabular-nums">
             Working for{" "}
-            <span ref={tickTextContent(() => formatWorkingTimerNow(since, environmentId), true)} />
+            <span
+              ref={tickTextContent(() => formatWorkingTimerNow(since, environmentId, m), true)}
+            />
           </span>
           {latestParsed ? (
             <>
@@ -1448,7 +1453,7 @@ function WorkingRow({
       ) : (
         <span className="text-xs font-medium tabular-nums">
           Working for{" "}
-          <span ref={tickTextContent(() => formatWorkingTimerNow(since, environmentId), true)} />
+          <span ref={tickTextContent(() => formatWorkingTimerNow(since, environmentId, m), true)} />
         </span>
       )}
       {expanded && canExpand ? (

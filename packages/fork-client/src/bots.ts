@@ -333,6 +333,7 @@ export interface BotWorkspaceThreadLiveState {
   readonly status:
     | "approval"
     | "input"
+    | "action"
     | "request"
     | "preparing"
     | "working"
@@ -375,7 +376,11 @@ const ATTENTION_PRIORITY: Record<BotWorkspaceAttentionKind, number> = {
 const STATUS_PRIORITY = { "needs-you": 0, "in-progress": 1, waiting: 2, none: 3 } as const;
 
 function threadAttentionKind(status: BotWorkspaceThreadStatus): BotWorkspaceAttentionKind | null {
-  return status === "approval" || status === "input" ? status : null;
+  return status === "approval"
+    ? "approval"
+    : status === "input" || status === "action"
+      ? "input"
+      : null;
 }
 
 function threadItemStatus(status: BotWorkspaceThreadStatus): BotWorkspaceItemStatus | null {
