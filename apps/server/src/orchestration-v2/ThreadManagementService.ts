@@ -623,6 +623,9 @@ export interface ThreadManagementServiceShape {
   readonly delegatedTaskResultPending: Orchestrator.OrchestratorV2["Service"]["delegatedTaskResultPending"];
   readonly streamStoredEvents: Orchestrator.OrchestratorV2["Service"]["streamStoredEvents"];
   readonly streamStoredEventsFrom: Orchestrator.OrchestratorV2["Service"]["streamStoredEventsFrom"];
+  readonly restartContinuationBlocksSettlement: Orchestrator.OrchestratorV2["Service"]["restartContinuationBlocksSettlement"];
+  readonly restartContinuationPending: Orchestrator.OrchestratorV2["Service"]["restartContinuationPending"];
+  readonly awaitRestartContinuation: Orchestrator.OrchestratorV2["Service"]["awaitRestartContinuation"];
   readonly streamDomainEvents: Orchestrator.OrchestratorV2["Service"]["streamDomainEvents"];
   readonly streamDomainEventsFrom: Orchestrator.OrchestratorV2["Service"]["streamDomainEventsFrom"];
 }
@@ -2418,6 +2421,9 @@ const make = Effect.gen(function* () {
     delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
     streamStoredEvents: orchestrator.streamStoredEvents,
     streamStoredEventsFrom: orchestrator.streamStoredEventsFrom,
+    restartContinuationBlocksSettlement: orchestrator.restartContinuationBlocksSettlement,
+    restartContinuationPending: orchestrator.restartContinuationPending,
+    awaitRestartContinuation: orchestrator.awaitRestartContinuation,
     streamDomainEvents: orchestrator.streamDomainEvents,
     streamDomainEventsFrom: orchestrator.streamDomainEventsFrom,
   });

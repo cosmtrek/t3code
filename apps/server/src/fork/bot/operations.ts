@@ -13,6 +13,10 @@ import type { BotScope } from "@t3tools/fork-client/sse";
 import { plainPreview } from "@t3tools/fork-client/text";
 import { replaceThreadLinks, type ThreadLink } from "@t3tools/shared/threadLinks";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
+import { latestRestartContinuation } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 
 import {
@@ -26,6 +30,7 @@ import {
   RuntimeMode,
   OrchestrationV2TurnItemJson,
   ThreadId,
+  type OrchestrationV2Run,
   type OrchestrationV2RunStatus,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
@@ -33,6 +38,7 @@ import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -43,6 +49,8 @@ import { removeBotRenders } from "./render.ts";
 import * as ServerConfig from "../../config.ts";
 import { resolveRuntimeMode } from "../../mcp/delegatedTaskModes.ts";
 import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
+import { OrchestratorProjectionError } from "../../orchestration-v2/Orchestrator.ts";
+import { ProjectionStoreThreadNotFoundError } from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake.ts";
@@ -81,6 +89,7 @@ import {
   HELD_RUN_SUFFIX,
   isRoutineFailureSuperseded,
   type Bot,
+  type BotStoreError,
   type BotSettings,
   type ChatMessage,
   type NewChatMessage,
@@ -90,6 +99,10 @@ import {
 } from "./store.ts";
 
 const CHAT_PAGE = 50;
+const CONTINUATION_RECHECK_MS = 250;
+const CONTINUATION_MAX_BACKOFF_MS = 4_000;
+const isOrchestratorProjectionError = Schema.is(OrchestratorProjectionError);
+const isProjectionThreadNotFound = Schema.is(ProjectionStoreThreadNotFoundError);
 
 const clipEvent = (event: string) => (event.length > 120 ? `${event.slice(0, 120)}…` : event);
 const MAX_CHAT_PAGE = 100;
@@ -773,6 +786,7 @@ const deleteBot = Effect.fn("ForkBot.deleteBot")(function* (input: unknown) {
         yield* Effect.uninterruptible(
           store.deleteBot(bot.id).pipe(Effect.flatMap(removeBotRenders)),
         );
+        yield* cancelContinuationWait(runtime, bot.id);
         if (bot.workThreadId !== null) runtime.workThreads.delete(bot.workThreadId);
         for (const [threadId, owner] of runtime.ownedThreads) {
           if (owner === bot.id) runtime.ownedThreads.delete(threadId);
@@ -1292,49 +1306,112 @@ const withShown = Effect.fn("ForkBot.withShown")(function* (
   bot: Bot,
   turn: Turn,
   last: ChatPost | null,
-  options: { readonly includeCli?: boolean } = {},
+  options: { readonly includeCli?: boolean; readonly includeThread?: boolean } = {},
 ) {
   const store = yield* (yield* BotRuntime).store;
-  const items =
-    bot.workProjectId === null
-      ? []
-      : (yield* (yield* ThreadManagement.ThreadManagementService)
-          .getProjectThreadRecords(
-            {
-              projectId: ProjectId.make(bot.workProjectId),
-              threadId: ThreadId.make(turn.threadId),
-            },
-            ["turnItems"],
-            {
-              turnItemRunId: RunId.make(turn.runId),
-              turnItemTypes: ["dynamic_tool"],
-              turnItemStatuses: ["completed"],
-            },
-          )
-          .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })))).turnItems;
-  const postedPages = new Set(yield* store.postedRenderIds(bot.id, turn.startedAt));
+  const items: OrchestrationV2TurnItem[] = [];
+  if (bot.workProjectId !== null && options.includeThread !== false) {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const input = {
+      projectId: ProjectId.make(bot.workProjectId),
+      threadId: ThreadId.make(turn.threadId),
+    };
+    const runId = RunId.make(turn.runId);
+    const encountered = new Set<RunId>();
+    const groups: ReadonlyArray<OrchestrationV2TurnItem>[] = [];
+    let id: RunId | undefined = runId;
+    while (id !== undefined && !encountered.has(id)) {
+      const currentId: RunId = id;
+      encountered.add(currentId);
+      const records = yield* threads
+        .getProjectThreadRecords(input, ["runs", "turnItems"], {
+          runIds: [currentId],
+          turnItemRunId: currentId,
+          turnItemTypes: ["dynamic_tool"],
+          turnItemStatuses: ["completed"],
+        })
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not read bot work thread display items", {
+              botId: bot.id,
+              threadId: turn.threadId,
+              runId: currentId,
+              cause,
+            }).pipe(Effect.as(null)),
+          ),
+        );
+      if (records !== null) {
+        groups.push(records.turnItems.toSorted((left, right) => left.ordinal - right.ordinal));
+      }
+      const runs =
+        records?.runs ??
+        (yield* threads
+          .getProjectThreadRecords(input, ["runs"], {
+            runIds: [currentId],
+          })
+          .pipe(
+            Effect.map((fallback) => fallback.runs),
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not read the preceding bot run for display items", {
+                botId: bot.id,
+                threadId: turn.threadId,
+                runId: currentId,
+                cause,
+              }).pipe(Effect.as([])),
+            ),
+          ));
+      id = runs.find((run) => run.id === currentId)?.restartContinuationOfRunId;
+    }
+    for (const group of groups.reverse()) items.push(...group);
+  }
+  const skipDisplayRead =
+    <A>(fallback: A) =>
+    (cause: BotStoreError) =>
+      Effect.logWarning("Could not read bot display state", {
+        botId: bot.id,
+        runId: turn.runId,
+        operation: cause.operation,
+        cause,
+      }).pipe(Effect.as(fallback));
+  const includeCli = options.includeCli !== false;
+  const renderedIds =
+    items.length > 0 || includeCli
+      ? yield* store
+          .postedRenderIds(bot.id, turn.startedAt)
+          .pipe(Effect.catch(skipDisplayRead(null)))
+      : null;
+  const postedPages = renderedIds === null ? null : new Set(renderedIds);
   const posts: ChatPost[] = [];
   let pages: Array<HtmlRenderReference> = [];
   const post = (message: ChatPost) => {
     posts.push(pages.length === 0 ? message : { ...message, renders: pages });
     pages = [];
   };
-  for (const item of items.toSorted((left, right) => left.ordinal - right.ordinal)) {
+  for (const item of items) {
     if (item.type !== "dynamic_tool") continue;
     const page = htmlRenderFromToolItem(item);
-    if (page !== undefined && !postedPages.has(page.attachmentId)) {
+    if (page !== undefined && postedPages !== null && !postedPages.has(page.attachmentId)) {
       postedPages.add(page.attachmentId);
       pages.push(page);
     }
     const sent = sentMessageFromToolItem(item)?.trim();
     // Its id comes from the tool call, so a later look at the same run finds it posted.
     const id = `msg_shown_${item.id}`;
-    if (sent && !(yield* store.hasChat(id))) {
+    if (
+      sent &&
+      (yield* store.hasChat(id).pipe(
+        Effect.map((posted) => !posted),
+        Effect.catch(skipDisplayRead(false)),
+      ))
+    ) {
       post({ id, botId: bot.id, role: "bot", text: sent, createdAt: yield* nowIso });
     }
   }
-  if (options.includeCli !== false) {
-    for (const page of yield* store.pendingRenders(bot.id, turn.runId)) {
+  if (includeCli && postedPages !== null) {
+    const pending = yield* store
+      .pendingRenders(bot.id, turn.runId)
+      .pipe(Effect.catch(skipDisplayRead([])));
+    for (const page of pending) {
       if (postedPages.has(page.attachmentId)) continue;
       postedPages.add(page.attachmentId);
       pages.push(page);
@@ -1366,6 +1443,138 @@ export function replyText(reply: string | null): string | null {
  * Ends the bot's turn when its run ends. Its last message is its reply, unless it already posted
  * with `say` or ended with NO_REPLY. Then the next turn may start.
  */
+const finishRunLocked = Effect.fn("ForkBot.finishRunLocked")(function* (
+  bot: Bot,
+  turn: Turn,
+  status: OrchestrationV2RunStatus,
+  endingPost?: Pick<ChatPost, "role" | "text" | "event">,
+  includeThread = true,
+) {
+  const runtime = yield* BotRuntime;
+  const store = yield* runtime.store;
+  const botId = bot.id;
+  const runId = turn.runId;
+  const reply =
+    status === "completed" && bot.workProjectId !== null
+      ? yield* replyOf(bot.workProjectId, turn.threadId, runId).pipe(
+          Effect.orElseSucceed(() => null),
+        )
+      : null;
+  const ending = replyText(reply);
+  const silent = reply !== null && ending === null;
+  // A `say` mid-turn does not swallow the reply; only one it already said word for word.
+  const text =
+    ending !== null && turn.said && (yield* store.turnPosted(botId, runId, ending)) ? null : ending;
+  const post =
+    status !== "completed"
+      ? (endingPost ?? turnEndedPost(status, turn.said))
+      : text !== null
+        ? { role: "bot" as const, text }
+        : null;
+  const routineMessageId =
+    status === "completed" && !turn.answersUser
+      ? yield* store.turnReplyRoutineMessageId(botId, runId)
+      : undefined;
+  const posts = (yield* withShown(
+    bot,
+    turn,
+    post === null ? null : { id: newId("msg"), botId, createdAt: yield* nowIso, ...post },
+    { includeCli: status === "completed", includeThread },
+  )).map((message) =>
+    routineMessageId !== undefined && message.role === "bot"
+      ? { ...message, routineMessageId }
+      : message,
+  );
+  const owed = turn.answersUser && !turn.said && !silent && status === "completed";
+  const quietRoutineIds =
+    status === "completed" && posts.length === 0 && !turn.answersUser && !turn.said
+      ? yield* store.quietRoutineMessageIds(botId, runId)
+      : [];
+  const closing = (post: Pick<ChatPost, "role" | "text" | "event" | "routineMessageId">) =>
+    Effect.map(nowIso, (createdAt) => [{ id: newId("msg"), botId, createdAt, ...post }]);
+  const quietPosts =
+    quietRoutineIds.length === 0
+      ? []
+      : yield* Effect.forEach(quietRoutineIds, (routineId) =>
+          Effect.map(nowIso, (createdAt) => ({
+            id: newId("msg"),
+            botId,
+            createdAt,
+            role: "event" as const,
+            text: "Nothing new to report",
+            event: { kind: "routine-quiet" as const },
+            routineMessageId: routineId,
+          })),
+        );
+  // A turn that did not complete may have lost what it was sent; the next one resends it all.
+  if (status !== "completed") yield* store.setSeenPacket(botId, null);
+  const dropped = yield* Effect.uninterruptible(
+    store
+      .endTurn(
+        botId,
+        runId,
+        posts.length > 0
+          ? posts
+          : owed
+            ? yield* closing(turnEndedPost("failed", turn.said, "no-reply"))
+            : quietPosts,
+        yield* nowIso,
+        status !== "completed",
+      )
+      .pipe(
+        Effect.tap(({ renders }) => removeBotRenders(renders)),
+        Effect.map(({ dropped }) => dropped),
+      ),
+  );
+  if (dropped.length > 0) {
+    yield* store.addChat({
+      id: newId("msg"),
+      botId,
+      role: "error",
+      text: `Dropped ${dropped.length} event${dropped.length === 1 ? "" : "s"} after ${EVENT_ATTEMPTS} failed turns: ${dropped.map((event) => clipEvent(event)).join("; ")}`,
+      createdAt: yield* nowIso,
+    });
+  }
+});
+
+const turnEndedPost = (
+  status: OrchestrationV2RunStatus,
+  replied: boolean,
+  reason?: "server-restart" | "server-shutdown" | "no-reply",
+  detail?: string,
+): Pick<ChatPost, "role" | "text" | "event"> => {
+  const ending =
+    status === "cancelled" || status === "interrupted" || status === "rolled_back"
+      ? status
+      : "failed";
+  const text =
+    reason === "server-restart"
+      ? "Interrupted by server restart"
+      : reason === "server-shutdown"
+        ? "Interrupted by server shutdown"
+        : reason === "no-reply"
+          ? "The turn ended without a reply."
+          : ending === "cancelled"
+            ? "Turn cancelled"
+            : ending === "interrupted"
+              ? "Turn interrupted"
+              : ending === "rolled_back"
+                ? "Turn rolled back"
+                : "Turn failed";
+  return {
+    role:
+      (ending === "failed" && reason === undefined) || reason === "no-reply" ? "error" : "event",
+    text,
+    event: {
+      kind: "turn-ended",
+      status: ending,
+      replied,
+      ...(reason === undefined ? {} : { reason }),
+      ...(detail ? { detail } : {}),
+    },
+  };
+};
+
 const finishRun = Effect.fn("ForkBot.finishRun")(function* (
   botId: string,
   runId: string,
@@ -1377,96 +1586,15 @@ const finishRun = Effect.fn("ForkBot.finishRun")(function* (
       const store = yield* runtime.store;
       const bot = yield* store.getBot(botId);
       const turn = yield* store.getTurn(botId);
-      if (bot === null || turn === null || turn.runId !== runId) return false;
-      const reply =
-        status === "completed" && bot.workProjectId !== null
-          ? yield* replyOf(bot.workProjectId, turn.threadId, runId).pipe(
-              Effect.orElseSucceed(() => null),
-            )
-          : null;
-      const ending = replyText(reply);
-      const silent = reply !== null && ending === null;
-      // A `say` mid-turn does not swallow the reply; only one it already said word for word.
-      const text =
-        ending !== null && turn.said && (yield* store.turnPosted(botId, runId, ending))
-          ? null
-          : ending;
-      const post =
-        status !== "completed"
-          ? { role: "error" as const, text: `The turn ended: ${status.replace("_", " ")}.` }
-          : text !== null
-            ? { role: "bot" as const, text }
-            : null;
-      // A turn that did not complete may have lost what it was sent; the next one resends it all.
-      if (status !== "completed") yield* store.setSeenPacket(botId, null);
-      const routineMessageId =
-        status === "completed" && !turn.answersUser
-          ? yield* store.turnReplyRoutineMessageId(botId, runId)
-          : undefined;
-      const posts = (yield* withShown(
-        bot,
-        turn,
-        post === null ? null : { id: newId("msg"), botId, createdAt: yield* nowIso, ...post },
-        { includeCli: status === "completed" },
-      )).map((message) =>
-        routineMessageId !== undefined && message.role === "bot"
-          ? { ...message, routineMessageId }
-          : message,
-      );
-      const owed = turn.answersUser && !turn.said && !silent && status === "completed";
-      const quietRoutineIds =
-        status === "completed" && posts.length === 0 && !turn.answersUser && !turn.said
-          ? yield* store.quietRoutineMessageIds(botId, runId)
-          : [];
-      const closing = (post: Pick<ChatPost, "role" | "text" | "event" | "routineMessageId">) =>
-        Effect.map(nowIso, (createdAt) => [{ id: newId("msg"), botId, createdAt, ...post }]);
-      const quietPosts =
-        quietRoutineIds.length === 0
-          ? []
-          : yield* Effect.forEach(quietRoutineIds, (routineId) =>
-              Effect.map(nowIso, (createdAt) => ({
-                id: newId("msg"),
-                botId,
-                createdAt,
-                role: "event" as const,
-                text: "Nothing new to report",
-                event: { kind: "routine-quiet" as const },
-                routineMessageId: routineId,
-              })),
-            );
-      const dropped = yield* Effect.uninterruptible(
-        store
-          .endTurn(
-            botId,
-            runId,
-            posts.length > 0
-              ? posts
-              : owed
-                ? yield* closing({ role: "error", text: "The turn ended without a reply." })
-                : quietPosts,
-            yield* nowIso,
-            status !== "completed",
-          )
-          .pipe(
-            Effect.tap(({ renders }) => removeBotRenders(renders)),
-            Effect.map(({ dropped }) => dropped),
-          ),
-      );
-      if (dropped.length > 0) {
-        yield* store.addChat({
-          id: newId("msg"),
-          botId,
-          role: "error",
-          text: `Dropped ${dropped.length} event${dropped.length === 1 ? "" : "s"} after ${EVENT_ATTEMPTS} failed turns: ${dropped.map((event) => clipEvent(event)).join("; ")}`,
-          createdAt: yield* nowIso,
-        });
-      }
+      if (bot === null || turn?.runId !== runId) return false;
+      yield* finishRunLocked(bot, turn, status);
       return true;
     }),
   );
-  if (!ended) return;
-  runtime.publish(botId, "chat");
-  yield* wake(botId);
+  if (ended) {
+    runtime.publish(botId, "chat");
+    yield* wake(botId);
+  }
 });
 
 /** Queues an event for the bot and wakes it if the event should. */
@@ -1702,21 +1830,41 @@ const stopTurn = Effect.fn("ForkBot.stopTurn")(function* (input: unknown) {
   const runtime = yield* BotRuntime;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const decoded = yield* decode(StopInput, input);
-  const bot = yield* requireBot(decoded.botId);
-  const store = yield* runtime.store;
-  const turn = yield* store.getTurn(bot.id);
-  const threadId = turn?.threadId ?? bot.workThreadId;
-  if (threadId === null || bot.workProjectId === null) return { stopped: false };
-  yield* threads
-    .interruptThread({
-      projectId: ProjectId.make(bot.workProjectId),
-      commandId: CommandId.make(newId("fork-bot")),
-      threadId: ThreadId.make(threadId),
-      ...(turn ? { runId: RunId.make(turn.runId) } : {}),
-    })
-    .pipe(Effect.mapError((cause) => new BotOperationError({ stage: "interrupt-turn", cause })));
-  runtime.publish(bot.id, "chat");
-  return { stopped: true };
+  const result = yield* runtime.turnLock.withPermit(
+    Effect.gen(function* () {
+      const bot = yield* requireBot(decoded.botId);
+      const store = yield* runtime.store;
+      const turn = yield* store.getTurn(bot.id);
+      const threadId = turn?.threadId ?? bot.workThreadId;
+      if (threadId === null || bot.workProjectId === null) return null;
+      const outcome = yield* threads
+        .interruptThread({
+          projectId: ProjectId.make(bot.workProjectId),
+          commandId: CommandId.make(newId("fork-bot")),
+          threadId: ThreadId.make(threadId),
+          followRestart: true,
+          ...(turn ? { runId: RunId.make(turn.runId) } : {}),
+        })
+        .pipe(
+          Effect.mapError((cause) => new BotOperationError({ stage: "interrupt-turn", cause })),
+        );
+      yield* cancelContinuationWait(runtime, bot.id);
+      const ended =
+        turn === null
+          ? false
+          : yield* reconcileTurnLocked(
+              bot.id,
+              threadId,
+              turn.runId,
+              outcome.type === "no_active_run" ? undefined : outcome.run,
+            );
+      return { botId: bot.id, ended, stopped: outcome.type !== "no_active_run" };
+    }),
+  );
+  if (result === null) return { stopped: false };
+  runtime.publish(result.botId, "chat");
+  if (result.ended) yield* wake(result.botId);
+  return { stopped: result.stopped };
 });
 
 const CancelMessageInput = Schema.Struct({ botId: Schema.String, messageId: Schema.String });
@@ -1735,26 +1883,305 @@ const cancelWaitingMessage = Effect.fn("ForkBot.cancelWaitingMessage")(function*
   return { cancelled };
 });
 
-/** On startup: a turn whose run ended while the server was down is finished now. */
-const reconcile = Effect.fn("ForkBot.reconcile")(function* () {
+const cancelContinuationWait = Effect.fn("ForkBot.cancelContinuationWait")(function* (
+  runtime: BotRuntime["Service"],
+  botId: string,
+) {
+  const wait = runtime.continuationWaits.get(botId);
+  if (wait === undefined) return;
+  runtime.continuationWaits.delete(botId);
+  yield* Fiber.interrupt(wait.fiber);
+});
+
+const reconcileTurnLocked = Effect.fn("ForkBot.reconcileTurnLocked")(function* (
+  botId: string,
+  threadId: string,
+  expectedRunId?: string,
+  stoppedRun?: OrchestrationV2Run,
+  retryDelay?: number,
+): Effect.fn.Return<
+  boolean,
+  Effect.Error<ReturnType<typeof finishRunLocked> | ReturnType<typeof wake>>,
+  Effect.Services<ReturnType<typeof finishRunLocked> | ReturnType<typeof wake>>
+> {
   const runtime = yield* BotRuntime;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const schedule = Effect.fnUntraced(function* (runId: string, run?: OrchestrationV2Run) {
+    const kind = run === undefined ? "backoff" : "continuation";
+    const previous = runtime.continuationWaits.get(botId);
+    if (previous?.runId === runId && (kind === "continuation" || previous.kind === "backoff"))
+      return;
+    yield* cancelContinuationWait(runtime, botId);
+    let entry: ReturnType<typeof runtime.continuationWaits.get>;
+    let ownsWait = false;
+    const delay = retryDelay ?? CONTINUATION_RECHECK_MS;
+    const backedOff = Effect.sleep(delay).pipe(
+      Effect.as(Math.min(delay * 2, CONTINUATION_MAX_BACKOFF_MS)),
+    );
+    const waiting = Effect.gen(function* () {
+      if (run === undefined) return yield* backedOff;
+      if (yield* threads.restartContinuationPending(run)) {
+        yield* threads.awaitRestartContinuation(run);
+        if (yield* threads.restartContinuationPending(run)) {
+          // The outbox wait can return early when its read fails.
+          yield* Effect.logWarning("Bot restart continuation is still pending after its wait", {
+            botId,
+            threadId,
+            runId,
+          });
+          return yield* backedOff;
+        }
+      } else if (yield* threads.restartContinuationBlocksSettlement(run)) {
+        // No outbox signal exists until the failure reactor queues the retry.
+        yield* Effect.sleep(CONTINUATION_RECHECK_MS);
+      }
+      return CONTINUATION_RECHECK_MS;
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("Could not check a waiting bot restart continuation", {
+              botId,
+              threadId,
+              runId,
+              cause,
+            }).pipe(Effect.andThen(backedOff)),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (entry !== undefined && runtime.continuationWaits.get(botId) === entry) {
+            ownsWait = true;
+            runtime.continuationWaits.delete(botId);
+          }
+        }),
+      ),
+      Effect.flatMap((delay) =>
+        ownsWait ? reconcileActiveTurn(botId, threadId, runId, delay) : Effect.void,
+      ),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logWarning("Could not reconcile a bot after waiting for restart continuation", {
+              botId,
+              threadId,
+              runId,
+              cause,
+            }),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const fiber = yield* waiting.pipe(
+        Effect.forkIn(runtime.continuationScope, {
+          startImmediately: false,
+          uninterruptible: false,
+        }),
+      );
+      entry = { runId, kind, fiber };
+      runtime.continuationWaits.set(botId, entry);
+    }).pipe(Effect.uninterruptible);
+  });
+  let retryRunId = expectedRunId ?? runtime.continuationWaits.get(botId)?.runId;
+  return yield* Effect.gen(function* () {
+    const store = runtime.existingStore();
+    if (store === null) return false;
+    const bot = yield* store.getBot(botId);
+    const turn = yield* store.getTurn(botId);
+    if (
+      bot?.workProjectId == null ||
+      bot.workThreadId !== threadId ||
+      turn?.threadId !== threadId ||
+      (expectedRunId !== undefined && turn.runId !== expectedRunId)
+    )
+      return false;
+
+    const input = {
+      projectId: ProjectId.make(bot.workProjectId),
+      threadId: ThreadId.make(threadId),
+    };
+    const read = (runId: string) =>
+      threads
+        .getProjectThreadRecords(input, ["runs"], {
+          runIds: [RunId.make(runId)],
+          includeRestartContinuations: true,
+        })
+        .pipe(
+          Effect.catchTags({
+            ThreadManagementThreadNotFoundError: () => Effect.succeed({ runs: [] }),
+          }),
+          Effect.catch((cause) =>
+            isOrchestratorProjectionError(cause.cause) &&
+            isProjectionThreadNotFound(cause.cause.cause)
+              ? Effect.succeed({ runs: [] })
+              : Effect.logWarning("Could not read the bot work turn", {
+                  botId,
+                  threadId,
+                  runId,
+                  cause,
+                }).pipe(Effect.as(null)),
+          ),
+        );
+    const resolve = (runs: ReadonlyArray<OrchestrationV2Run>, runId: string) => {
+      const source = runs.find((run) => run.id === runId);
+      return source && latestRestartContinuation(runs, source);
+    };
+    const readEnding = (runId: RunId) =>
+      threads
+        .getProjectThreadRecords(input, ["turnItems"], {
+          turnItemRunId: runId,
+          turnItemTypes: ["error", "system_notice", "run_interrupt_request"],
+        })
+        .pipe(
+          Effect.map((records) => records.turnItems),
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not read the bot work turn ending", {
+              botId,
+              threadId,
+              runId,
+              cause,
+            }).pipe(Effect.as(null)),
+          ),
+        );
+    const wasInterrupted = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+      items.some((item) => item.type === "run_interrupt_request" && item.status === "completed");
+    let activeRunId = turn.runId;
+    retryRunId = activeRunId;
+    for (;;) {
+      const records = stoppedRun === undefined ? yield* read(activeRunId) : { runs: [] };
+      if (records === null) {
+        yield* schedule(activeRunId);
+        return false;
+      }
+      const run = stoppedRun ?? resolve(records.runs, activeRunId);
+      if (run !== undefined && activeRunId !== run.id) {
+        if (!(yield* store.rebindTurnRun(botId, activeRunId, run.id))) return false;
+        activeRunId = run.id;
+        retryRunId = activeRunId;
+        yield* cancelContinuationWait(runtime, botId);
+        runtime.publish(botId, "chat");
+      }
+      if (run !== undefined && !isTerminalRunStatus(run.status)) return false;
+      const status = run?.status ?? "failed";
+      let items = run === undefined || stoppedRun !== undefined ? [] : yield* readEnding(run.id);
+      if (items === null) {
+        yield* schedule(activeRunId);
+        return false;
+      }
+      if (run !== undefined && stoppedRun === undefined && !wasInterrupted(items)) {
+        const blocked = yield* threads.restartContinuationBlocksSettlement(run).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not check the bot restart continuation", {
+              botId,
+              threadId,
+              cause,
+            }).pipe(Effect.as(null)),
+          ),
+        );
+        if (blocked === null || blocked) {
+          yield* schedule(activeRunId, blocked ? run : undefined);
+          return false;
+        }
+        // The successor can commit just before the outbox settles.
+        const verified = yield* read(run.id);
+        if (verified === null) {
+          yield* schedule(activeRunId);
+          return false;
+        }
+        if (resolve(verified.runs, run.id)?.id !== run.id) continue;
+        yield* cancelContinuationWait(runtime, botId);
+        // Stop may have cleared the retry window after the first read of the ending.
+        items = yield* readEnding(run.id);
+        if (items === null) {
+          yield* schedule(activeRunId);
+          return false;
+        }
+      } else {
+        yield* cancelContinuationWait(runtime, botId);
+      }
+      const interrupted = stoppedRun !== undefined || wasInterrupted(items);
+      const recovery =
+        run === undefined
+          ? undefined
+          : items.find(
+              (item) =>
+                item.id ===
+                  derive.runSignalTurnItem({ runId: run.id, signal: "server-recovery" }) &&
+                item.type === "system_notice",
+            );
+      const reason =
+        recovery?.title === "Server restarted"
+          ? "server-restart"
+          : recovery?.title === "Server shut down"
+            ? "server-shutdown"
+            : undefined;
+      const failure =
+        status === "failed" && !interrupted ? latestRootProviderFailure(run ?? null, items) : null;
+      const detail =
+        failure === null
+          ? undefined
+          : makeProviderFailure({
+              message: failure.message
+                .split(/\r?\n\s+at\s/u)[0]
+                ?.replace(/\s+/gu, " ")
+                .trim(),
+            }).message.slice(0, 300);
+      const endStatus = interrupted ? "interrupted" : status;
+      yield* finishRunLocked(
+        bot,
+        { ...turn, runId: activeRunId },
+        endStatus,
+        turnEndedPost(endStatus, turn.said, interrupted ? undefined : reason, detail),
+        run !== undefined,
+      );
+      return true;
+    }
+  }).pipe(
+    Effect.catchTags({
+      BotStoreError: Effect.fnUntraced(function* (cause: BotStoreError) {
+        if (stoppedRun !== undefined || retryRunId === undefined) return yield* cause;
+        yield* Effect.logWarning("Could not read or settle a bot work turn", {
+          botId,
+          threadId,
+          runId: retryRunId,
+          cause,
+        });
+        yield* schedule(retryRunId);
+        return false;
+      }),
+    }),
+  );
+});
+
+const reconcileActiveTurn = Effect.fn("ForkBot.reconcileActiveTurn")(function* (
+  botId: string,
+  threadId: string,
+  expectedRunId?: string,
+  retryDelay?: number,
+) {
+  const runtime = yield* BotRuntime;
+  const ended = yield* runtime.turnLock.withPermit(
+    reconcileTurnLocked(botId, threadId, expectedRunId, undefined, retryDelay),
+  );
+  if (ended) {
+    runtime.publish(botId, "chat");
+    yield* wake(botId);
+  }
+});
+
+const reconcile = Effect.fn("ForkBot.reconcile")(function* () {
+  const runtime = yield* BotRuntime;
   const store = runtime.existingStore();
   if (store === null) return;
   for (const turn of yield* store.listTurns()) {
-    const bot = yield* store.getBot(turn.botId);
-    if (bot?.workProjectId == null) continue;
-    const records = yield* threads
-      .getProjectThreadRecords(
-        { projectId: ProjectId.make(bot.workProjectId), threadId: ThreadId.make(turn.threadId) },
-        ["runs"],
-        { runIds: [RunId.make(turn.runId)] },
-      )
-      .pipe(Effect.orElseSucceed(() => null));
-    const run = records?.runs.find((candidate) => candidate.id === turn.runId);
-    // A run that is gone, with its thread, will never end on its own.
-    if (run === undefined) yield* finishRun(bot.id, turn.runId, "failed");
-    else if (isTerminalRunStatus(run.status)) yield* finishRun(bot.id, run.id, run.status);
+    yield* reconcileActiveTurn(turn.botId, turn.threadId, turn.runId).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not reconcile a bot work turn", {
+          botId: turn.botId,
+          threadId: turn.threadId,
+          runId: turn.runId,
+          cause,
+        }),
+      ),
+    );
   }
   yield* requestMemory();
   for (const bot of yield* store.listBots()) yield* wake(bot.id);
@@ -1992,6 +2419,7 @@ const makeCore = Effect.gen(function* () {
       replyOf: bind(replyOf),
       withShown: bind(withShown),
       finishRun: bind(finishRun),
+      reconcileActiveTurn: bind(reconcileActiveTurn),
       notify: bind(notify),
       fireDueRoutines: bind(fireDueRoutines),
       runRoutineNow: bind(runRoutineNow),

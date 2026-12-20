@@ -529,6 +529,9 @@ export interface OrchestratorV2Shape {
     { readonly run: OrchestrationV2Run; readonly dispatch?: OrchestratorV2DispatchResult },
     OrchestratorV2Error
   >;
+  readonly restartContinuationBlocksSettlement: (
+    run: OrchestrationV2Run,
+  ) => Effect.Effect<boolean, OrchestratorProjectionError>;
   readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
@@ -20209,6 +20212,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cancelDelegatedTask,
     delegatedTaskResultPending,
     interruptRunFollowingRestart,
+    restartContinuationBlocksSettlement: Effect.fn(
+      "OrchestratorV2.restartContinuationBlocksSettlement",
+    )((run: OrchestrationV2Run) =>
+      restartBlocksAutoSettlement(run).pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: run.threadId, cause }),
+        ),
+      ),
+    ),
     restartContinuationPending: Effect.fn("OrchestratorV2.restartContinuationPending")(
       function (run) {
         return awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));

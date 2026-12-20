@@ -28,6 +28,105 @@ const legacy = `
   PRAGMA user_version = 1;
 `;
 
+it.effect(
+  "treats exact legacy neutral endings like events in both unread counts and summaries",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* BotStore.make(":memory:");
+      yield* store.createBot(
+        { id: "bot", name: "Bot", modelSelection: MODEL, createdAt: AT },
+        "auto",
+      );
+      yield* store.addChat({
+        id: "reply",
+        botId: "bot",
+        role: "bot",
+        text: "Reply",
+        createdAt: AT,
+      });
+      for (const [index, text] of [
+        "The turn ended: cancelled.",
+        "The turn ended: interrupted.",
+        "The turn ended: rolled back.",
+      ].entries()) {
+        yield* store.addChat({
+          id: `old-${index}`,
+          botId: "bot",
+          role: "error",
+          text,
+          createdAt: AT,
+        });
+      }
+      expect(yield* store.unseenCount("bot")).toBe(1);
+      expect(yield* store.listBotSummaries()).toMatchObject([{ unread: 1, last: { id: "reply" } }]);
+      expect((yield* store.recentChat("bot", 10)).at(-1)?.role).toBe("error");
+      yield* store.addChat({
+        id: "error",
+        botId: "bot",
+        role: "error",
+        text: "The turn ended: interrupted. More information.",
+        createdAt: AT,
+      });
+      expect(yield* store.unseenCount("bot")).toBe(2);
+      expect(yield* store.listBotSummaries()).toMatchObject([{ unread: 2, last: { id: "error" } }]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("rebinds a mixed turn with its original metadata, routine claim, and CLI render", () =>
+  Effect.gen(function* () {
+    const store = yield* BotStore.make(":memory:");
+    yield* store.createBot(
+      { id: "bot", name: "Bot", modelSelection: MODEL, createdAt: AT },
+      "auto",
+    );
+    const botId = "bot";
+    const user = { id: "user", botId, role: "user", text: "Start.", createdAt: AT } as const;
+    const routine = {
+      id: "routine",
+      botId,
+      role: "event",
+      text: 'Routine "Check" triggered',
+      createdAt: AT,
+    } as const;
+    yield* store.addChat(user);
+    yield* store.enqueue(botId, "Check", true, AT, { chat: routine, routineId: 1 });
+    const [event] = yield* store.queued(botId);
+    yield* store.startTurn(
+      { botId, runId: "a", threadId: "thread", startedAt: AT },
+      [user.id],
+      [event!.id],
+    );
+    yield* store.markSaid(botId);
+    const page = { attachmentId: "page", title: "CLI chart", height: 480 };
+    yield* store.registerRenders(botId, "a", [page], AT);
+    expect(yield* store.rebindTurnRun(botId, "a", "b")).toBe(true);
+    expect(yield* store.rebindTurnRun(botId, "a", "wrong")).toBe(false);
+    expect(yield* store.rebindTurnRun(botId, "b", "c")).toBe(true);
+    expect(yield* store.getTurn(botId)).toEqual({
+      botId,
+      runId: "c",
+      threadId: "thread",
+      startedAt: AT,
+      answersUser: true,
+      said: true,
+    });
+    expect((yield* store.recentChat(botId, 10)).map(({ turnRunId }) => turnRunId)).toEqual([
+      "c",
+      "c",
+    ]);
+    expect(yield* store.pendingRenders(botId, "a")).toEqual([]);
+    expect(yield* store.pendingRenders(botId, "b")).toEqual([]);
+    expect(yield* store.pendingRenders(botId, "c")).toEqual([page]);
+    expect(yield* store.queued(botId)).toEqual([]);
+    expect(yield* store.turnRoutineMessageIdForRoutine(botId, "c", 1)).toBe(routine.id);
+    expect(yield* store.endTurn(botId, "c", [], AT, true)).toMatchObject({ renders: ["page"] });
+    expect(yield* store.queued(botId)).toMatchObject([
+      { id: event!.id, text: "Check", wakes: false },
+    ]);
+    expect(yield* store.getTurn(botId)).toBeNull();
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 const filePath = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;

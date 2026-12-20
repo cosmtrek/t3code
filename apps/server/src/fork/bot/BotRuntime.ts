@@ -66,6 +66,15 @@ export class BotRuntime extends Context.Service<
     /** Opens once a bot exists; event following waits on it. */
     readonly active: Latch.Latch;
     /** Starting and ending turns, one at a time, so a bot never runs two. */
+    readonly continuationScope: Scope.Scope;
+    readonly continuationWaits: Map<
+      string,
+      {
+        readonly runId: string;
+        readonly kind: "continuation" | "backoff";
+        readonly fiber: Fiber.Fiber<void>;
+      }
+    >;
     readonly turnLock: Semaphore.Semaphore;
     /** Keeps ownership and earlier-thread context in the same order for concurrent starts. */
     readonly threadStartLock: Semaphore.Semaphore;
@@ -260,6 +269,8 @@ const make = Effect.gen(function* () {
         : getStore.pipe(Effect.forkIn(scope), Effect.flatMap(Fiber.join)),
     ),
     active,
+    continuationScope: scope,
+    continuationWaits: new Map(),
     turnLock,
     threadStartLock,
     memoryLock,

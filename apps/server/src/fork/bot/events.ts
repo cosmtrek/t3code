@@ -393,8 +393,13 @@ export const followThreads = Effect.fn("ForkBot.followThreads")(function* <E, R>
         const shown = runtime.activity.get(workBot)?.key;
         yield* showActivity(workBot, event.threadId, activityLine(event.payload, shown));
       }
-      if (event.type === "run.updated" && isTerminalRunStatus(event.payload.status)) {
-        yield* bots.finishRun(workBot, event.payload.id, event.payload.status);
+      if (
+        ((event.type === "run.created" || event.type === "run.updated") &&
+          (isTerminalRunStatus(event.payload.status) ||
+            event.payload.restartContinuationOfRunId !== undefined)) ||
+        (event.type === "turn-item.updated" && event.payload.type === "run_interrupt_request")
+      ) {
+        yield* bots.reconcileActiveTurn(workBot, event.threadId);
       }
       // The turn cannot go on until someone answers in the work thread, and only the user can.
       if (

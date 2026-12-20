@@ -23,6 +23,7 @@ import type {
 } from "@t3tools/fork-client/bots";
 import {
   botFailureLabel,
+  hasExpandableText,
   botFailureTime,
   botRoutineNote,
   groupBotChat,
@@ -750,17 +751,10 @@ function ChatRow({
   }
   if (row.kind === "failure") {
     return (
-      <BotCard
-        icon={
-          <SymbolView
-            name="exclamationmark.circle"
-            size={13}
-            tintColorClassName="accent-danger-foreground"
-          />
-        }
-        title={botFailureLabel(row.text, row.count)}
+      <BotEndingCard
+        row={row}
+        viewThread={viewThread}
         meta={botFailureTime(row.start, row.end, chatTime, minuteTime)}
-        headerActions={viewThread}
       />
     );
   }
@@ -1164,5 +1158,59 @@ function ApprovalDock(props: {
         ) : null}
       </BotCard>
     </View>
+  );
+}
+
+function BotEndingCard({
+  row,
+  viewThread,
+  meta,
+}: {
+  readonly row: Extract<BotChatRow, { kind: "failure" }>;
+  readonly viewThread: React.ReactNode;
+  readonly meta: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const title = botFailureLabel(row.label, row.count);
+  const expandable = hasExpandableText(title, row.detail);
+  const expanded = expandable && open;
+  const icon = {
+    error: "exclamationmark.circle",
+    restart: "arrow.clockwise",
+    stop: "stop.fill",
+    undo: "arrow.uturn.backward",
+  } as const;
+  return (
+    <BotCard
+      icon={
+        <SymbolView
+          name={icon[row.icon]}
+          size={13}
+          tintColorClassName={
+            row.tone === "error" ? "accent-danger-foreground" : "accent-icon-muted"
+          }
+        />
+      }
+      title={title}
+      wrapTitle={expanded}
+      meta={meta}
+      headerActions={
+        <>
+          {expandable ? (
+            <BotCardAction
+              icon={open ? "chevron.up" : "chevron.down"}
+              expanded={open}
+              accessibilityLabel={open ? "Hide details" : "Show details"}
+              onPress={() => setOpen(!open)}
+            />
+          ) : null}
+          {viewThread}
+        </>
+      }
+    >
+      {expanded && row.detail !== undefined ? (
+        <Text className="text-xs text-foreground">{row.detail}</Text>
+      ) : null}
+    </BotCard>
   );
 }

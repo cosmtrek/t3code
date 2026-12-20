@@ -1,3 +1,4 @@
+import { ServerRuntimeStartup } from "../serverRuntimeStartup.ts";
 /**
  * Everything this fork adds to the server, merged into one layer so `server.ts` carries a single
  * line for it. See "Inbox seams" in FORK.md.
@@ -46,8 +47,10 @@ const botsLayer = Layer.effectDiscard(
     const threads = yield* ThreadManagementService;
     const runtime = yield* BotRuntime.BotRuntime;
     const bots = yield* Bots.BotOperations;
-    // Nothing runs until a bot exists.
-    yield* runtime.active.await.pipe(
+    const startup = yield* ServerRuntimeStartup;
+    // Nothing runs until a bot exists and restart recovery has installed its continuations.
+    yield* startup.awaitCommandReady.pipe(
+      Effect.andThen(runtime.active.await),
       Effect.andThen(
         // Follow first, then catch up, so a run that ends in between is not missed.
         Effect.all(

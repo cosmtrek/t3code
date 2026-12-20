@@ -938,6 +938,11 @@ export class BotStore extends Context.Service<
     readonly listTurns: (
       ...args: Parameters<BotDatabase["listTurns"]>
     ) => Effect.Effect<ReturnType<BotDatabase["listTurns"]>, BotStoreError>;
+    readonly rebindTurnRun: (
+      botId: string,
+      from: string,
+      to: string,
+    ) => Effect.Effect<boolean, BotStoreError>;
     readonly startTurn: (
       ...args: Parameters<BotDatabase["startTurn"]>
     ) => Effect.Effect<ReturnType<BotDatabase["startTurn"]>, BotStoreError>;
@@ -1103,6 +1108,10 @@ export class BotStore extends Context.Service<
     readonly close: () => Effect.Effect<void, BotStoreError>;
   }
 >()("t3/fork/bot/store/BotStore") {}
+
+const legacyNeutralEnd = `c.role = 'error' AND c.event IS NULL AND c.text IN (
+  'The turn ended: cancelled.', 'The turn ended: interrupted.', 'The turn ended: rolled back.'
+)`;
 
 class BotDatabase {
   private readonly db: NodeSqlite.DatabaseSync;
@@ -1311,10 +1320,10 @@ class BotDatabase {
                 b.memory_thread_id,
                 COALESCE(q.total, 0) AS questions,
                 (SELECT COUNT(*) FROM chat c
-                  WHERE c.bot_id = b.id AND c.seq > b.seen_seq AND c.role IN ('bot', 'error')) AS unread
+                  WHERE c.bot_id = b.id AND c.seq > b.seen_seq AND c.role IN ('bot', 'error') AND NOT (${legacyNeutralEnd})) AS unread
            FROM bots b
            LEFT JOIN chat last ON last.id = (SELECT c.id FROM chat c
-             WHERE c.bot_id = b.id AND c.role != 'event' ORDER BY c.seq DESC LIMIT 1)
+             WHERE c.bot_id = b.id AND c.role != 'event' AND NOT (${legacyNeutralEnd}) ORDER BY c.seq DESC LIMIT 1)
            LEFT JOIN (SELECT bot_id, COUNT(*) AS total FROM questions
              WHERE status = 'open' GROUP BY bot_id) q ON q.bot_id = b.id
           ORDER BY b.sort_index NULLS LAST, b.created_at`,
@@ -1722,7 +1731,7 @@ class BotDatabase {
       (
         this.db
           .prepare(
-            "SELECT COUNT(*) AS n FROM chat WHERE bot_id = ? AND role IN ('bot', 'error') AND seq > (SELECT seen_seq FROM bots WHERE id = ?)",
+            `SELECT COUNT(*) AS n FROM chat c WHERE bot_id = ? AND role IN ('bot', 'error') AND NOT (${legacyNeutralEnd}) AND seq > (SELECT seen_seq FROM bots WHERE id = ?)`,
           )
           .get(botId, botId) as Row
       ).n,
@@ -1785,6 +1794,25 @@ class BotDatabase {
 
   listTurns(): ReadonlyArray<Turn> {
     return (this.db.prepare("SELECT * FROM turns").all() as Row[]).map(toTurn);
+  }
+
+  rebindTurnRun(botId: string, from: string, to: string) {
+    return this.transaction(() => {
+      const result = this.db
+        .prepare("UPDATE turns SET run_id = ? WHERE bot_id = ? AND run_id = ?")
+        .run(to, botId, from);
+      if (Number(result.changes) === 0) return false;
+      this.db
+        .prepare("UPDATE chat SET turn_run_id = ? WHERE bot_id = ? AND turn_run_id = ?")
+        .run(to, botId, from);
+      this.db
+        .prepare("UPDATE queue SET taken_by = ? WHERE bot_id = ? AND taken_by = ?")
+        .run(to, botId, from);
+      this.db
+        .prepare("UPDATE bot_renders SET run_id = ? WHERE bot_id = ? AND run_id = ?")
+        .run(to, botId, from);
+      return true;
+    });
   }
 
   /**
@@ -3137,6 +3165,14 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
         try: () => database.listTurns(...args),
         catch: (cause) => new BotStoreError({ operation: "listTurns", path: filePath, cause }),
       }),
+    ),
+    rebindTurnRun: Effect.fn("BotStore.rebindTurnRun")(
+      (...args: Parameters<BotDatabase["rebindTurnRun"]>) =>
+        Effect.try({
+          try: () => database.rebindTurnRun(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "rebindTurnRun", path: filePath, cause }),
+        }),
     ),
     startTurn: Effect.fn("BotStore.startTurn")((...args: Parameters<BotDatabase["startTurn"]>) =>
       Effect.try({

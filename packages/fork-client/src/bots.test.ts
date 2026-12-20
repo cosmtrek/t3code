@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   botAttention,
   botFailureLabel,
+  hasExpandableText,
   botFailureTime,
   botWorkspaceThreadState,
   botMemoryEntryName,
@@ -520,7 +521,7 @@ describe("withPendingMessages", () => {
   });
 });
 
-it("groups all errors and folds only consecutive errors with the same text", () => {
+it("groups turn endings and folds only consecutive matching cards", () => {
   const messages: BotChatMessage[] = [
     "The turn ended: failed.",
     "The turn ended: failed.",
@@ -547,21 +548,71 @@ it("groups all errors and folds only consecutive errors with the same text", () 
     ].map(([first, last]) => ({
       kind: "failure",
       id: messages[first!]!.id,
-      text: messages[first!]!.text,
+      label:
+        first === 0 || first === 4
+          ? "Turn failed"
+          : first === 6
+            ? "Turn interrupted"
+            : messages[first!]!.text,
+      tone: first === 6 ? "muted" : "error",
+      icon: first === 6 ? "stop" : "error",
       start: messages[first!]!.createdAt,
       end: messages[last!]!.createdAt,
       count: last! - first! + 1,
     })),
   );
-  expect(rows.map((row) => row.kind === "failure" && botFailureLabel(row.text, row.count))).toEqual(
-    [
-      "Turn failed ×2",
-      "Could not start the turn. ×2",
-      "Turn failed",
-      "The turn ended without a reply.",
-      "The turn ended: interrupted.",
-    ],
-  );
+  expect(
+    rows.map((row) => row.kind === "failure" && botFailureLabel(row.label, row.count)),
+  ).toEqual([
+    "Turn failed ×2",
+    "Could not start the turn. ×2",
+    "Turn failed",
+    "The turn ended without a reply.",
+    "Turn interrupted",
+  ]);
+});
+
+it("offers ending card disclosure only for details or a long title", () => {
+  expect(hasExpandableText("Turn cancelled", undefined)).toBe(false);
+  expect(hasExpandableText("Turn failed", undefined)).toBe(false);
+  expect(hasExpandableText("Interrupted by server restart", undefined)).toBe(false);
+  expect(hasExpandableText("Turn failed", "Provider disconnected")).toBe(true);
+  expect(hasExpandableText("x".repeat(48), undefined)).toBe(false);
+  expect(hasExpandableText("x".repeat(49), undefined)).toBe(true);
+});
+
+it("normalizes structured endings and keeps different failure details in separate rows", () => {
+  const make = (id: string, detail: string): BotChatMessage => ({
+    id,
+    text: "Turn failed",
+    role: "error",
+    createdAt: `2026-12-20T10:0${id}:00Z`,
+    turnRunId: "run",
+    event: { kind: "turn-ended", status: "failed", detail },
+  });
+  const a = make("1", "Timeout");
+  const b = make("2", "Timeout");
+  const c = make("3", "Disconnected");
+  const restart: BotChatMessage = {
+    ...make("4", ""),
+    role: "event",
+    text: "Interrupted by server restart",
+    event: { kind: "turn-ended", status: "cancelled", reason: "server-restart", replied: true },
+  };
+  expect(groupBotChat([b, c, restart], "last")[0]).toMatchObject({ id: b.id, count: 1 });
+  expect(groupBotChat([a, b, c, restart], "last")).toMatchObject([
+    {
+      id: b.id,
+      count: 2,
+      label: "Turn failed",
+      tone: "error",
+      detail: "Timeout",
+      start: a.createdAt,
+      end: b.createdAt,
+    },
+    { id: c.id, count: 1, detail: "Disconnected" },
+    { id: restart.id, tone: "muted", icon: "restart", label: "Interrupted by server restart" },
+  ]);
 });
 
 it("shows a routine run as one row and folds back-to-back quiet runs", () => {
@@ -662,7 +713,9 @@ it("shows a routine run as one row and folds back-to-back quiet runs", () => {
     {
       kind: "failure",
       id: failed.id,
-      text: failed.text,
+      label: failed.text,
+      tone: "error",
+      icon: "error",
       count: 1,
       start: failed.createdAt,
       end: failed.createdAt,
