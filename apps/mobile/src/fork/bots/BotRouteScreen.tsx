@@ -93,6 +93,7 @@ import { botFileLink } from "./botFileLink";
 import { BotMessageAttachments } from "./BotMessageAttachments";
 import { activateBotRender, emptyBotRenderPool, updateBotRenderPool } from "./botRenderPool";
 import { BotMessageRenders } from "./BotMessageRenders";
+import { ClampedRoutineReports } from "./ClampedRoutineReports";
 import { useBotThreadLinkStatus } from "./useBotThreadLinkStatus";
 import { botStep } from "./botStep";
 import { BotStepIcon } from "./BotStepIcon";
@@ -622,6 +623,7 @@ function useMarkSeen(
 }
 
 type BotReplyProps = {
+  readonly textFirst?: boolean;
   readonly message: ShownBotMessage;
   readonly activeRenders: ReadonlySet<string>;
   readonly onActivateRender: (key: string) => void;
@@ -638,44 +640,6 @@ type ChatLineProps = BotReplyProps & {
   readonly onRetry: ((entry: PendingBotMessage) => void) | undefined;
   readonly onCancel: ((message: ShownBotMessage) => void) | undefined;
 };
-
-const ROUTINE_REPORT_CLAMP_HEIGHT = 176;
-
-function ClampedRoutineReports({ children }: { readonly children: React.ReactNode }) {
-  const [expanded, setExpanded] = useState(false);
-  const [height, setHeight] = useState(0);
-  const canCollapse = height > ROUTINE_REPORT_CLAMP_HEIGHT;
-  const collapsed = canCollapse && !expanded;
-  return (
-    <View className="gap-1.5">
-      <View
-        style={
-          collapsed ? { maxHeight: ROUTINE_REPORT_CLAMP_HEIGHT, overflow: "hidden" } : undefined
-        }
-      >
-        <View
-          onLayout={(event) => {
-            if (!collapsed) setHeight(event.nativeEvent.layout.height);
-          }}
-        >
-          {children}
-        </View>
-      </View>
-      {canCollapse ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          onPress={() => setExpanded(!expanded)}
-          className="min-h-8 items-center justify-center self-center active:opacity-70"
-        >
-          <Text className="text-xs text-foreground-muted">
-            {expanded ? "Show less" : "Show more"}
-          </Text>
-        </Pressable>
-      ) : null}
-    </View>
-  );
-}
 
 function ChatRow({
   row,
@@ -741,7 +705,7 @@ function ChatRow({
           <ClampedRoutineReports>
             <View className="gap-3">
               {row.reports.map((report) => (
-                <BotReply key={report.id} {...lineProps} message={report} />
+                <BotReply key={report.id} {...lineProps} message={report} textFirst />
               ))}
             </View>
           </ClampedRoutineReports>
@@ -874,31 +838,35 @@ function BotReply(props: BotReplyProps) {
   const { message } = props;
   const renders = message.renders ?? [];
   if (message.text === "" && renders.length === 0) return null;
+  const pages =
+    renders.length > 0 ? (
+      <BotMessageRenders
+        environmentId={props.environmentId}
+        workThreadId={props.workThreadId === null ? undefined : ThreadId.make(props.workThreadId)}
+        renders={renders}
+        messageId={message.id}
+        activeRenders={props.activeRenders}
+        onActivate={props.onActivateRender}
+      />
+    ) : null;
+  const markdown =
+    message.text !== "" ? (
+      <BotAssistantMarkdown
+        markdown={message.text}
+        messageId={message.id}
+        environmentId={props.environmentId}
+        botId={props.botId}
+        workThreadId={props.workThreadId}
+        workspacePath={props.workspacePath}
+        onLinkPress={props.onLinkPress}
+        onPressPreview={props.onPressPreview}
+        onCite={props.onCite}
+      />
+    ) : null;
   return (
     <View className="gap-3">
-      {renders.length > 0 ? (
-        <BotMessageRenders
-          environmentId={props.environmentId}
-          workThreadId={props.workThreadId === null ? undefined : ThreadId.make(props.workThreadId)}
-          renders={renders}
-          messageId={message.id}
-          activeRenders={props.activeRenders}
-          onActivate={props.onActivateRender}
-        />
-      ) : null}
-      {message.text !== "" ? (
-        <BotAssistantMarkdown
-          markdown={message.text}
-          messageId={message.id}
-          environmentId={props.environmentId}
-          botId={props.botId}
-          workThreadId={props.workThreadId}
-          workspacePath={props.workspacePath}
-          onLinkPress={props.onLinkPress}
-          onPressPreview={props.onPressPreview}
-          onCite={props.onCite}
-        />
-      ) : null}
+      {props.textFirst ? markdown : pages}
+      {props.textFirst ? pages : markdown}
     </View>
   );
 }

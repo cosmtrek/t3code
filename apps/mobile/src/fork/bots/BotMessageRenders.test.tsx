@@ -1,7 +1,7 @@
 import * as NodeVM from "node:vm";
 import { CONTENT_HEIGHT_SCRIPT } from "../../features/threads/htmlRenderContentHeight";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -14,6 +14,7 @@ import {
 } from "./botRenderPool";
 import type { BotChatMessage } from "@t3tools/fork-client/bots";
 import { BotMessageRenders } from "./BotMessageRenders";
+import { ClampedRoutineReports } from "./ClampedRoutineReports";
 
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
 vi.mock("../../components/ui/AppText", () => ({
@@ -28,11 +29,15 @@ vi.mock("react-native", () => ({
   ),
   View: (props: {
     children?: ReactNode;
-    onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void;
+    onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+    style?: CSSProperties;
   }) => (
     <div
       data-testid="frame"
-      onClick={() => props.onLayout?.({ nativeEvent: { layout: { width: 320 } } })}
+      style={props.style}
+      onClick={(event) =>
+        props.onLayout?.({ nativeEvent: { layout: { width: 320, height: event.detail } } })
+      }
     >
       {props.children}
     </div>
@@ -168,4 +173,33 @@ it("reports the HTML layout box including margins, shrinks, and filters one-pixe
       params: { height },
     })),
   );
+});
+
+it("updates the routine disclosure when a render resizes while the report is collapsed", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _restoreGlobals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _unmount = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() => root.render(<ClampedRoutineReports>Routine report</ClampedRoutineReports>));
+
+  const content = container.querySelector<HTMLElement>(
+    "[data-testid=frame] [data-testid=frame] [data-testid=frame]",
+  )!;
+  const clip = content.parentElement!;
+  const measure = (height: number) =>
+    act(() => content.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: height })));
+
+  measure(480);
+  expect(clip.style.overflow).toBe("scroll");
+  expect(container.querySelector("button")?.textContent).toBe("Show more");
+
+  measure(80);
+  expect(container.querySelector("button")).toBeNull();
+  expect(clip.style.maxHeight).toBe("");
+
+  measure(260);
+  act(() => container.querySelector("button")!.click());
+  expect(container.querySelector("button")?.textContent).toBe("Show less");
+  expect(clip.style.maxHeight).toBe("");
 });

@@ -2537,7 +2537,7 @@ describe("bot turns", () => {
     ),
   );
 
-  it.effect("shows a routine run by hand in the chat above the bot's reply", () =>
+  it.effect("isolates a routine wake and leaves unrelated events for the next user turn", () =>
     withHarness((h) =>
       Effect.gen(function* () {
         const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
@@ -2548,16 +2548,38 @@ describe("bot turns", () => {
           schedule: { type: "daily", time: "09:00" },
           nextDueAt: null,
         });
+        yield* h.bot.setPaused({ botId, paused: true });
+        yield* store.enqueue(botId, "An unrelated worker completed", false, "t0");
         yield* h.bot.runRoutineNow({ botId, routineId });
+        const [unrelated, trigger] = yield* store.queued(botId);
+        yield* store.enqueue(botId, "Earlier firing result", false, "t0", {
+          messageId: "earlier-firing",
+          routineId,
+        });
+        yield* store.enqueue(botId, "Current firing result", false, "t0", {
+          messageId: trigger!.routineMessageId!,
+          routineId,
+        });
+        const earlier = (yield* store.queued(botId))[2]!;
+        yield* h.bot.setPaused({ botId, paused: false });
         expect(h.packets[0]).toContain(
           'The user ran routine 1 "PR check" by hand: run it now, even if it already ran today. Check open PRs.',
         );
+        expect(h.packets[0]).toContain("Current firing result");
+        expect(h.packets[0]).not.toContain("An unrelated worker completed");
+        expect(h.packets[0]).not.toContain("Earlier firing result");
+        expect(yield* store.queued(botId)).toEqual([unrelated, earlier]);
         expect(yield* chatOf(h, botId)).toEqual([["event", 'Routine "PR check" run by hand']]);
         yield* endRun(h, botId, 0, "Two PRs wait for review.");
         expect(yield* chatOf(h, botId)).toEqual([
           ["event", 'Routine "PR check" run by hand'],
           ["bot", "Two PRs wait for review."],
         ]);
+        expect(yield* store.queued(botId)).toEqual([unrelated, earlier]);
+        yield* h.sendAndDrain({ botId, text: "What else happened?" });
+        expect(h.packets[1]).toContain("An unrelated worker completed");
+        expect(h.packets[1]).toContain("Earlier firing result");
+        expect(yield* store.queued(botId)).toEqual([]);
       }),
     ),
   );
@@ -3150,8 +3172,7 @@ describe("bot turns", () => {
           expect(yield* store.getThread(activeWorker.threadId)).toEqual(beforeHandback);
           expect(h.runs).toHaveLength(sentBeforeHandback);
 
-          // R6: A failed non-routine waking event replayed alongside a routine wakeup still keeps
-          // the reply in main chat even though `wakes` was cleared to 0 on retry.
+          // R6: A failed item event waits for a non-routine turn after its wake flag is cleared.
           yield* store.addThread({
             threadId: "item-retry-worker",
             botId,
@@ -3171,17 +3192,29 @@ describe("bot turns", () => {
           yield* h.bot.finishRun(botId, failedItemTurn, "failed");
 
           yield* h.bot.runRoutineNow({ botId, routineId: routineB });
-          const retriedMixedRun = h.runs.at(-1)!.runId;
-          h.replies.set(retriedMixedRun, "Handled retried item and Routine B.");
-          yield* h.bot.finishRun(botId, retriedMixedRun, "completed");
+          const routineOnlyRun = h.runs.at(-1)!.runId;
+          expect(h.packets.at(-1)).not.toContain("Item done.");
+          h.replies.set(routineOnlyRun, "Handled Routine B.");
+          yield* h.bot.finishRun(botId, routineOnlyRun, "completed");
           const finalChat = (yield* store.chatPage(botId, 50)).chat;
-          expect(finalChat.at(-1)).toMatchObject({
-            text: "Handled retried item and Routine B.",
-            routineMessageId: null,
-          });
           expect(groupBotChat(finalChat, "last").at(-1)).toMatchObject({
+            kind: "routine",
+            title: "Routine B",
+            reports: [{ text: "Handled Routine B." }],
+          });
+          expect(yield* store.queued(botId)).toMatchObject([
+            { text: expect.stringContaining("Item done."), wakes: false, routineMessageId: null },
+          ]);
+
+          yield* h.sendAndDrain({ botId, text: "How did the item go?" });
+          expect(h.packets.at(-1)).toContain("Item done.");
+          const itemRetryRun = h.runs.at(-1)!.runId;
+          h.replies.set(itemRetryRun, "The item is done.");
+          yield* h.bot.finishRun(botId, itemRetryRun, "completed");
+          const afterRetry = (yield* store.chatPage(botId, 50)).chat;
+          expect(groupBotChat(afterRetry, "last").at(-1)).toMatchObject({
             kind: "message",
-            message: { text: "Handled retried item and Routine B." },
+            message: { text: "The item is done." },
           });
 
           // R2: A reused routine thread whose run enters `held` (background tasks) and finishes on
@@ -3322,6 +3355,7 @@ describe("bot turns", () => {
         for (const [threadId, follow] of [
           ["t-attention", "attention"],
           ["t-now", "now"],
+          ["t-direct", "now"],
         ] as const) {
           yield* store.addThread({
             threadId,
@@ -3332,6 +3366,9 @@ describe("bot turns", () => {
             createdAt: "t0",
           });
           h.runtime.ownedThreads.set(threadId, botId);
+          h.pages.set(`${threadId}-run`, [
+            { attachmentId: createAttachmentId(threadId, "html")!, title: threadId, height: 480 },
+          ]);
         }
         const ended = (threadId: string, status: string) =>
           ({ type: "run.updated", threadId, payload: { id: `${threadId}-run`, status } }) as never;
@@ -3346,6 +3383,10 @@ describe("bot turns", () => {
         yield* followThreads(Stream.make(ended("t-now", "completed")));
         expect(h.runs).toHaveLength(1);
         expect(h.packets[0]).toContain("Thread t-attention completed. It left no message");
+        expect(h.packets[0]).toContain(
+          `Publish its page with \`${Bots.toolCommand(h.runtime, botId)} render --from-thread t-now --attachment`,
+        );
+        expect(h.packets[0]).not.toContain("render --from-thread t-attention");
         // Legacy replies still come along and prompt the bot to read the thread.
         expect(h.packets[0]).toContain(
           "Thread t-now completed. Its last message:\n  > Found it:\n  > the cache was stale.",
@@ -3357,6 +3398,18 @@ describe("bot turns", () => {
           { kind: "worker", text: "Found it:\nthe cache was stale.  " },
         ]);
         expect(yield* store.queued(botId)).toEqual([]);
+        yield* endRun(h, botId, 0, null);
+        h.userMessages.set("t-direct", [
+          {
+            runId: "t-direct-run",
+            text: "Draw the chart.",
+            createdBy: "user",
+            createdAt: DateTime.makeUnsafe(0),
+          },
+        ]);
+        yield* followThreads(Stream.make(ended("t-direct", "completed")));
+        expect(h.packets[1]).toContain("Draw the chart.");
+        expect(h.packets[1]).not.toContain("Publish its page with");
       }),
     ),
   );

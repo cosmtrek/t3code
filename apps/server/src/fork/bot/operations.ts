@@ -1183,7 +1183,18 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
       if (bot.paused || (yield* store.getTurn(botId)) !== null) return null;
       const waiting = yield* store.waitingMessages(botId);
       const queued = yield* store.queued(botId);
-      if (waiting.length === 0 && !queued.some((event) => event.wakes)) return null;
+      const wakingEvents = queued.filter((event) => event.wakes);
+      if (waiting.length === 0 && wakingEvents.length === 0) return null;
+      let turnEvents = queued;
+      if (waiting.length === 0 && wakingEvents.every((event) => event.routineMessageId !== null)) {
+        const wakingRoutineMessageIds = new Set(
+          wakingEvents.map((event) => event.routineMessageId),
+        );
+        turnEvents = queued.filter(
+          (event) =>
+            event.routineMessageId !== null && wakingRoutineMessageIds.has(event.routineMessageId),
+        );
+      }
       const now = yield* DateTime.nowInCurrentZone.pipe(DateTime.withCurrentZoneLocal);
       const today = localDay(now);
       const firstTurnToday = bot.lastTurnDay !== today;
@@ -1231,7 +1242,7 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
           recentChat: answered,
           newMessages: waiting,
           attachmentsDir,
-          events: queued.map((event) => event.text),
+          events: turnEvents.map((event) => event.text),
           now: DateTime.toDateUtc(now),
           firstTurnToday,
           connectors: yield* briefFor(bot),
@@ -1259,7 +1270,7 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
           startedAt: yield* nowIso,
         },
         waiting.map((message) => message.id),
-        queued.map((event) => event.id),
+        turnEvents.map((event) => event.id),
       );
       yield* store.setSeenPacket(botId, { model: bot.modelSelection, sections: packet.sections });
       yield* store.countTurn(botId, today);
