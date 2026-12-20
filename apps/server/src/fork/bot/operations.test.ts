@@ -1,3 +1,4 @@
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Option from "effect/Option";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
@@ -25,6 +26,7 @@ import {
   type ChatAttachment,
   type OrchestrationV2AppThread,
   type OrchestrationV2RunStatus,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import { groupBotChat, partitionBotWorkspace } from "@t3tools/fork-client/bots";
@@ -182,6 +184,17 @@ interface Harness {
   /** Runs and their assistant replies, as T3 would answer for them. */
   readonly runStatus: Map<string, OrchestrationV2RunStatus>;
   readonly replies: Map<string, string>;
+  readonly restartSources: Map<string, string>;
+  readonly restartBlocked: Set<string>;
+  readonly unavailableShownRuns: Set<string>;
+  checkRestart?: (runId: string) => Effect.Effect<boolean, OrchestratorProjectionError>;
+
+  readonly restartChecks: Map<string, Deferred.Deferred<void>>;
+  readonly restartOutbox: Map<string, Deferred.Deferred<void>>;
+  readonly endingItems: Map<string, ReadonlyArray<OrchestrationV2TurnItem>>;
+  readonly stopCalls: Array<boolean | undefined>;
+  stopResult?: { readonly id: string; readonly status: OrchestrationV2RunStatus };
+
   /** What each run showed with `html_render` (a page) or `send_to_user` (text), in order. */
   readonly pages: Map<
     string,
@@ -288,6 +301,8 @@ const harness = (
       existingStore: () => store,
       store: Effect.succeed(store),
       active: Latch.makeUnsafe(false),
+      continuationScope: deliveryScope,
+      continuationWaits: new Map(),
       turnLock: Semaphore.makeUnsafe(1),
       threadStartLock: Semaphore.makeUnsafe(1),
       memoryLock: Semaphore.makeUnsafe(1),
@@ -341,6 +356,14 @@ const harness = (
     const runs: Array<{ threadId: string; runId: string }> = [];
     const runStatus = new Map<string, OrchestrationV2RunStatus>();
     const replies = new Map<string, string>();
+    const restartSources: Harness["restartSources"] = new Map();
+    const unavailableShownRuns = new Set<string>();
+    const restartBlocked: Harness["restartBlocked"] = new Set();
+    const restartChecks: Harness["restartChecks"] = new Map();
+    const restartOutbox: Harness["restartOutbox"] = new Map();
+    const endingItems: Harness["endingItems"] = new Map();
+    const stopCalls: Harness["stopCalls"] = [];
+
     const pages: Harness["pages"] = new Map();
     const shells = new Map<string, Shell>();
     const userMessages = new Map<string, Array<UserMessage>>();
@@ -476,9 +499,29 @@ const harness = (
           shells.set(threadId, { ...shell, settledOverride: "settled" });
           return Effect.succeed({ sequence: 1 });
         },
-        interruptThread: ({ runId }) => {
+        restartContinuationBlocksSettlement: (run) =>
+          Effect.suspend(
+            () => h.checkRestart?.(run.id) ?? Effect.succeed(restartBlocked.has(run.id)),
+          ),
+        restartContinuationPending: (run) =>
+          Effect.sync(() => restartOutbox.has(run.id)).pipe(
+            Effect.tap(() => {
+              const checked = restartChecks.get(run.id);
+              return checked === undefined ? Effect.void : Deferred.succeed(checked, undefined);
+            }),
+          ),
+        awaitRestartContinuation: (run) =>
+          Effect.suspend(() => {
+            const done = restartOutbox.get(run.id);
+            return done === undefined ? Effect.void : Deferred.await(done);
+          }),
+        interruptThread: ({ runId, followRestart }) => {
+          stopCalls.push(followRestart);
           runStatus.set(runId!, "interrupted");
-          return Effect.succeed({ type: "interrupt_requested" } as never);
+          return Effect.succeed({
+            type: "interrupt_requested",
+            run: h.stopResult ?? { id: runId, status: "running" },
+          } as never);
         },
         waitForThread: ({ runId }) =>
           Effect.gen(function* () {
@@ -506,7 +549,9 @@ const harness = (
             providerThreads: [{ id: "pt", providerSessionId: "ps" }],
           } as never),
         getProjectThreadRecords: (input, _fields, filter) =>
-          unavailableThreadRecords.has(input.threadId)
+          unavailableThreadRecords.has(input.threadId) ||
+          (filter?.turnItemTypes?.includes("dynamic_tool") === true &&
+            unavailableShownRuns.has(filter.turnItemRunId ?? ""))
             ? Effect.fail(
                 new ThreadManagement.ThreadManagementProjectionLoadError({
                   ...input,
@@ -529,9 +574,11 @@ const harness = (
                         },
                       ]
                     : [],
-                  runs: (
-                    filter?.runIds ??
-                    runs.filter((run) => run.threadId === input.threadId).map((run) => run.runId)
+                  runs: (filter?.runIds === undefined
+                    ? runs.filter((run) => run.threadId === input.threadId).map((run) => run.runId)
+                    : filter.includeRestartContinuations === true
+                      ? [...new Set([...filter.runIds, ...restartSources.keys()])]
+                      : filter.runIds
                   ).flatMap((id) =>
                     runStatus.has(id)
                       ? [
@@ -539,6 +586,9 @@ const harness = (
                             id,
                             ordinal: runs.findIndex((run) => run.runId === id),
                             status: runStatus.get(id),
+                            restartContinuationOfRunId: restartSources.get(id),
+                            rootNodeId: "root",
+
                             userMessageId: runMessages.get(id),
                           },
                         ]
@@ -572,25 +622,27 @@ const harness = (
                           })),
                   turnItems: filter?.turnItemTypes?.includes("user_message")
                     ? (steerItems.get(input.threadId) ?? [])
-                    : (pages.get(filter?.turnItemRunId ?? "") ?? []).map((shown, ordinal) =>
-                        typeof shown === "string"
-                          ? {
-                              id: `sent-${ordinal}`,
-                              ordinal,
-                              type: "dynamic_tool",
-                              status: "completed",
-                              toolName: "mcp__t3-code__send_to_user",
-                              output: { sentMessage: shown },
-                            }
-                          : {
-                              id: `page-${ordinal}`,
-                              ordinal,
-                              type: "dynamic_tool",
-                              status: "completed",
-                              toolName: "mcp__t3-code__html_render",
-                              output: { structuredContent: { htmlRender: shown }, content: [] },
-                            },
-                      ),
+                    : filter?.turnItemTypes?.includes("run_interrupt_request")
+                      ? (endingItems.get(filter.turnItemRunId ?? "") ?? [])
+                      : (pages.get(filter?.turnItemRunId ?? "") ?? []).map((shown, ordinal) =>
+                          typeof shown === "string"
+                            ? {
+                                id: `sent-${filter?.turnItemRunId}-${ordinal}`,
+                                ordinal,
+                                type: "dynamic_tool",
+                                status: "completed",
+                                toolName: "mcp__t3-code__send_to_user",
+                                output: { sentMessage: shown },
+                              }
+                            : {
+                                id: `page-${filter?.turnItemRunId}-${ordinal}`,
+                                ordinal,
+                                type: "dynamic_tool",
+                                status: "completed",
+                                toolName: "mcp__t3-code__html_render",
+                                output: { structuredContent: { htmlRender: shown }, content: [] },
+                              },
+                        ),
                 } as never),
       }),
       Layer.mock(ProviderSessions.ProviderSessionManagerV2)({
@@ -679,6 +731,13 @@ const harness = (
       runs,
       runStatus,
       replies,
+      restartSources,
+      restartBlocked,
+      unavailableShownRuns,
+      restartOutbox,
+      restartChecks,
+      endingItems,
+      stopCalls,
       pages,
       shells,
       userMessages,
@@ -1724,6 +1783,12 @@ describe("bot turns", () => {
           ["error", "The turn ended without a reply."],
         ]);
         expect(yield* h.runtime.existingStore()!.getTurn(botId)).toBeNull();
+        expect((yield* h.runtime.existingStore()!.recentChat(botId, 10)).at(-1)?.event).toEqual({
+          kind: "turn-ended",
+          status: "failed",
+          reason: "no-reply",
+          replied: false,
+        });
         // Its posts count as unread on the Bots entry until the user sees its chat.
         const unread = () => h.bot.listBots().pipe(Effect.map(({ bots }) => bots[0]!.unread));
         expect(yield* unread()).toBe(2);
@@ -1778,6 +1843,519 @@ describe("bot turns", () => {
           ]);
         }),
       ),
+  );
+
+  it.effect("keeps one bot turn and its output across two restart continuations", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        yield* h.sendAndDrain({ botId, text: "Start." });
+        const { runId: first, threadId } = h.runs[0]!;
+        const store = h.runtime.existingStore()!;
+        const page = { attachmentId: "page-a", title: "Chart", height: 480 };
+        h.pages.set(first, [page, "First result"]);
+        yield* h.bot.runTool({ bot: botId, argv: ["say", "Still working."], stdin: "" });
+        const initial = yield* store.getTurn(botId);
+        const outbox = yield* Deferred.make<void>();
+        h.runStatus.set(first, "cancelled");
+        h.restartBlocked.add(first);
+        h.restartOutbox.set(first, outbox);
+        yield* h.bot.reconcile();
+        yield* h.bot.reconcile();
+        expect(h.runtime.continuationWaits.size).toBe(1);
+        expect(yield* store.getTurn(botId)).toEqual(initial);
+        h.restartSources.set("second", first);
+        h.runStatus.set("second", "cancelled");
+        h.pages.set("second", [page, "Second result"]);
+        h.restartSources.set("third", "second");
+        h.runStatus.set("third", "running");
+        const update = (id: string, status: string) =>
+          followThreads(
+            Stream.make({
+              type: "run.updated",
+              threadId,
+              payload: { id, status, restartContinuationOfRunId: h.restartSources.get(id) },
+            } as never),
+          );
+        yield* update("third", "running");
+        expect(yield* store.getTurn(botId)).toEqual({ ...initial, runId: "third" });
+        expect(h.runtime.continuationWaits.size).toBe(0);
+        yield* Deferred.succeed(outbox, undefined);
+        h.runStatus.set("third", "completed");
+        h.replies.set("third", "Finished.");
+        yield* update("third", "completed");
+        yield* update("third", "completed");
+        const chat = yield* store.recentChat(botId, 20);
+        expect(chat.map(({ role, text, turnRunId }) => [role, text, turnRunId])).toEqual([
+          ["user", "Start.", "third"],
+          ["bot", "First result", "third"],
+          ["bot", "Still working.", "third"],
+          ["bot", "Second result", "third"],
+          ["bot", "Finished.", "third"],
+        ]);
+        expect(chat.flatMap((message) => message.renders ?? [])).toEqual([page]);
+        expect(yield* store.getTurn(botId)).toBeNull();
+        expect(h.runs).toHaveLength(1);
+      }),
+    ),
+  );
+
+  it.effect(
+    "stops a terminal retry target even if shown items cannot be read, and keeps queued messages",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          yield* h.sendAndDrain({ botId, text: "Start." });
+          const { runId, threadId } = h.runs[0]!;
+          const store = h.runtime.existingStore()!;
+          const retry = "failed-start";
+          h.restartSources.set(retry, runId);
+          h.runStatus.set(runId, "cancelled");
+          h.runStatus.set(retry, "failed");
+          h.restartBlocked.add(retry);
+          yield* h.bot.reconcile();
+          expect((yield* store.getTurn(botId))?.runId).toBe(retry);
+          expect(h.runtime.continuationWaits.size).toBe(1);
+          yield* h.bot.setPaused({ botId, paused: true });
+          yield* h.sendAndDrain({ botId, text: "Keep me queued." });
+          expect(h.runs).toHaveLength(1);
+          h.stopResult = { id: retry, status: "failed" };
+          h.unavailableShownRuns.add(retry);
+          h.pages.set(runId, ["Previous run output"]);
+          expect(yield* h.bot.stopTurn({ botId })).toEqual({ stopped: true });
+          expect(h.stopCalls).toEqual([true]);
+          expect(h.runtime.continuationWaits.size).toBe(0);
+          expect(yield* store.getTurn(botId)).toBeNull();
+          expect((yield* store.waitingMessages(botId)).map(({ text }) => text)).toEqual([
+            "Keep me queued.",
+          ]);
+          const chat = yield* store.recentChat(botId, 20);
+          expect(chat.at(-2)).toMatchObject({ role: "bot", text: "Previous run output" });
+          expect(chat.at(-1)).toMatchObject({
+            role: "event",
+            text: "Turn interrupted",
+            event: { kind: "turn-ended", status: "interrupted", replied: false },
+          });
+          yield* h.bot.reconcileActiveTurn(botId, threadId);
+          expect(h.runs).toHaveLength(1);
+        }),
+      ),
+  );
+
+  it.effect("skips transient reads and attaches only a safe root failure summary", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        yield* h.sendAndDrain({ botId, text: "Start." });
+        const { runId, threadId } = h.runs[0]!;
+        const store = h.runtime.existingStore()!;
+        h.unavailableThreadRecords.add(threadId);
+        h.runStatus.set(runId, "failed");
+        yield* h.bot.reconcile();
+        expect((yield* store.getTurn(botId))?.runId).toBe(runId);
+        h.unavailableThreadRecords.delete(threadId);
+        h.endingItems.set(runId, [
+          {
+            type: "error",
+            status: "failed",
+            runId,
+            nodeId: "root",
+            ordinal: 1,
+            updatedAt: DateTime.makeUnsafe(0),
+            failure: {
+              message:
+                "API failed   api_key=private-value " +
+                "x".repeat(500) +
+                "\n    at internal (stack)",
+            },
+          } as never,
+        ]);
+        yield* h.bot.reconcile();
+        const result = (yield* store.recentChat(botId, 10)).at(-1);
+        expect(result).toMatchObject({
+          role: "error",
+          text: "Turn failed",
+          event: { kind: "turn-ended", status: "failed" },
+        });
+        const detail = result?.event?.kind === "turn-ended" ? result.event.detail : undefined;
+        expect(detail).toHaveLength(300);
+        expect(detail).toContain("API failed api_key=[REDACTED]");
+        expect(detail).not.toContain("private-value");
+      }),
+    ),
+  );
+
+  it.effect("uses recovery notices for neutral endings and recognizes a work-thread Stop", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        const store = h.runtime.existingStore()!;
+        for (const [index, title, reason] of [
+          [0, "Server restarted", "server-restart"],
+          [1, "Server shut down", "server-shutdown"],
+          [2, "Server restarted", undefined],
+        ] as const) {
+          yield* h.sendAndDrain({ botId, text: "Start." });
+          const { runId, threadId } = h.runs[index]!;
+          if (index === 0) yield* h.bot.runTool({ bot: botId, argv: ["say", "Ready."], stdin: "" });
+          h.runStatus.set(runId, "cancelled");
+          const notice = {
+            id: derive.runSignalTurnItem({ runId: RunId.make(runId), signal: "server-recovery" }),
+            type: "system_notice",
+            title,
+          };
+          const stop = { type: "run_interrupt_request", status: "completed", runId };
+          h.endingItems.set(runId, (index === 2 ? [notice, stop] : [notice]) as never);
+          if (index === 2) {
+            h.restartBlocked.add(runId);
+            yield* followThreads(
+              Stream.make({ type: "turn-item.updated", threadId, payload: stop } as never),
+            );
+          } else {
+            yield* h.bot.reconcile();
+          }
+          expect(yield* store.getTurn(botId)).toBeNull();
+          expect((yield* store.recentChat(botId, 20)).at(-1)).toMatchObject({
+            role: "event",
+            event: {
+              kind: "turn-ended",
+              status: index === 2 ? "interrupted" : "cancelled",
+              replied: index === 0,
+              ...(reason === undefined ? {} : { reason }),
+            },
+          });
+        }
+      }),
+    ),
+  );
+
+  it.effect("rechecks for Stop after the restart guard allows a failed run to settle", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        yield* h.sendAndDrain({ botId, text: "Start." });
+        const { runId, threadId } = h.runs[0]!;
+        h.runStatus.set(runId, "failed");
+        const atGuard = yield* Deferred.make<void>();
+        const stopped = yield* Deferred.make<void>();
+        h.checkRestart = () =>
+          Deferred.succeed(atGuard, undefined).pipe(
+            Effect.andThen(Deferred.await(stopped)),
+            Effect.as(false),
+          );
+        const settling = yield* h.bot
+          .reconcileActiveTurn(botId, threadId)
+          .pipe(Effect.forkIn(h.deliveryScope));
+        yield* Deferred.await(atGuard);
+        h.endingItems.set(runId, [
+          { type: "run_interrupt_request", status: "completed", runId },
+        ] as never);
+        yield* Deferred.succeed(stopped, undefined);
+        yield* Fiber.join(settling);
+        const store = h.runtime.existingStore()!;
+        expect(yield* store.getTurn(botId)).toBeNull();
+        expect((yield* store.recentChat(botId, 20)).at(-1)).toMatchObject({
+          role: "event",
+          text: "Turn interrupted",
+          event: { kind: "turn-ended", status: "interrupted" },
+        });
+      }),
+    ),
+  );
+
+  it.effect(
+    "recovers from transient reads during the restart wait and releases its registration",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          yield* h.sendAndDrain({ botId, text: "Start." });
+          const { runId, threadId } = h.runs[0]!;
+          h.runStatus.set(runId, "failed");
+          const inWait = yield* Deferred.make<void>();
+          let checks = 0;
+          h.checkRestart = () =>
+            Effect.suspend(() => {
+              checks++;
+              if (checks === 1) return Effect.succeed(true);
+              return Deferred.succeed(inWait, undefined).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new OrchestratorProjectionError({
+                      threadId: ThreadId.make(threadId),
+                      cause: "Transient read",
+                    }),
+                  ),
+                ),
+              );
+            });
+          yield* h.bot.reconcileActiveTurn(botId, threadId);
+          const waiting = h.runtime.continuationWaits.get(botId)!;
+          yield* Deferred.await(inWait);
+          h.unavailableThreadRecords.add(threadId);
+          yield* TestClock.adjust("250 millis");
+          yield* Fiber.join(waiting.fiber);
+          const retry = h.runtime.continuationWaits.get(botId)!;
+          expect(retry).toBeDefined();
+          expect(retry).not.toBe(waiting);
+          const store = h.runtime.existingStore()!;
+          expect((yield* store.getTurn(botId))?.runId).toBe(runId);
+          h.unavailableThreadRecords.delete(threadId);
+          h.checkRestart = () => Effect.succeed(false);
+          yield* TestClock.adjust("500 millis");
+          yield* Fiber.join(retry.fiber);
+          expect(h.runtime.continuationWaits.has(botId)).toBe(false);
+          expect(yield* store.getTurn(botId)).toBeNull();
+          expect((yield* store.recentChat(botId, 20)).at(-1)).toMatchObject({
+            role: "error",
+            text: "Turn failed",
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "waits in the failed start gap and settles once after the retry succeeds or expires",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const store = h.runtime.existingStore()!;
+          for (const [index, outcome] of ["completed", "exhausted"].entries()) {
+            yield* h.sendAndDrain({ botId, text: outcome });
+            const { runId, threadId } = h.runs[index]!;
+            const failed = `failed-start-${index}`;
+            h.restartSources.set(failed, runId);
+            h.runStatus.set(runId, "cancelled");
+            h.runStatus.set(failed, "failed");
+            h.restartBlocked.add(failed);
+            const checked = yield* Deferred.make<void>();
+            h.restartChecks.set(failed, checked);
+            yield* h.bot.reconcile();
+            yield* Deferred.await(checked);
+            const gap = h.runtime.continuationWaits.get(botId);
+            expect(gap?.runId).toBe(failed);
+            expect((yield* store.recentChat(botId, 20)).at(-1)?.role).toBe("user");
+            expect(h.runs).toHaveLength(index + 1);
+            if (outcome === "completed") {
+              const retry = yield* Deferred.make<void>();
+              h.restartOutbox.set(failed, retry);
+              yield* TestClock.adjust("250 millis");
+              yield* Fiber.join(gap!.fiber);
+              const waiting = h.runtime.continuationWaits.get(botId);
+              expect(waiting?.runId).toBe(failed);
+              const successor = `retry-${index}`;
+              h.restartSources.set(successor, failed);
+              h.runStatus.set(successor, "completed");
+              h.replies.set(successor, "Retry succeeded.");
+              h.restartBlocked.delete(failed);
+              h.restartOutbox.delete(failed);
+              yield* Deferred.succeed(retry, undefined);
+              yield* Fiber.join(waiting!.fiber);
+              expect((yield* store.recentChat(botId, 20)).at(-1)).toMatchObject({
+                role: "bot",
+                text: "Retry succeeded.",
+              });
+            } else {
+              h.restartBlocked.delete(failed);
+              yield* TestClock.adjust("250 millis");
+              yield* Fiber.join(gap!.fiber);
+              expect((yield* store.recentChat(botId, 20)).at(-1)).toMatchObject({
+                role: "error",
+                event: { kind: "turn-ended", status: "failed" },
+              });
+            }
+            yield* h.bot.reconcileActiveTurn(botId, threadId);
+            expect(yield* store.getTurn(botId)).toBeNull();
+            expect(h.runs).toHaveLength(index + 1);
+          }
+        }),
+      ),
+  );
+
+  it.effect("replaces a pending outbox wait when the work-thread Stop cannot read the run", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        yield* h.sendAndDrain({ botId, text: "Start." });
+        const { runId, threadId } = h.runs[0]!;
+        const outbox = yield* Deferred.make<void>();
+        const pendingChecked = yield* Deferred.make<void>();
+        h.runStatus.set(runId, "cancelled");
+        h.restartBlocked.add(runId);
+        h.restartOutbox.set(runId, outbox);
+        h.restartChecks.set(runId, pendingChecked);
+        yield* h.bot.reconcileActiveTurn(botId, threadId);
+        yield* Deferred.await(pendingChecked);
+        const waiting = h.runtime.continuationWaits.get(botId);
+        const stop = { type: "run_interrupt_request", status: "completed", runId };
+        h.endingItems.set(runId, [stop] as never);
+        h.unavailableThreadRecords.add(threadId);
+        yield* followThreads(
+          Stream.make({ type: "turn-item.updated", threadId, payload: stop } as never),
+        );
+        const retry = h.runtime.continuationWaits.get(botId);
+        expect(retry?.kind).toBe("backoff");
+        expect(retry).not.toBe(waiting);
+        expect(yield* Deferred.isDone(outbox)).toBe(false);
+        h.unavailableThreadRecords.delete(threadId);
+        yield* TestClock.adjust("250 millis");
+        yield* Fiber.join(retry!.fiber);
+        const store = h.runtime.existingStore()!;
+        expect(yield* store.getTurn(botId)).toBeNull();
+        expect(yield* Deferred.isDone(outbox)).toBe(false);
+        expect((yield* store.recentChat(botId, 20)).at(-1)).toMatchObject({
+          role: "event",
+          text: "Turn interrupted",
+          event: { kind: "turn-ended", status: "interrupted" },
+        });
+      }),
+    ),
+  );
+
+  it.effect("retries a getTurn failure after the outbox settles without another thread event", () =>
+    Effect.gen(function* () {
+      const database = yield* BotStore.make(":memory:");
+      let failTurnRead = false;
+      let failedReads = 0;
+      const store: BotStore.BotStore["Service"] = {
+        ...database,
+        getTurn: (botId) =>
+          Effect.suspend(() => {
+            if (!failTurnRead) return database.getTurn(botId);
+            failTurnRead = false;
+            failedReads++;
+            return Effect.fail(
+              new BotStore.BotStoreError({
+                operation: "getTurn",
+                path: ":memory:",
+                cause: "Transient read",
+              }),
+            );
+          }),
+      };
+      yield* withHarness(
+        (h) =>
+          Effect.gen(function* () {
+            const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+            yield* h.sendAndDrain({ botId, text: "Start." });
+            const { runId, threadId } = h.runs[0]!;
+            const outbox = yield* Deferred.make<void>();
+            const pendingChecked = yield* Deferred.make<void>();
+            h.runStatus.set(runId, "cancelled");
+            h.restartBlocked.add(runId);
+            h.restartOutbox.set(runId, outbox);
+            h.restartChecks.set(runId, pendingChecked);
+            yield* h.bot.reconcileActiveTurn(botId, threadId);
+            yield* Deferred.await(pendingChecked);
+            const waiting = h.runtime.continuationWaits.get(botId)!;
+            failTurnRead = true;
+            h.restartBlocked.delete(runId);
+            h.restartOutbox.delete(runId);
+            yield* Deferred.succeed(outbox, undefined);
+            yield* Fiber.join(waiting.fiber);
+            expect(failedReads).toBe(1);
+            expect((yield* database.getTurn(botId))?.runId).toBe(runId);
+            const retry = h.runtime.continuationWaits.get(botId);
+            expect(retry?.kind).toBe("backoff");
+            yield* TestClock.adjust("250 millis");
+            yield* Fiber.join(retry!.fiber);
+            expect(h.runtime.continuationWaits.has(botId)).toBe(false);
+            expect(yield* database.getTurn(botId)).toBeNull();
+            expect((yield* database.recentChat(botId, 20)).at(-1)).toMatchObject({
+              role: "event",
+              text: "Turn cancelled",
+            });
+          }),
+        store,
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("settles Stop with a postedRenderIds failure without repeating prior output", () =>
+    Effect.gen(function* () {
+      const database = yield* BotStore.make(":memory:");
+      let failRenderRead = false;
+      let failedReads = 0;
+      const store: BotStore.BotStore["Service"] = {
+        ...database,
+        postedRenderIds: (botId, startedAt) =>
+          Effect.suspend(() => {
+            if (!failRenderRead) return database.postedRenderIds(botId, startedAt);
+            failedReads++;
+            return Effect.fail(
+              new BotStore.BotStoreError({
+                operation: "postedRenderIds",
+                path: ":memory:",
+                cause: "Transient read",
+              }),
+            );
+          }),
+      };
+      yield* withHarness(
+        (h) =>
+          Effect.gen(function* () {
+            const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+            yield* h.sendAndDrain({ botId, text: "Start." });
+            const { runId, threadId } = h.runs[0]!;
+            const page = { attachmentId: "previous-page", title: "Chart", height: 480 };
+            h.pages.set(runId, [page, "Prior tool output"]);
+            yield* h.bot.runTool({ bot: botId, argv: ["say", "Already replied."], stdin: "" });
+            h.runStatus.set(runId, "cancelled");
+            h.restartBlocked.add(runId);
+            yield* h.bot.reconcileActiveTurn(botId, threadId);
+            h.stopResult = { id: runId, status: "cancelled" };
+            failRenderRead = true;
+            expect(yield* h.bot.stopTurn({ botId })).toEqual({ stopped: true });
+            expect(failedReads).toBe(1);
+            expect(yield* store.getTurn(botId)).toBeNull();
+            const chat = yield* store.recentChat(botId, 20);
+            expect(chat.flatMap((message) => message.renders ?? [])).toEqual([page]);
+            expect(chat.map((message) => message.text)).toEqual([
+              "Start.",
+              "Prior tool output",
+              "Already replied.",
+              "Turn interrupted",
+            ]);
+            expect(chat.at(-1)).toMatchObject({
+              role: "event",
+              event: {
+                kind: "turn-ended",
+                status: "interrupted",
+                replied: true,
+              },
+            });
+          }),
+        store,
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("cancels the continuation waiter on deletion before late thread events", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        yield* h.sendAndDrain({ botId, text: "Start." });
+        const { runId, threadId } = h.runs[0]!;
+        const store = h.runtime.existingStore()!;
+        h.runStatus.set(runId, "cancelled");
+        h.restartBlocked.add(runId);
+        const outbox = yield* Deferred.make<void>();
+        h.restartOutbox.set(runId, outbox);
+        yield* h.bot.reconcile();
+        const waiter = h.runtime.continuationWaits.get(botId);
+        expect(waiter?.runId).toBe(runId);
+        yield* h.bot.deleteBot({ botId });
+        expect(h.runtime.continuationWaits.size).toBe(0);
+        h.runStatus.set(runId, "completed");
+        h.replies.set(runId, "Late result.");
+        yield* Deferred.succeed(outbox, undefined);
+        yield* Fiber.await(waiter!.fiber);
+        yield* h.bot.reconcileActiveTurn(botId, threadId, runId);
+        expect(yield* store.recentChat(botId, 20)).toEqual([]);
+      }),
+    ),
   );
 
   it.effect("finishes a turn whose run ended while the server was down, once", () =>

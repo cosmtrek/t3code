@@ -14,6 +14,7 @@ export function BotCard({
   children,
   meta,
   footerActions,
+  wrapTitle = false,
 }: {
   readonly icon: ReactNode;
   readonly title: string;
@@ -21,6 +22,7 @@ export function BotCard({
   readonly children?: ReactNode;
   readonly meta?: ReactNode;
   readonly footerActions?: ReactNode;
+  readonly wrapTitle?: boolean;
 }) {
   return (
     <View
@@ -29,7 +31,10 @@ export function BotCard({
     >
       <View className="flex-row items-center gap-2">
         {icon}
-        <Text numberOfLines={1} className="min-w-0 flex-1 font-t3-medium text-xs text-foreground">
+        <Text
+          numberOfLines={wrapTitle ? undefined : 1}
+          className="min-w-0 flex-1 font-t3-medium text-xs text-foreground"
+        >
           {title}
         </Text>
         {headerActions ? (
@@ -61,11 +66,13 @@ export function BotCardAction(props: {
   readonly icon: AppSymbolName;
   readonly accessibilityLabel: string;
   readonly onPress: () => void;
+  readonly expanded?: boolean;
 }) {
   return (
     <Pressable
       accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
+      accessibilityState={props.expanded === undefined ? undefined : { expanded: props.expanded }}
       hitSlop={{ top: 14, bottom: 14, left: 6, right: 6 }}
       onPress={props.onPress}
       className="size-5 items-center justify-center rounded-md active:opacity-50"

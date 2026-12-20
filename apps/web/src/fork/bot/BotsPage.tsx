@@ -16,6 +16,10 @@ import {
   BotMessageSquareIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronUpIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  SquareIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CircleAlertIcon,
@@ -177,6 +181,7 @@ import type {
 import {
   embeddedBotWorkspace,
   botFailureLabel,
+  hasExpandableText,
   botFailureTime,
   botWorkspaceThreadState,
   BOT_WORKSPACE_ITEM_LABELS,
@@ -1094,13 +1099,7 @@ export function BotChat({
                         onOpenFileInPanel={openChatFile}
                       />
                     ) : row.kind === "failure" ? (
-                      <BotCard
-                        key={row.id}
-                        icon={<CircleAlertIcon className="size-3.5 text-error-foreground" />}
-                        title={botFailureLabel(row.text, row.count)}
-                        meta={botCardTime(row.start, row.end)}
-                        headerActions={viewThread}
-                      />
+                      <BotEndingCard key={row.id} row={row} viewThread={viewThread} />
                     ) : (
                       <div key={row.message.id} className="flex flex-col gap-2">
                         {row.timeBreak ? (
@@ -3442,5 +3441,53 @@ function DeleteBotDialog({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+function BotEndingCard({
+  row,
+  viewThread,
+}: {
+  readonly row: Extract<BotChatRow, { kind: "failure" }>;
+  readonly viewThread: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const Icon = {
+    error: CircleAlertIcon,
+    restart: RefreshCwIcon,
+    stop: SquareIcon,
+    undo: RotateCcwIcon,
+  }[row.icon];
+  const Disclosure = open ? ChevronUpIcon : ChevronDownIcon;
+  const title = botFailureLabel(row.label, row.count);
+  const expandable = hasExpandableText(title, row.detail);
+  const expanded = expandable && open;
+  return (
+    <BotCard
+      icon={<Icon className={cn("size-3.5", row.tone === "error" && "text-error-foreground")} />}
+      title={title}
+      wrapTitle={expanded}
+      meta={botCardTime(row.start, row.end)}
+      headerActions={
+        <>
+          {expandable ? (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-expanded={open}
+              aria-label={open ? "Hide details" : "Show details"}
+              onClick={() => setOpen(!open)}
+            >
+              <Disclosure aria-hidden />
+            </Button>
+          ) : null}
+          {viewThread}
+        </>
+      }
+    >
+      {expanded && row.detail !== undefined ? (
+        <div className="whitespace-pre-wrap text-xs break-words">{row.detail}</div>
+      ) : null}
+    </BotCard>
   );
 }

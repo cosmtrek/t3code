@@ -115,6 +115,13 @@ interface BotChatSource {
 }
 
 export type BotChatEvent =
+  | {
+      readonly kind: "turn-ended";
+      readonly status: "cancelled" | "interrupted" | "failed" | "rolled_back";
+      readonly reason?: "server-restart" | "server-shutdown" | "no-reply";
+      readonly detail?: string;
+      readonly replied?: boolean;
+    }
   | { readonly kind: "routine" }
   | { readonly kind: "routine-quiet" }
   | (BotChatSource & {
@@ -961,7 +968,10 @@ export type BotChatRow =
   | {
       readonly kind: "failure";
       readonly id: string;
-      readonly text: string;
+      readonly label: string;
+      readonly tone: "error" | "muted";
+      readonly icon: "error" | "restart" | "stop" | "undo";
+      readonly detail?: string;
       readonly start: string;
       readonly end: string;
       readonly count: number;
@@ -972,9 +982,51 @@ export type BotChatRow =
 const ROUTINE_LINE = /^Routine "(.*)" (triggered|run by hand)$/s;
 const QUIET_ROUTINE_LINE = "Nothing new to report";
 
-export function botFailureLabel(text: string, count: number): string {
-  const label = text === "The turn ended: failed." ? "Turn failed" : text;
+export function botFailureLabel(label: string, count: number): string {
   return count === 1 ? label : `${label} ×${count}`;
+}
+
+export function hasExpandableText(title: string, detail: string | undefined): boolean {
+  return detail !== undefined || title.length > 48;
+}
+
+function botTurnEnding(
+  message: BotChatMessage,
+): Pick<Extract<BotChatRow, { kind: "failure" }>, "label" | "tone" | "icon" | "detail"> | null {
+  const event = message.event?.kind === "turn-ended" ? message.event : undefined;
+  if (event === undefined && message.role !== "error") return null;
+  const legacyStatus =
+    message.event === undefined
+      ? ({
+          "The turn ended: cancelled.": "cancelled",
+          "The turn ended: interrupted.": "interrupted",
+          "The turn ended: rolled back.": "rolled_back",
+          "The turn ended: failed.": "failed",
+        } as const)
+      : {};
+  const status =
+    event?.status ??
+    (Object.hasOwn(legacyStatus, message.text)
+      ? legacyStatus[message.text as keyof typeof legacyStatus]
+      : undefined);
+  if (event?.reason === "server-restart")
+    return { tone: "muted", icon: "restart", label: "Interrupted by server restart" };
+  if (event?.reason === "server-shutdown")
+    return { tone: "muted", icon: "stop", label: "Interrupted by server shutdown" };
+  if (status === "cancelled") return { tone: "muted", icon: "stop", label: "Turn cancelled" };
+  if (status === "interrupted") return { tone: "muted", icon: "stop", label: "Turn interrupted" };
+  if (status === "rolled_back") return { tone: "muted", icon: "undo", label: "Turn rolled back" };
+  return {
+    tone: "error",
+    icon: "error",
+    label:
+      event?.reason === "no-reply"
+        ? "The turn ended without a reply."
+        : status === "failed"
+          ? "Turn failed"
+          : message.text,
+    ...(event?.detail === undefined ? {} : { detail: event.detail }),
+  };
 }
 
 export function groupBotChat(
@@ -1031,6 +1083,7 @@ export function groupBotChat(
     }
   }
 
+  let lastEndingIndex = -2;
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]!;
     const runId = message.turnRunId;
@@ -1045,6 +1098,36 @@ export function groupBotChat(
     }
     if (event?.kind === "routine-quiet") continue;
     if (message.role === "bot" && targetRoutineId(message) !== null) continue;
+    const ending = botTurnEnding(message);
+    if (ending !== null) {
+      const previous = rows.at(-1);
+      if (
+        previous?.kind === "failure" &&
+        previous.label === ending.label &&
+        previous.tone === ending.tone &&
+        previous.icon === ending.icon &&
+        previous.detail === ending.detail &&
+        lastEndingIndex === index - 1
+      ) {
+        rows[rows.length - 1] = {
+          ...previous,
+          id: groupKey === "last" ? message.id : previous.id,
+          end: message.createdAt,
+          count: previous.count + 1,
+        };
+      } else {
+        rows.push({
+          kind: "failure",
+          id: message.id,
+          ...ending,
+          start: message.createdAt,
+          end: message.createdAt,
+          count: 1,
+        });
+      }
+      lastEndingIndex = index;
+      continue;
+    }
     if (message.role === "event") {
       const routine = ROUTINE_LINE.exec(message.text);
       if (routine === null) {
@@ -1116,32 +1199,11 @@ export function groupBotChat(
       }
       continue;
     }
-    if (message.role !== "error") {
-      rows.push({
-        kind: "message",
-        message,
-        timeBreak: startsChatBreak(messages[index - 1], message),
-      });
-      continue;
-    }
-    const previous = rows.at(-1);
-    if (previous?.kind === "failure" && previous.text === message.text) {
-      rows[rows.length - 1] = {
-        ...previous,
-        id: groupKey === "last" ? message.id : previous.id,
-        end: message.createdAt,
-        count: previous.count + 1,
-      };
-    } else {
-      rows.push({
-        kind: "failure",
-        id: message.id,
-        text: message.text,
-        start: message.createdAt,
-        end: message.createdAt,
-        count: 1,
-      });
-    }
+    rows.push({
+      kind: "message",
+      message,
+      timeBreak: startsChatBreak(messages[index - 1], message),
+    });
   }
   return rows;
 }

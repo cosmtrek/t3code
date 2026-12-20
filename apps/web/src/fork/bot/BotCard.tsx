@@ -9,6 +9,7 @@ export function BotCard({
   children,
   meta,
   footerActions,
+  wrapTitle = false,
 }: {
   readonly icon: ReactNode;
   readonly title: string;
@@ -16,6 +17,7 @@ export function BotCard({
   readonly children?: ReactNode;
   readonly meta?: ReactNode;
   readonly footerActions?: ReactNode;
+  readonly wrapTitle?: boolean;
 }) {
   return (
     <article aria-label={title} className={SURFACE}>
@@ -23,7 +25,15 @@ export function BotCard({
         <span aria-hidden className="shrink-0 text-muted-foreground">
           {icon}
         </span>
-        <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
+        <span
+          className={
+            wrapTitle
+              ? "min-w-0 flex-1 font-medium whitespace-pre-wrap break-words"
+              : "min-w-0 flex-1 truncate font-medium"
+          }
+        >
+          {title}
+        </span>
         {headerActions ? (
           <div className="flex shrink-0 items-center gap-1">{headerActions}</div>
         ) : null}
