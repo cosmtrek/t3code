@@ -353,23 +353,24 @@ describe("BotStore", () => {
     Effect.gen(function* () {
       const store = yield* BotStore.make(":memory:");
       yield* store.enqueue("bot", "worker stopped", true, AT);
+      yield* store.enqueue("bot", "unclaimed completion", false, AT);
+      const [worker, unclaimed] = yield* store.queued("bot");
       const fail = (runId: string) =>
         Effect.gen(function* () {
-          const held = yield* store.queued("bot");
           yield* store.startTurn(
             { botId: "bot", runId, threadId: "work", startedAt: AT },
             [],
-            held.map((event) => event.id),
+            [worker!.id],
           );
-          expect(yield* store.queued("bot")).toEqual([]);
+          expect(yield* store.queued("bot")).toEqual([unclaimed]);
           return (yield* store.endTurn("bot", runId, [], AT, true)).dropped;
         });
       expect(yield* fail("run-1")).toEqual([]);
       // Back, but waiting for the next wake, so a failure does not start another turn by itself.
-      expect(yield* store.queued("bot")).toMatchObject([{ text: "worker stopped", wakes: false }]);
+      expect(yield* store.queued("bot")).toEqual([{ ...worker, wakes: false }, unclaimed]);
       expect(yield* fail("run-2")).toEqual([]);
       expect(yield* fail("run-3")).toEqual(["worker stopped"]);
-      expect(yield* store.queued("bot")).toEqual([]);
+      expect(yield* store.queued("bot")).toEqual([unclaimed]);
 
       yield* store.enqueue("bot", "routine due", true, AT);
       const held = yield* store.queued("bot");

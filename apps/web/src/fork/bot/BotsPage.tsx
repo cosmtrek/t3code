@@ -599,7 +599,7 @@ function BotRoutineCard({
         <Collapsed>
           <div className="flex min-w-0 flex-col gap-3">
             {row.reports.map((report) => (
-              <BotReply key={report.id} {...replyProps} message={report} />
+              <BotReply key={report.id} {...replyProps} message={report} textFirst />
             ))}
           </div>
         </Collapsed>
@@ -1508,6 +1508,7 @@ function WorkingRow({
 }
 
 type BotReplyProps = {
+  readonly textFirst?: boolean;
   readonly message: ShownBotMessage;
   readonly environmentId: EnvironmentId;
   readonly botId: string;
@@ -1610,42 +1611,42 @@ function BotReply({
   cwd,
   onOpenFileInPanel,
   showMeta,
+  textFirst,
 }: BotReplyProps) {
-  return (
-    <div className="group flex min-w-0 flex-col gap-3 px-1">
-      {message.renders?.map((render) => (
-        <div key={render.attachmentId} className="html-preview-lane min-w-0">
-          <HtmlRenderFrame
+  const pages = message.renders?.map((render) => (
+    <div key={render.attachmentId} className="html-preview-lane min-w-0">
+      <HtmlRenderFrame environmentId={environmentId} htmlRender={render} threadRef={undefined} />
+    </div>
+  ));
+  const markdown =
+    message.text === "" ? null : (
+      <div className="flex flex-col gap-1.5">
+        <div
+          data-assistant-citation-source={message.id}
+          data-assistant-citation-environment={environmentId}
+          data-assistant-citation-thread={botId}
+        >
+          <ChatMarkdown
+            text={message.text}
+            cwd={cwd}
+            onOpenFileInPanel={onOpenFileInPanel}
             environmentId={environmentId}
-            htmlRender={render}
-            threadRef={undefined}
+            threadRef={
+              workThreadId === null
+                ? undefined
+                : scopeThreadRef(environmentId, ThreadId.make(workThreadId))
+            }
+            headingLevelOffset={MESSAGE_HEADING_LEVEL}
+            className={BOT_MARKDOWN_RULE}
           />
         </div>
-      ))}
-      {message.text === "" ? null : (
-        <div className="flex flex-col gap-1.5">
-          <div
-            data-assistant-citation-source={message.id}
-            data-assistant-citation-environment={environmentId}
-            data-assistant-citation-thread={botId}
-          >
-            <ChatMarkdown
-              text={message.text}
-              cwd={cwd}
-              onOpenFileInPanel={onOpenFileInPanel}
-              environmentId={environmentId}
-              threadRef={
-                workThreadId === null
-                  ? undefined
-                  : scopeThreadRef(environmentId, ThreadId.make(workThreadId))
-              }
-              headingLevelOffset={MESSAGE_HEADING_LEVEL}
-              className={BOT_MARKDOWN_RULE}
-            />
-          </div>
-          {showMeta ? <MessageMeta text={message.text} createdAt={message.createdAt} /> : null}
-        </div>
-      )}
+        {showMeta ? <MessageMeta text={message.text} createdAt={message.createdAt} /> : null}
+      </div>
+    );
+  return (
+    <div className="group flex min-w-0 flex-col gap-3 px-1">
+      {textFirst ? markdown : pages}
+      {textFirst ? pages : markdown}
     </div>
   );
 }

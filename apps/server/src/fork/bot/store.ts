@@ -314,6 +314,7 @@ export interface QueuedEvent {
   readonly text: string;
   /** Starts a turn on its own; otherwise it waits for one that something else starts. */
   readonly wakes: boolean;
+  readonly routineMessageId: string | null;
   readonly createdAt: string;
 }
 
@@ -777,6 +778,7 @@ const toQueued = (row: Row): QueuedEvent => ({
   botId: text(row, "bot_id"),
   text: text(row, "text"),
   wakes: Number(row.wakes) === 1,
+  routineMessageId: nullableText(row, "routine_message_id"),
   createdAt: text(row, "created_at"),
 });
 
@@ -2016,18 +2018,18 @@ class BotDatabase {
                  AND id IN (SELECT routine_message_id FROM queue WHERE bot_id = ? AND taken_by = ? AND routine_message_id IS NOT NULL)`,
             )
             .run(botId, runId, botId, runId);
+          dropped = (
+            this.db
+              .prepare(
+                "DELETE FROM queue WHERE bot_id = ? AND taken_by = ? AND attempts >= ? RETURNING text",
+              )
+              .all(botId, runId, EVENT_ATTEMPTS - 1) as Row[]
+          ).map((row) => text(row, "text"));
           this.db
             .prepare(
               "UPDATE queue SET taken_by = NULL, wakes = 0, attempts = attempts + 1 WHERE bot_id = ? AND taken_by = ?",
             )
             .run(botId, runId);
-          dropped = (
-            this.db
-              .prepare(
-                "DELETE FROM queue WHERE bot_id = ? AND taken_by IS NULL AND attempts >= ? RETURNING text",
-              )
-              .all(botId, EVENT_ATTEMPTS) as Row[]
-          ).map((row) => text(row, "text"));
         } else {
           this.db.prepare("DELETE FROM queue WHERE bot_id = ? AND taken_by = ?").run(botId, runId);
         }

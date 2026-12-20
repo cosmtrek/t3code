@@ -658,6 +658,7 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
       id: "report",
       role: "bot",
       text: "**All builds passed.**",
+      renders: [{ attachmentId: "build-report", title: "Build report", height: 480 }],
       createdAt,
       turnRunId: null,
     },
@@ -701,6 +702,12 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
   const routine = screen.getByRole("article", { name: "Check builds" });
   const report = routine.getByText("All builds passed.");
   await expect.element(report).toBeVisible();
+  const page = routine.element().querySelector(".html-preview-lane");
+  expect(page).not.toBeNull();
+  expect(report.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    page!.getBoundingClientRect().top,
+  );
+  await expect.element(routine.getByRole("button", { name: "Show more" })).toBeVisible();
   expect(report.element().closest('[data-assistant-citation-source="report"]')).not.toBeNull();
   await expect.element(routine.getByRole("button", { name: "Copy report" })).toBeVisible();
   await expect.element(routine.getByRole("button", { name: "Open thread" })).toBeVisible();

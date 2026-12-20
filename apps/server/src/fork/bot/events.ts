@@ -333,7 +333,7 @@ const observeThread = Effect.fn("ForkBot.observeThread")(function* (
     ...(failed ? [] : [change.runId]),
   ];
   const hints =
-    renderRuns.length === 0
+    !wakes || userInput !== undefined || renderRuns.length === 0
       ? []
       : yield* workerRenderHints(
           Bots.toolCommand(runtime, botId),
