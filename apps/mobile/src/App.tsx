@@ -5,6 +5,7 @@ import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
 import { useLocale } from "gt-react-native";
+import { scheduleLocalExitScan } from "./fork/crashReporting/recordCrash";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AppState, Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -399,6 +400,9 @@ function QuickActionsLanguage() {
 }
 
 export default function App() {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- schedules one native exit-info scan after mount
+  useEffect(scheduleLocalExitScan, []);
+
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
       <CloudAuthProvider>

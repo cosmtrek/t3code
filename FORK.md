@@ -311,6 +311,23 @@ Review this list after every sync, and upstream whatever upstream would take.
 | Built-in Absolutely theme                              | `themePalettes.ts`, web boot, mobile     | No                             |
 | Inbox and message channels                             | `apps/*/src/fork/`, seams below          | No                             |
 
+### Local Android crash reports
+
+Fork APKs use **Settings → Diagnostics → Local crash logs** to inspect, copy, share, or
+clear reports saved on the device. The recording switch is independent of upstream
+crash reporting. Exit history is collected once after launch. A crash before the process
+metadata is persisted can appear with an unknown version and build.
+
+| File                                                                      | Fork seam                                                                                                           |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `.github/workflows/fork-android-apk.yml`                                  | Excludes Expo Observe and App Metrics from the Android build and retains release symbols for offline symbolication. |
+| `apps/mobile/app.config.ts`                                               | Enables the fork native listener and uses a disabled Observe endpoint while retaining the relay URL.                |
+| `apps/mobile/index.ts`                                                    | Installs the fork JavaScript error handler before app loading.                                                      |
+| `apps/mobile/src/features/observability/observe.ts`                       | Avoids loading upstream Observe and routes fork promise rejections locally.                                         |
+| `apps/mobile/src/components/RenderErrorBoundary.tsx`                      | Routes caught render failures through the active crash reporter.                                                    |
+| `apps/mobile/src/App.tsx`                                                 | Schedules one Android exit history scan after mounting.                                                             |
+| `apps/mobile/src/features/diagnostics/SettingsDiagnosticsRouteScreen.tsx` | Mounts the fork crash log viewer.                                                                                   |
+
 ### Bot seams
 
 | File                                                                      | Change                                                                                                                                                                                                                                                     |

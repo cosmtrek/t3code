@@ -1,11 +1,25 @@
 import Constants from "expo-constants";
-import { Observe } from "expo-observe";
+import { isForkLocalCrashBuild } from "../../fork/crashReporting/nativeCrashReporter";
+import { recordLocalCrash } from "../../fork/crashReporting/recordCrash";
+
+const Observe = isForkLocalCrashBuild
+  ? undefined
+  : (require("expo-observe") as typeof import("expo-observe")).Observe;
 
 // Importing expo-observe installs its global JS error handler; reports leave only through the relay.
 const relayUrl: unknown = Constants.expoConfig?.extra?.relay?.url;
 const appVariant: unknown = Constants.expoConfig?.extra?.appVariant;
 
-export const crashReportingAvailable = typeof relayUrl === "string" && relayUrl.trim() !== "";
+export const crashReportingAvailable =
+  !isForkLocalCrashBuild && typeof relayUrl === "string" && relayUrl.trim() !== "";
+
+export function reportCaughtError(error: unknown, componentStack?: string) {
+  if (isForkLocalCrashBuild) {
+    recordLocalCrash("render", error, false, componentStack);
+  } else if (crashReportingAvailable) {
+    Observe?.reportError(error);
+  }
+}
 
 interface PromiseRejectionTracker {
   readonly enablePromiseRejectionTracker?: (options: {
@@ -19,7 +33,10 @@ if (!__DEV__) {
   const hermes: PromiseRejectionTracker | undefined = Reflect.get(globalThis, "HermesInternal");
   hermes?.enablePromiseRejectionTracker?.({
     allRejections: true,
-    onUnhandled: (_id, rejection) => Observe.reportError(rejection),
+    onUnhandled: (_id, rejection) => {
+      if (isForkLocalCrashBuild) recordLocalCrash("rejection", rejection);
+      else Observe?.reportError(rejection);
+    },
   });
 }
 
@@ -28,6 +45,7 @@ let latestConfiguration = 0;
 // While sending is off, a dispatch pass drops what it finds, so one runs before turning it back on.
 // Best effort: Observe skips the pass while it is backing off from a failed send.
 export async function setCrashReportsEnabled(enabled: boolean) {
+  if (Observe === undefined) return;
   const configuration = ++latestConfiguration;
   const dispatchingEnabled = crashReportingAvailable && enabled;
   if (dispatchingEnabled) {
