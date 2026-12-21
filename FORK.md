@@ -296,20 +296,21 @@ publishes suffixed versions as prereleases, which the desktop stable channel ign
 
 Review this list after every sync, and upstream whatever upstream would take.
 
-| Patch                                                  | Files                                    | Upstreamable                   |
-| ------------------------------------------------------ | ---------------------------------------- | ------------------------------ |
-| Fork maintenance guide                                 | `FORK.md`                                | No                             |
-| Agents follow the fork's dev workflow                  | `AGENTS.md` (last section)               | No                             |
-| Android APK build workflow                             | `.github/workflows/fork-android-apk.yml` | No                             |
-| `T3CODE_ANDROID_PACKAGE` overrides the Android package | `apps/mobile/app.config.ts` and its test | Yes, as a fork-friendly option |
-| `T3CODE_APP_NAME` and `T3CODE_APP_ICON` for mobile     | `apps/mobile/app.config.ts`, brand mark  | Yes, as a fork-friendly option |
-| Desktop variant: id, name, data, icon from variables   | `build-desktop-artifact.ts`, desktop app | Yes, as a fork-friendly option |
-| Release workflow (server CLI and macOS desktop)        | `.github/workflows/fork-cli-release.yml` | No                             |
-| SSH hosts download the fork's own `t3` archive         | desktop environment, SSH runner          | Yes, as a fork-friendly option |
-| A lost agy checkpoint starts a fresh session           | `AntigravityTurnOutcome.ts`              | Yes (rest of closed #30083)    |
-| agy full access and accept-edits modes                 | Antigravity support, ACP adapter         | Yes                            |
-| Built-in Absolutely theme                              | `themePalettes.ts`, web boot, mobile     | No                             |
-| Inbox and message channels                             | `apps/*/src/fork/`, seams below          | No                             |
+| Patch                                                  | Files                                           | Upstreamable                   |
+| ------------------------------------------------------ | ----------------------------------------------- | ------------------------------ |
+| Fork maintenance guide                                 | `FORK.md`                                       | No                             |
+| Agents follow the fork's dev workflow                  | `AGENTS.md` (last section)                      | No                             |
+| Android APK build workflow                             | `.github/workflows/fork-android-apk.yml`        | No                             |
+| `T3CODE_ANDROID_PACKAGE` overrides the Android package | `apps/mobile/app.config.ts` and its test        | Yes, as a fork-friendly option |
+| `T3CODE_APP_NAME` and `T3CODE_APP_ICON` for mobile     | `apps/mobile/app.config.ts`, brand mark         | Yes, as a fork-friendly option |
+| Desktop variant: id, name, data, icon from variables   | `build-desktop-artifact.ts`, desktop app        | Yes, as a fork-friendly option |
+| Release workflow (server CLI and macOS desktop)        | `.github/workflows/fork-cli-release.yml`        | No                             |
+| SSH hosts download the fork's own `t3` archive         | desktop environment, SSH runner                 | Yes, as a fork-friendly option |
+| A lost agy checkpoint starts a fresh session           | `AntigravityTurnOutcome.ts`                     | Yes (rest of closed #30083)    |
+| agy full access and accept-edits modes                 | Antigravity support, ACP adapter                | Yes                            |
+| Built-in Absolutely theme                              | `themePalettes.ts`, web boot, mobile            | No                             |
+| Inbox and message channels                             | `apps/*/src/fork/`, seams below                 | No                             |
+| Slack remote MCP OAuth                                 | MCP discovery, fixed callback port and Settings | Yes (#50108 and #51479)        |
 
 ### Local Android crash reports
 

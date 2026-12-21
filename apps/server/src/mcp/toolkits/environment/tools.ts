@@ -1,4 +1,4 @@
-import { McpServerName } from "@t3tools/contracts/agentTools";
+import { McpOAuthCallbackPort, McpServerName } from "@t3tools/contracts/agentTools";
 import { ProjectId, SecretRef, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
@@ -118,6 +118,9 @@ const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
     oauth: Schema.optionalKey(
       Schema.Struct({
         clientId: TrimmedNonEmptyString,
+        callbackPort: Schema.optionalKey(McpOAuthCallbackPort),
+        issuer: Schema.optionalKey(TrimmedNonEmptyString),
+        tokenEndpoint: Schema.optionalKey(TrimmedNonEmptyString),
         clientSecret: Schema.optionalKey(value),
       }),
     ),

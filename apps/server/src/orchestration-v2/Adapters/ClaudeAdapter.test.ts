@@ -985,7 +985,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.equal(keyFor("/repos/api"), keyFor("/repos/api"));
   });
 
-  it("adds user servers and skill switches next to t3-code, and reopens when they change", () => {
+  it("MCP query overrides add user servers and skill switches and reopen when they change", () => {
     const threadId = ThreadId.make("thread-claude-user-tools");
     const mcpSession = makeMcpSession(threadId, {
       tools: {
@@ -1007,6 +1007,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
               headers: [],
               oauth: {
                 clientId: "client-id",
+                callbackPort: 3118,
                 clientSecret: { value: "client-secret", sensitive: true },
               },
             },
@@ -1037,7 +1038,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
           type: "http",
           url: "https://gmailmcp.googleapis.com/mcp/v1",
           headers: {},
-          oauth: { clientId: "client-id", clientSecret: "client-secret" },
+          oauth: { clientId: "client-id", callbackPort: 3118, clientSecret: "client-secret" },
         },
         ...T3_MCP_SERVERS,
       },

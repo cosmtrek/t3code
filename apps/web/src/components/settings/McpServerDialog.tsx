@@ -366,19 +366,41 @@ function McpServerForm({
                       }
                     />
                   </Field>
-                  <Field label={<T>Client secret</T>}>
+                  <Field
+                    label={<T>Client secret</T>}
+                    problem={problem?.field === "clientSecret" ? problem : undefined}
+                  >
                     <Input
                       type="password"
                       value={draft.oauth.clientSecret}
                       autoComplete="off"
                       spellCheck={false}
+                      aria-invalid={problem?.field === "clientSecret"}
                       placeholder={
                         draft.oauth.secretSaved
                           ? gt`Saved. Type to replace it.`
-                          : gt`Only if the client has one`
+                          : draft.oauth.secretToEnter
+                            ? gt`Enter the client secret`
+                            : gt`Only if the client has one`
                       }
                       onChange={(event) =>
                         update({ oauth: { ...draft.oauth, clientSecret: event.target.value } })
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label={<T>Callback port, if the client expects one</T>}
+                    problem={problem?.field === "callbackPort" ? problem : undefined}
+                  >
+                    <Input
+                      value={draft.oauth.callbackPort}
+                      inputMode="numeric"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="3118"
+                      aria-invalid={problem?.field === "callbackPort"}
+                      onChange={(event) =>
+                        update({ oauth: { ...draft.oauth, callbackPort: event.target.value } })
                       }
                     />
                   </Field>

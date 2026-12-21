@@ -5,8 +5,10 @@
 import {
   type AgentMcpServer,
   type AgentMcpServerSource,
+  McpOAuthCallbackPort,
   McpServerTransport,
 } from "@t3tools/contracts/agentTools";
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   ProviderDriverKind,
   type ProviderInstanceConfig,
@@ -48,6 +50,8 @@ export interface FoundMcpServer {
 }
 
 const decodeTransport = Schema.decodeUnknownOption(McpServerTransport);
+const decodeTrimmedNonEmpty = Schema.decodeUnknownOption(TrimmedNonEmptyString);
+const isCallbackPort = Schema.is(McpOAuthCallbackPort);
 // Only a plain reference, alone or after an auth scheme: a fallback (`${TOKEN:-sk-…}`) or other
 // text beside it can hold the secret itself.
 const REFERENCE = /^(?:(?:Bearer|Basic|Token) )?\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/;
@@ -101,9 +105,70 @@ const JSON_ENTRY_KEYS = new Set([
   "serverUrl",
   "httpUrl",
   "headers",
+  "oauth",
   "disabled",
   "enabled",
 ]);
+const JSON_OAUTH_KEYS = new Set([
+  "clientId",
+  "clientSecret",
+  "callbackPort",
+  "issuer",
+  "tokenEndpoint",
+]);
+
+function jsonOAuth(value: unknown, valuesToEnter: Array<string>, dropped: Array<string>) {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) {
+    dropped.push("oauth");
+    return undefined;
+  }
+  const clientId = Option.getOrUndefined(decodeTrimmedNonEmpty(value.clientId));
+  if (clientId === undefined) {
+    dropped.push("oauth");
+    return undefined;
+  }
+  for (const key of Object.keys(value)) {
+    if (!JSON_OAUTH_KEYS.has(key)) dropped.push(`oauth.${key}`);
+  }
+  let callbackPort: number | undefined;
+  if (value.callbackPort !== undefined) {
+    if (isCallbackPort(value.callbackPort)) {
+      callbackPort = value.callbackPort;
+    } else {
+      dropped.push("oauth.callbackPort");
+    }
+  }
+  let issuer: string | undefined;
+  if (value.issuer !== undefined) {
+    issuer = Option.getOrUndefined(decodeTrimmedNonEmpty(value.issuer));
+    if (issuer === undefined) dropped.push("oauth.issuer");
+  }
+  let tokenEndpoint: string | undefined;
+  if (value.tokenEndpoint !== undefined) {
+    tokenEndpoint = Option.getOrUndefined(decodeTrimmedNonEmpty(value.tokenEndpoint));
+    if (tokenEndpoint === undefined) dropped.push("oauth.tokenEndpoint");
+  }
+  let clientSecret: { readonly value: string; readonly sensitive: boolean } | undefined;
+  if (value.clientSecret !== undefined) {
+    const rawSecret = Option.getOrUndefined(decodeTrimmedNonEmpty(value.clientSecret));
+    if (rawSecret === undefined) {
+      dropped.push("oauth.clientSecret");
+    } else if (REFERENCE.test(rawSecret)) {
+      clientSecret = { value: rawSecret, sensitive: false };
+    } else {
+      valuesToEnter.push("OAuth client secret");
+      clientSecret = { value: "", sensitive: true };
+    }
+  }
+  return {
+    clientId,
+    ...(callbackPort === undefined ? {} : { callbackPort }),
+    ...(issuer === undefined ? {} : { issuer }),
+    ...(tokenEndpoint === undefined ? {} : { tokenEndpoint }),
+    ...(clientSecret === undefined ? {} : { clientSecret }),
+  };
+}
 
 function jsonEntry(name: string, entry: unknown, project?: string): FoundMcpServer | undefined {
   if (!isRecord(entry)) return undefined;
@@ -119,6 +184,7 @@ function jsonEntry(name: string, entry: unknown, project?: string): FoundMcpServ
   };
   const command = stringOf(entry.command);
   if (command !== undefined) {
+    if (entry.oauth !== undefined) dropped.push("oauth");
     const args = Array.isArray(entry.args)
       ? entry.args.filter((arg) => typeof arg === "string")
       : [];
@@ -130,7 +196,10 @@ function jsonEntry(name: string, entry: unknown, project?: string): FoundMcpServ
   }
   const url = stringOf(entry.url) ?? stringOf(entry.serverUrl) ?? stringOf(entry.httpUrl);
   if (url === undefined) return undefined;
-  if (entry.type === "sse") return found(name, undefined, { ...common, unsupported: "sse" });
+  if (entry.type === "sse") {
+    if (entry.oauth !== undefined) dropped.push("oauth");
+    return found(name, undefined, { ...common, unsupported: "sse" });
+  }
   // Claude's WebSocket servers aren't HTTP ones, and T3 has no transport for them.
   if (entry.type === "ws") return undefined;
   const headers = variables(
@@ -139,7 +208,12 @@ function jsonEntry(name: string, entry: unknown, project?: string): FoundMcpServ
     (header) => `${header} header`,
     headerKey,
   );
-  return found(name, { type: "http", url, headers }, common);
+  const oauth = jsonOAuth(entry.oauth, valuesToEnter, dropped);
+  return found(
+    name,
+    { type: "http", url, headers, ...(oauth === undefined ? {} : { oauth }) },
+    common,
+  );
 }
 
 function jsonServers(servers: unknown, project?: string): ReadonlyArray<FoundMcpServer> {
@@ -369,7 +443,9 @@ function sameServerKey({ name, transport, unsupported }: Omit<FoundMcpServer, "d
   return [
     name,
     transport.type,
-    ...(transport.type === "stdio" ? [transport.command, ...transport.args] : [transport.url]),
+    ...(transport.type === "stdio"
+      ? [transport.command, ...transport.args]
+      : [transport.url, JSON.stringify(transport.oauth ?? null)]),
     ...values.flatMap(({ name: key, value }) => [key, value]),
   ]
     .map(exact)

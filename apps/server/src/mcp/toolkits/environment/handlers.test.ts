@@ -168,6 +168,12 @@ const layerEnvironment = (
 it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it back", () => {
   const ref = SecretRef.make("secret-ref:linear");
   const clientRef = SecretRef.make("secret-ref:linear-client");
+  const oauth = {
+    clientId: "lin-client",
+    callbackPort: 3118,
+    issuer: "https://auth.linear.app",
+    tokenEndpoint: "https://auth.linear.app/oauth/token",
+  };
   return Effect.gen(function* () {
     const toolkit = yield* EnvironmentToolkit;
     const settings = yield* Settings.ServerSettingsService;
@@ -180,7 +186,7 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
             Authorization: { secretRef: ref, prefix: "Bearer " },
             "X-Team": "${LINEAR_TEAM}",
           },
-          oauth: { clientId: "lin-client", clientSecret: { secretRef: clientRef } },
+          oauth: { ...oauth, clientSecret: { secretRef: clientRef } },
         },
       })
       .pipe(Stream.unwrap, Stream.runCollect);
@@ -191,7 +197,7 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
           enabled: true,
           url: "https://mcp.linear.app/mcp",
           headers: { Authorization: { stored: true }, "X-Team": "${LINEAR_TEAM}" },
-          oauth: { clientId: "lin-client", clientSecret: { stored: true } },
+          oauth: { ...oauth, clientSecret: { stored: true } },
         },
       },
     });
@@ -207,7 +213,7 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
             { name: "X-Team", value: "${LINEAR_TEAM}", sensitive: false },
           ],
           oauth: {
-            clientId: "lin-client",
+            ...oauth,
             clientSecret: { value: "client-secret", sensitive: true },
           },
         },
@@ -257,6 +263,30 @@ it.effect("t3_mcp_server_update refuses to keep a secret across a change of tran
     ),
   );
 });
+
+it.effect("reads OAuth client settings saved by a project-scoped MCP update", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const server = {
+      url: "https://mcp.slack.com/mcp",
+      oauth: {
+        clientId: "registered",
+        callbackPort: 3118,
+        issuer: "https://slack.com",
+        tokenEndpoint: "https://slack.com/api/oauth.v2.access",
+      },
+    };
+    const expected = { servers: { slack: { enabled: true, headers: {}, ...server } } };
+    const update = yield* toolkit
+      .handle("t3_mcp_server_update", { projectId, name: "slack", server })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(update.at(-1)?.result).toEqual(expected);
+    const read = yield* toolkit
+      .handle("t3_mcp_servers_read", { projectId })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(read.at(-1)?.result).toEqual(expected);
+  }).pipe(Effect.provide(layerEnvironment({}))),
+);
 
 it.effect("t3_mcp_server_update with projectId switches the environment's server there", () => {
   const linear = {

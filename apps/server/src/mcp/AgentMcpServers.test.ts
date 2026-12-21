@@ -42,6 +42,84 @@ it("brings references along and leaves written secrets for the user", () => {
   assert.deepStrictEqual(server?.valuesToEnter, ["Authorization header", "X-Key header"]);
 });
 
+it("imports OAuth client settings including callbackPort without copying literal secrets", () => {
+  const servers = parseClaudeJson(
+    JSON.stringify({
+      mcpServers: {
+        slack: {
+          type: "http",
+          url: "https://mcp.slack.com/mcp",
+          oauth: {
+            clientId: "1601185624273.8899143856786",
+            callbackPort: 3118,
+          },
+        },
+        custom: {
+          type: "http",
+          url: "https://custom.example/mcp",
+          oauth: {
+            clientId: "custom-client",
+            clientSecret: "literal-secret",
+            callbackPort: 80,
+            issuer: 123,
+            tokenEndpoint: "  ",
+            unknownField: true,
+          },
+        },
+        referenced: {
+          type: "http",
+          url: "https://ref.example/mcp",
+          oauth: {
+            clientId: "ref-client",
+            clientSecret: "${OAUTH_SECRET}",
+            issuer: "https://auth.example",
+            tokenEndpoint: "https://auth.example/token",
+          },
+        },
+      },
+    }),
+  );
+  const byName = Object.fromEntries(servers.map((server) => [server.name, server]));
+  assert.deepStrictEqual(byName.slack?.transport, {
+    type: "http",
+    url: "https://mcp.slack.com/mcp",
+    headers: [],
+    oauth: { clientId: "1601185624273.8899143856786", callbackPort: 3118 },
+  });
+  assert.deepStrictEqual(byName.slack?.dropped, []);
+  assert.deepStrictEqual(byName.slack?.valuesToEnter, []);
+
+  assert.deepStrictEqual(byName.custom?.transport, {
+    type: "http",
+    url: "https://custom.example/mcp",
+    headers: [],
+    oauth: {
+      clientId: "custom-client",
+      clientSecret: { value: "", sensitive: true },
+    },
+  });
+  assert.deepStrictEqual(byName.custom?.valuesToEnter, ["OAuth client secret"]);
+  assert.deepStrictEqual(byName.custom?.dropped, [
+    "oauth.unknownField",
+    "oauth.callbackPort",
+    "oauth.issuer",
+    "oauth.tokenEndpoint",
+  ]);
+
+  assert.deepStrictEqual(byName.referenced?.transport, {
+    type: "http",
+    url: "https://ref.example/mcp",
+    headers: [],
+    oauth: {
+      clientId: "ref-client",
+      clientSecret: { value: "${OAUTH_SECRET}", sensitive: false },
+      issuer: "https://auth.example",
+      tokenEndpoint: "https://auth.example/token",
+    },
+  });
+  assert.deepStrictEqual(byName.referenced?.valuesToEnter, []);
+});
+
 it("reads Codex's passed-through variables and bearer token as references", () => {
   const servers = parseCodexToml(`
 [mcp_servers.notes]
@@ -155,6 +233,56 @@ it.effect("lists a server several agents share once, with each file", () =>
         },
       ],
     );
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      AgentMcpServers.layer.pipe(
+        Layer.provideMerge(ServerSettings.ServerSettingsService.layerTest()),
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
+);
+
+it.effect("keeps a literal OAuth secret placeholder distinct in either source order", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped();
+    const config = (
+      first: { readonly clientId: string; readonly clientSecret?: string },
+      second: { readonly clientId: string; readonly clientSecret?: string },
+    ) =>
+      JSON.stringify({
+        mcpServers: {
+          first: { url: "https://mcp.slack.com/mcp", oauth: first },
+          second: { url: "https://mcp.slack.com/mcp", oauth: second },
+        },
+      });
+    const withoutSecret = { clientId: "registered" };
+    const withSecret = { ...withoutSecret, clientSecret: "literal-secret" };
+    yield* fs.writeFileString(path.join(home, ".claude.json"), config(withoutSecret, withSecret));
+    yield* fs.makeDirectory(path.join(home, ".cursor"));
+    yield* fs.writeFileString(
+      path.join(home, ".cursor", "mcp.json"),
+      config(withSecret, withoutSecret),
+    );
+    const agentServers = yield* AgentMcpServers.AgentMcpServers;
+    const { servers } = yield* agentServers.list.pipe(
+      Effect.provideService(HostProcess.HomeDirectory, home),
+      Effect.provideService(HostProcess.Environment, {}),
+    );
+    for (const name of ["first", "second"]) {
+      const matching = servers.filter((server) => server.name === name);
+      assert.lengthOf(matching, 2);
+      const pending = matching.find((server) => server.valuesToEnter.length > 0);
+      assert.deepStrictEqual(pending?.valuesToEnter, ["OAuth client secret"]);
+      assert.deepStrictEqual(
+        pending?.transport?.type === "http" ? pending.transport.oauth : undefined,
+        { ...withoutSecret, clientSecret: { value: "", sensitive: true } },
+      );
+      assert.isTrue(matching.every((server) => server.sources.length === 1));
+    }
   }).pipe(
     Effect.scoped,
     Effect.provide(

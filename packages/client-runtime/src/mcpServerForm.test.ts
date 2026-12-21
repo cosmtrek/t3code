@@ -66,6 +66,7 @@ describe("MCP server form", () => {
         headers: [],
         oauth: {
           clientId: "1234.apps.googleusercontent.com",
+          callbackPort: 3118,
           clientSecret: { value: "", sensitive: true, valueRedacted: true },
         },
       },
@@ -73,8 +74,91 @@ describe("MCP server form", () => {
     expect(draftConfig(draftOf("gmail", withClient.transport), withClient)).toEqual(withClient);
     const cleared = draftOf("gmail", withClient.transport);
     expect(
+      draftConfig({ ...cleared, oauth: { ...cleared.oauth, callbackPort: "" } }).transport,
+    ).toMatchObject({
+      oauth: {
+        clientId: "1234.apps.googleusercontent.com",
+        clientSecret: { value: "", sensitive: true, valueRedacted: true },
+      },
+    });
+    expect(
+      draftConfig({ ...cleared, oauth: { ...cleared.oauth, callbackPort: "" } }).transport,
+    ).not.toHaveProperty("oauth.callbackPort");
+    expect(
       draftConfig({ ...cleared, oauth: { ...cleared.oauth, manual: false } }).transport,
     ).not.toHaveProperty("oauth");
+  });
+
+  it("validates the optional OAuth callback port", () => {
+    const base = draftOf("slack", {
+      type: "http",
+      url: "https://mcp.slack.com/mcp",
+      headers: [],
+      oauth: { clientId: "1601185624273.8899143856786", callbackPort: 3118 },
+    });
+    expect(draftProblem(base, new Set())).toBeUndefined();
+    expect(
+      draftProblem({ ...base, oauth: { ...base.oauth, callbackPort: "" } }, new Set()),
+    ).toBeUndefined();
+    for (const invalid of ["80", "1023", "65536", "abc", "3118.5"]) {
+      expect(
+        draftProblem({ ...base, oauth: { ...base.oauth, callbackPort: invalid } }, new Set()),
+      ).toMatchObject({ field: "callbackPort", reason: "invalid" });
+    }
+  });
+
+  it("requires re-entering a literal OAuth secret left behind on import", () => {
+    const transport = {
+      type: "http" as const,
+      url: "https://tracker.example/mcp",
+      headers: [],
+      oauth: { clientId: "registered", clientSecret: { value: "", sensitive: true } },
+    };
+    const draft = draftOf("tracker", transport);
+    expect(draft.oauth.secretToEnter).toBe(true);
+    for (const clientSecret of ["", "   "]) {
+      expect(
+        draftProblem({ ...draft, oauth: { ...draft.oauth, clientSecret } }, new Set()),
+      ).toEqual({ field: "clientSecret", reason: "missing" });
+    }
+    const filled = { ...draft, oauth: { ...draft.oauth, clientSecret: "entered-secret" } };
+    expect(draftProblem(filled, new Set())).toBeUndefined();
+    expect(draftConfig(filled).transport).toEqual({
+      ...transport,
+      oauth: { ...transport.oauth, clientSecret: { value: "entered-secret", sensitive: true } },
+    });
+  });
+
+  it("imports a public OAuth client without requesting or saving a secret", () => {
+    const transport = {
+      type: "http" as const,
+      url: "https://mcp.slack.com/mcp",
+      headers: [],
+      oauth: { clientId: "public-client", callbackPort: 3118 },
+    };
+    const draft = draftOf("slack", transport);
+    expect(draft.oauth.secretToEnter).toBe(false);
+    expect(draft.oauth.clientSecret).toBe("");
+    expect(draftProblem(draft, new Set())).toBeUndefined();
+    expect(draftConfig(draft).transport).toEqual(transport);
+  });
+
+  it("keeps an imported secret reference readable and saves a replacement as sensitive", () => {
+    const transport = {
+      type: "http" as const,
+      url: "https://tracker.example/mcp",
+      headers: [],
+      oauth: {
+        clientId: "registered",
+        clientSecret: { value: "${TRACKER_SECRET}", sensitive: false },
+      },
+    };
+    const draft = draftOf("tracker", transport);
+    expect(draftProblem(draft, new Set())).toBeUndefined();
+    expect(draftConfig(draft).transport).toEqual(transport);
+    expect(
+      draftConfig({ ...draft, oauth: { ...draft.oauth, clientSecret: "replacement" } }).transport,
+    ).toMatchObject({ oauth: { clientSecret: { value: "replacement", sensitive: true } } });
   });
 
   it("asks for a value an import left behind", () => {
