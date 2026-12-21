@@ -1,3 +1,5 @@
+import { ForkLocalCrashLogsSection } from "../../fork/crashReporting/ForkLocalCrashLogsSection";
+import { isForkLocalCrashBuild } from "../../fork/crashReporting/nativeCrashReporter";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import * as Application from "expo-application";
@@ -107,6 +109,7 @@ export function SettingsDiagnosticsRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        {isForkLocalCrashBuild ? <ForkLocalCrashLogsSection /> : null}
         {crashReportingAvailable ? <CrashReportsSetting /> : null}
         {connectionTracesAvailable ? <ConnectionTracesSetting /> : null}
 

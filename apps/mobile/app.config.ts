@@ -2,6 +2,7 @@ import type { ExpoConfig } from "expo/config";
 
 import { BRAND_ASSET_PATHS } from "../../scripts/lib/brand-assets.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
+import { withForkCrashReporter } from "./modules/t3-fork-crash-reporter/withForkCrashReporter.ts";
 
 type AppVariant = "development" | "preview" | "production";
 
@@ -21,9 +22,11 @@ const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
 // Compiled into the native project. Without a relay, Observe's native side could dispatch to
 // Expo's own ingest before observe.ts turns it off; `.invalid` never resolves (RFC 6761).
-const observeEndpointUrl = repoEnv.T3CODE_RELAY_URL?.trim()
-  ? new URL("/v1/mobile/observe", repoEnv.T3CODE_RELAY_URL.trim()).toString()
-  : "https://observe.invalid";
+const forkLocalCrashReporting = repoEnv.T3CODE_MOBILE_OBSERVE_ENABLED === "0";
+const observeEndpointUrl =
+  !forkLocalCrashReporting && repoEnv.T3CODE_RELAY_URL?.trim()
+    ? new URL("/v1/mobile/observe", repoEnv.T3CODE_RELAY_URL.trim()).toString()
+    : "https://observe.invalid";
 
 const fromRepoRoot = (relativePath: string) => `../../${relativePath}`;
 const androidAdaptiveForeground = "./assets/android-icon-foreground.png";
@@ -528,6 +531,7 @@ const config: ExpoConfig = {
     ...(isIosPersonalTeamBuild ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"] : []),
   ],
   extra: {
+    ...(forkLocalCrashReporting ? { forkLocalCrashReporting: true } : {}),
     appVariant: APP_VARIANT,
     appIcon,
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
@@ -560,4 +564,4 @@ const config: ExpoConfig = {
   },
 };
 
-export default config;
+export default forkLocalCrashReporting ? withForkCrashReporter(config, APP_VARIANT) : config;

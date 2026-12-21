@@ -8,6 +8,10 @@ import assetLinks from "../web/public/.well-known/assetlinks.json";
 vi.mock("../../scripts/lib/public-config.ts", () => ({
   loadRepoEnv: () => ({
     APP_VARIANT: process.env.APP_VARIANT,
+    ...(process.env.T3CODE_MOBILE_OBSERVE_ENABLED
+      ? { T3CODE_MOBILE_OBSERVE_ENABLED: process.env.T3CODE_MOBILE_OBSERVE_ENABLED }
+      : {}),
+    ...(process.env.T3CODE_RELAY_URL ? { T3CODE_RELAY_URL: process.env.T3CODE_RELAY_URL } : {}),
     ...(process.env.T3CODE_ANDROID_PACKAGE
       ? { T3CODE_ANDROID_PACKAGE: process.env.T3CODE_ANDROID_PACKAGE }
       : {}),
@@ -68,3 +72,14 @@ it.each([
     expect(config.android?.adaptiveIcon?.backgroundColor).toBe("#111533");
   },
 );
+
+it("isolates Observe for the local crash build while keeping the T3 Connect relay", async () => {
+  vi.stubEnv("T3CODE_MOBILE_OBSERVE_ENABLED", "0");
+  vi.stubEnv("T3CODE_RELAY_URL", "https://relay.example.com");
+  const config = await loadConfig("production");
+  expect(config.extra).toMatchObject({
+    forkLocalCrashReporting: true,
+    relay: { url: "https://relay.example.com" },
+    eas: { observe: { endpointUrl: "https://observe.invalid" } },
+  });
+});
