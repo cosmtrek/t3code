@@ -1,4 +1,5 @@
 import {
+  McpOAuthCallbackPort,
   McpServerName,
   type McpServerConfig,
   type McpServerTransport,
@@ -40,6 +41,9 @@ export interface McpOAuthDraft {
   readonly clientSecret: string;
   /** The environment holds a secret for this client, which clients never see. */
   readonly secretSaved: boolean;
+  readonly secretToEnter: boolean;
+  readonly originalPlainSecret?: string;
+  readonly callbackPort: string;
   readonly issuer: string;
   readonly tokenEndpoint: string;
 }
@@ -77,12 +81,18 @@ export function draftOf(name: string, transport?: McpServerTransport): McpServer
 function oauthDraftOf(
   oauth: Extract<McpServerTransport, { type: "http" }>["oauth"] | undefined,
 ): McpOAuthDraft {
+  const secret = oauth?.clientSecret;
   return {
     manual: oauth !== undefined,
     clientId: oauth?.clientId ?? "",
-    clientSecret:
-      oauth?.clientSecret?.valueRedacted === true ? "" : (oauth?.clientSecret?.value ?? ""),
-    secretSaved: oauth?.clientSecret?.valueRedacted === true,
+    clientSecret: secret?.valueRedacted === true ? "" : (secret?.value ?? ""),
+    secretSaved: secret?.valueRedacted === true,
+    secretToEnter:
+      secret !== undefined && secret.valueRedacted !== true && secret.value.length === 0,
+    ...(secret?.sensitive === false && secret.valueRedacted !== true
+      ? { originalPlainSecret: secret.value }
+      : {}),
+    callbackPort: oauth?.callbackPort === undefined ? "" : String(oauth.callbackPort),
     issuer: oauth?.issuer ?? "",
     tokenEndpoint: oauth?.tokenEndpoint ?? "",
   };
@@ -95,8 +105,9 @@ export const keepsSavedValue = (variable: McpVariableDraft) =>
 export type McpServerDraftProblem =
   | { readonly field: "name"; readonly reason: "invalid" | "taken" }
   | { readonly field: "command" | "url"; readonly reason: "missing" | "invalid" }
+  | { readonly field: "clientSecret"; readonly reason: "missing" }
   | {
-      readonly field: "issuer" | "tokenEndpoint" | "clientId";
+      readonly field: "issuer" | "tokenEndpoint" | "clientId" | "callbackPort";
       readonly reason: "invalid" | "missing";
     }
   | {
@@ -106,7 +117,16 @@ export type McpServerDraftProblem =
     };
 
 const isServerName = Schema.is(McpServerName);
+const isCallbackPort = Schema.is(McpOAuthCallbackPort);
 const VARIABLE_NAME = /^[^\s=:]+$/;
+
+function parseCallbackPort(text: string): number | "invalid" | undefined {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return undefined;
+  if (!/^\d+$/.test(trimmed)) return "invalid";
+  const port = Number(trimmed);
+  return isCallbackPort(port) ? port : "invalid";
+}
 // The server expands `${NAME}`, `${NAME:-default}` and `${env:NAME}` when a session starts.
 const ENVIRONMENT_REFERENCE = /\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}/g;
 
@@ -138,6 +158,12 @@ export function draftProblem(
     const { oauth } = draft;
     if (oauth.manual) {
       if (oauth.clientId.trim().length === 0) return { field: "clientId", reason: "missing" };
+      if (oauth.secretToEnter && oauth.clientSecret.trim().length === 0) {
+        return { field: "clientSecret", reason: "missing" };
+      }
+      if (parseCallbackPort(oauth.callbackPort) === "invalid") {
+        return { field: "callbackPort", reason: "invalid" };
+      }
       for (const field of ["issuer", "tokenEndpoint"] as const) {
         const value = oauth[field].trim();
         if (value.length === 0) continue;
@@ -183,12 +209,14 @@ function oauthOf(oauth: McpOAuthDraft): Extract<McpServerTransport, { type: "htt
   if (!oauth.manual || clientId.length === 0) return undefined;
   const clientSecret =
     oauth.clientSecret.length > 0
-      ? { value: oauth.clientSecret, sensitive: true }
+      ? { value: oauth.clientSecret, sensitive: oauth.clientSecret !== oauth.originalPlainSecret }
       : oauth.secretSaved
         ? { value: "", sensitive: true, valueRedacted: true }
         : undefined;
+  const callbackPort = parseCallbackPort(oauth.callbackPort);
   return {
     clientId,
+    ...(typeof callbackPort === "number" ? { callbackPort } : {}),
     ...(oauth.issuer.trim().length === 0 ? {} : { issuer: oauth.issuer.trim() }),
     ...(oauth.tokenEndpoint.trim().length === 0
       ? {}

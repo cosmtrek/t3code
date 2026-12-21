@@ -208,8 +208,29 @@ function sameVariables(found: McpServerTransport, saved: McpServerTransport): bo
   );
 }
 
+function sameOAuth(found: McpServerTransport, saved: McpServerTransport): boolean {
+  if (found.type !== "http" || saved.type !== "http") return true;
+  const { oauth: foundOAuth } = found;
+  const { oauth: savedOAuth } = saved;
+  if (foundOAuth === undefined || savedOAuth === undefined) return foundOAuth === savedOAuth;
+  if (
+    foundOAuth.clientId !== savedOAuth.clientId ||
+    foundOAuth.callbackPort !== savedOAuth.callbackPort ||
+    foundOAuth.issuer !== savedOAuth.issuer ||
+    foundOAuth.tokenEndpoint !== savedOAuth.tokenEndpoint
+  ) {
+    return false;
+  }
+  const foundSecret = foundOAuth.clientSecret;
+  const savedSecret = savedOAuth.clientSecret;
+  if (foundSecret === undefined || savedSecret === undefined) return foundSecret === savedSecret;
+  return (
+    foundSecret.sensitive || (!savedSecret.sensitive && savedSecret.value === foundSecret.value)
+  );
+}
+
 /**
- * Added when T3 has the server at the same address and variables under the agent's name, or the
+ * Added when T3 has matching address, variables and OAuth settings under the agent's name, or the
  * `-<n>` name an import picks when that one is taken; a different server sharing the name is still
  * offered.
  */
@@ -223,7 +244,8 @@ export function isAgentMcpServerInT3(
     ([name, config]) =>
       isSuggestedMcpServerName(server.name, name) &&
       sameAddress(transport, config.transport) &&
-      sameVariables(transport, config.transport),
+      sameVariables(transport, config.transport) &&
+      sameOAuth(transport, config.transport),
   );
 }
 

@@ -142,8 +142,10 @@ const readCapped = <E>(body: Stream.Stream<Uint8Array, E>) =>
 
 /** A pasted address may lack its scheme. */
 function parsePasted(text: string): URL | undefined {
-  for (const candidate of [text.trim(), `http://${text.trim()}`]) {
-    if (URL.canParse(candidate)) return new URL(candidate);
+  const trimmed = text.trim();
+  for (const candidate of [trimmed, `http://${trimmed}`]) {
+    const parsed = URL.parse(candidate);
+    if (parsed?.protocol === "http:" || parsed?.protocol === "https:") return parsed;
   }
   return undefined;
 }
@@ -151,6 +153,24 @@ function parsePasted(text: string): URL | undefined {
 /** Equal as identifiers: RFC 8414 and 9728 compare them exactly, a trailing slash aside. */
 const sameIdentifier = (left: string, right: string) =>
   left.replace(/\/$/, "") === right.replace(/\/$/, "");
+
+/**
+ * A resource identifier covers the endpoint when it names it or a path above it on the same
+ * origin: servers such as Slack name their origin from the root metadata document.
+ */
+const resourceCovers = (named: string, url: string) => {
+  if (sameIdentifier(named, url)) return true;
+  if (!URL.canParse(named)) return false;
+  const resource = new URL(named);
+  const endpoint = new URL(url);
+  const base = resource.pathname.replace(/\/$/, "");
+  return (
+    resource.origin === endpoint.origin &&
+    resource.search === "" &&
+    resource.hash === "" &&
+    (endpoint.pathname === base || endpoint.pathname.startsWith(`${base}/`))
+  );
+};
 
 const configuredOAuth = (server: ResolvedMcpServer) =>
   server.transport.type === "http" ? server.transport.oauth : undefined;
@@ -371,7 +391,7 @@ const make = Effect.gen(function* () {
       (yield* challengedMetadata(resource));
     // A resource document naming another resource describes some other server (RFC 9728 §3.3).
     const named = stringOf(protectedResource?.resource);
-    if (named !== undefined && !sameIdentifier(named, url)) {
+    if (named !== undefined && !resourceCovers(named, url)) {
       discovered.set(url, { at: now, value: null });
       return null;
     }
@@ -511,11 +531,15 @@ const make = Effect.gen(function* () {
     if (!tokenEndpointTrusted(server, discovery.issuer, discovery.tokenEndpoint)) {
       return yield* refuseTrust(server);
     }
+    const configured = configuredOAuth(server);
     // Nothing listens here: the user pastes back the address the browser was sent to.
-    const port = yield* random.intBetween(20_000, 60_000);
-    const redirectUri = `http://127.0.0.1:${port}/callback`;
-    const registered =
-      server.transport.type === "http" ? server.transport.oauth?.clientId : undefined;
+    // A configured port uses `localhost` to match clients registered with fixed loopback URIs
+    // (such as Slack's published app on port 3118); dynamic ports stay on `127.0.0.1`.
+    const redirectUri =
+      configured?.callbackPort !== undefined
+        ? `http://localhost:${configured.callbackPort}/callback`
+        : `http://127.0.0.1:${yield* random.intBetween(20_000, 60_000)}/callback`;
+    const registered = configured?.clientId;
     let client: { readonly clientId: string; readonly issuedClientSecret: string | undefined };
     if (registered !== undefined) {
       if (!configuredIssuerAllowed(server, discovery.issuer)) return yield* refuseTrust(server);

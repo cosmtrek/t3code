@@ -96,6 +96,15 @@ function mcpServersView(servers: { readonly [name: string]: McpServerEntry }) {
                   : {
                       oauth: {
                         clientId: transport.oauth.clientId,
+                        ...(transport.oauth.callbackPort === undefined
+                          ? {}
+                          : { callbackPort: transport.oauth.callbackPort }),
+                        ...(transport.oauth.issuer === undefined
+                          ? {}
+                          : { issuer: transport.oauth.issuer }),
+                        ...(transport.oauth.tokenEndpoint === undefined
+                          ? {}
+                          : { tokenEndpoint: transport.oauth.tokenEndpoint }),
                         ...(transport.oauth.clientSecret === undefined
                           ? {}
                           : {
@@ -122,7 +131,13 @@ interface McpServerInput {
   readonly env?: { readonly [name: string]: McpValue };
   readonly url?: string;
   readonly headers?: { readonly [name: string]: McpValue };
-  readonly oauth?: { readonly clientId: string; readonly clientSecret?: McpValue };
+  readonly oauth?: {
+    readonly clientId: string;
+    readonly callbackPort?: number;
+    readonly issuer?: string;
+    readonly tokenEndpoint?: string;
+    readonly clientSecret?: McpValue;
+  };
 }
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -218,6 +233,13 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
       : {
           oauth: {
             clientId: server.oauth.clientId,
+            ...(server.oauth.callbackPort === undefined
+              ? {}
+              : { callbackPort: server.oauth.callbackPort }),
+            ...(server.oauth.issuer === undefined ? {} : { issuer: server.oauth.issuer }),
+            ...(server.oauth.tokenEndpoint === undefined
+              ? {}
+              : { tokenEndpoint: server.oauth.tokenEndpoint }),
             ...(clientSecret === undefined ? {} : { clientSecret }),
           },
         };
@@ -245,7 +267,12 @@ const projectServerEntry = Effect.fn("EnvironmentToolkit.projectServerEntry")(fu
   if (server.command !== undefined || server.url !== undefined) {
     return yield* mcpServerConfig(server, existing, projectId);
   }
-  if (server.args !== undefined || server.env !== undefined || server.headers !== undefined) {
+  if (
+    server.args !== undefined ||
+    server.env !== undefined ||
+    server.headers !== undefined ||
+    server.oauth !== undefined
+  ) {
     return yield* invalid(
       "Give `command` or `url`, or only `enabled` to switch the environment's.",
     );
