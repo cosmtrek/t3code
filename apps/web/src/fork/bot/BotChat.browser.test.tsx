@@ -16,6 +16,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../../test/render";
+import * as longLivedAssetUrls from "../../assets/longLivedAssetUrls";
 import { clearComposerDraftsEnvironment, useComposerDraftStore } from "../../composerDraftStore";
 import { SharedTooltipProvider } from "../../components/ui/shared-tooltip";
 import {
@@ -100,6 +101,8 @@ vi.mock(import("../../assets/assetUrls"), async (original) => ({
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
     ),
 }));
+
+vi.mock(import("../../assets/longLivedAssetUrls"), { spy: true });
 
 const environmentId = EnvironmentId.make("bot-attachment-test");
 const createdAt = "2026-11-28T10:00:00Z";
@@ -632,6 +635,11 @@ it("keeps the bot draft out of thread environment cleanup", () => {
 
 it("puts stream card metadata in the footer and keeps Resume in the composer banner", async () => {
   const botId = "cards-bot";
+  using _renderUrl = vi.spyOn(longLivedAssetUrls, "useLongLivedAssetUrl").mockReturnValue({
+    _tag: "Success",
+    url: "data:text/html,%3Cp%3EBuild%20details%3C%2Fp%3E",
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  });
   const base = botDetail(botId, []);
   const failureEnd = "2026-11-28T10:01:00Z";
   const { messages } = setup(botId, {
@@ -677,6 +685,23 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
       turnRunId: null,
     },
     {
+      id: "html-routine",
+      role: "event",
+      text: 'Routine "Publish chart" triggered',
+      createdAt,
+      turnRunId: "chart-run",
+      event: { kind: "routine" },
+    },
+    {
+      id: "html-report",
+      role: "bot",
+      text: "",
+      renders: [{ attachmentId: "chart-report", title: "Daily chart", height: 480 }],
+      createdAt,
+      turnRunId: "chart-run",
+      routineMessageId: "html-routine",
+    },
+    {
       id: "quiet-routine",
       role: "event",
       text: 'Routine "Check deploys" triggered',
@@ -713,6 +738,16 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
   await expect.element(routine.getByRole("button", { name: "Open thread" })).toBeVisible();
   expect(routine.element().firstElementChild?.textContent).toBe("Check builds");
   expect(routine.element().lastElementChild?.textContent).toMatch(/^.+ · By hand$/);
+
+  const htmlRoutine = screen.getByRole("article", { name: "Publish chart" });
+  await expect.element(htmlRoutine.getByRole("button", { name: "Open thread" })).toBeVisible();
+  expect(htmlRoutine.element().querySelector('iframe[title="Daily chart"]')).toBeVisible();
+  await expect
+    .element(htmlRoutine.getByRole("button", { name: "Copy report" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(htmlRoutine.getByRole("button", { name: "Open in panel" }))
+    .not.toBeInTheDocument();
 
   const quiet = screen.getByRole("article", { name: "Check deploys" });
   await expect.element(quiet).toBeVisible();

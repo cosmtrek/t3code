@@ -90,11 +90,12 @@ it.effect("rebinds a mixed turn with its original metadata, routine claim, and C
     } as const;
     yield* store.addChat(user);
     yield* store.enqueue(botId, "Check", true, AT, { chat: routine, routineId: 1 });
-    const [event] = yield* store.queued(botId);
+    yield* store.enqueue(botId, "Worker result", true, AT, { messageId: routine.id, routineId: 1 });
+    const events = yield* store.queued(botId);
     yield* store.startTurn(
       { botId, runId: "a", threadId: "thread", startedAt: AT },
       [user.id],
-      [event!.id],
+      events.map((event) => event.id),
     );
     yield* store.markSaid(botId);
     const page = { attachmentId: "page", title: "CLI chart", height: 480 };
@@ -119,9 +120,14 @@ it.effect("rebinds a mixed turn with its original metadata, routine claim, and C
     expect(yield* store.pendingRenders(botId, "c")).toEqual([page]);
     expect(yield* store.queued(botId)).toEqual([]);
     expect(yield* store.turnRoutineMessageIdForRoutine(botId, "c", 1)).toBe(routine.id);
-    expect(yield* store.endTurn(botId, "c", [], AT, true)).toMatchObject({ renders: ["page"] });
-    expect(yield* store.queued(botId)).toMatchObject([
-      { id: event!.id, text: "Check", wakes: false },
+    expect(yield* store.endTurn(botId, "c", [], AT, true)).toEqual({
+      renders: ["page"],
+      dropped: [],
+    });
+    expect(yield* store.queued(botId)).toEqual([{ ...events[1], wakes: false }]);
+    expect((yield* store.recentChat(botId, 10)).map(({ turnRunId }) => turnRunId)).toEqual([
+      "c",
+      null,
     ]);
     expect(yield* store.getTurn(botId)).toBeNull();
   }).pipe(Effect.provide(NodeServices.layer)),
@@ -161,7 +167,9 @@ const seedLegacy = (file: string) => {
   }
 };
 
-const removeV25 = `
+const removeV25ThroughV27 = `
+  ALTER TABLE bots DROP COLUMN stale_noticed_day;
+  DROP TABLE bot_renders;
   DROP TABLE thread_user_messages;
   DROP TABLE thread_reported_runs;
   DROP TABLE thread_routine_messages;
@@ -286,7 +294,7 @@ describe("BotStore", () => {
       );
       {
         using db = new NodeSqlite.DatabaseSync(file);
-        db.exec(`${removeV25}
+        db.exec(`${removeV25ThroughV27}
           DROP INDEX thread_routine_runs_by_message;
           DROP TABLE thread_routine_runs;
           DROP INDEX queue_routine_message;
@@ -300,7 +308,7 @@ describe("BotStore", () => {
           ALTER TABLE questions DROP COLUMN can_settle;
           ALTER TABLE questions ADD COLUMN follow_up_key TEXT;
           ALTER TABLE questions ADD COLUMN draft_version TEXT;
-          DROP TABLE bot_renders; PRAGMA user_version = 21;`);
+          PRAGMA user_version = 21;`);
       }
       const store = yield* BotStore.make(file);
       yield* addChat(store, "no-cursor", "After upgrade");
@@ -726,7 +734,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(26);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(27);
           expect(
             raw
               .prepare("SELECT attachments, routine_message_id FROM chat WHERE id = 'reply'")
@@ -769,7 +777,7 @@ describe("BotStore", () => {
       // Simulate a v23 database with a queued routine trigger and a waking item event.
       {
         using db = new NodeSqlite.DatabaseSync(file);
-        db.exec(`${removeV25}
+        db.exec(`${removeV25ThroughV27}
           DROP INDEX thread_routine_runs_by_message;
             DROP TABLE thread_routine_runs;
             DROP INDEX queue_routine_message;
@@ -780,7 +788,8 @@ describe("BotStore", () => {
             ALTER TABLE queue DROP COLUMN is_routine_trigger;
             ALTER TABLE queue DROP COLUMN originally_wakes;
             ALTER TABLE queue DROP COLUMN routine_id;
-            DROP TABLE bot_renders; PRAGMA user_version = 23;`);
+            UPDATE bots SET last_turn_day = '2026-11-01' WHERE id = 'bot';
+            PRAGMA user_version = 23;`);
         db.prepare(
           `INSERT INTO chat (id, bot_id, seq, role, text, created_at, event)
              VALUES ('msg_routine_legacy', 'bot', 1, 'event', 'Routine "Daily digest" triggered', ?, '{"kind":"routine"}')`,
@@ -796,24 +805,23 @@ describe("BotStore", () => {
         ).run(AT);
       }
       const upgraded = yield* BotStore.make(file);
+      expect(yield* upgraded.getBot("bot")).toMatchObject({
+        lastTurnDay: "2026-11-01",
+        staleNoticedDay: "2026-11-01",
+      });
       const queued = yield* upgraded.queued("bot");
       expect(queued).toHaveLength(2);
       yield* upgraded.startTurn(
         { botId: "bot", runId: "r1", threadId: "t1", startedAt: AT },
         [],
-        [queued[0]!.id],
+        queued.map((event) => event.id),
       );
       expect(yield* upgraded.turnRoutineMessageIdForRoutine("bot", "r1", routineId)).toBe(
         "msg_routine_legacy",
       );
-      yield* upgraded.endTurn("bot", "r1", [], AT, true);
-      // Simulate starting a turn with both the retried routine and the waking item event.
-      yield* upgraded.startTurn(
-        { botId: "bot", runId: "r2", threadId: "t1", startedAt: AT },
-        [],
-        queued.map((event) => event.id),
-      );
-      expect(yield* upgraded.turnReplyRoutineMessageId("bot", "r2")).toBeNull();
+      expect(yield* upgraded.turnReplyRoutineMessageId("bot", "r1")).toBeNull();
+      expect(yield* upgraded.endTurn("bot", "r1", [], AT, true)).toMatchObject({ dropped: [] });
+      expect(yield* upgraded.queued("bot")).toEqual([queued[1]]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -865,7 +873,7 @@ describe("BotStore", () => {
         );
         {
           using db = new NodeSqlite.DatabaseSync(file);
-          db.exec(`${removeV25} DROP TABLE bot_renders; PRAGMA user_version = 24;`);
+          db.exec(`${removeV25ThroughV27} PRAGMA user_version = 24;`);
         }
         const store = yield* BotStore.make(file);
         const failed = (yield* store.getThread("known"))!;

@@ -2548,6 +2548,11 @@ describe("bot turns", () => {
           schedule: { type: "daily", time: "09:00" },
           nextDueAt: null,
         });
+        yield* store.addItem(
+          botId,
+          { title: "Old investigation", note: "" },
+          "1900-01-01T00:00:00.000Z",
+        );
         yield* h.bot.setPaused({ botId, paused: true });
         yield* store.enqueue(botId, "An unrelated worker completed", false, "t0");
         yield* h.bot.runRoutineNow({ botId, routineId });
@@ -2568,6 +2573,11 @@ describe("bot turns", () => {
         expect(h.packets[0]).toContain("Current firing result");
         expect(h.packets[0]).not.toContain("An unrelated worker completed");
         expect(h.packets[0]).not.toContain("Earlier firing result");
+        expect(h.packets[0]).not.toContain("## Stale");
+        expect(yield* store.getBot(botId)).toMatchObject({
+          turnsToday: 1,
+          staleNoticedDay: null,
+        });
         expect(yield* store.queued(botId)).toEqual([unrelated, earlier]);
         expect(yield* chatOf(h, botId)).toEqual([["event", 'Routine "PR check" run by hand']]);
         yield* endRun(h, botId, 0, "Two PRs wait for review.");
@@ -2579,9 +2589,46 @@ describe("bot turns", () => {
         yield* h.sendAndDrain({ botId, text: "What else happened?" });
         expect(h.packets[1]).toContain("An unrelated worker completed");
         expect(h.packets[1]).toContain("Earlier firing result");
+        expect(h.packets[1]).toContain("## Stale");
         expect(yield* store.queued(botId)).toEqual([]);
+        const counted = (yield* store.getBot(botId))!;
+        expect(counted.staleNoticedDay).toBe(counted.lastTurnDay);
+        yield* endRun(h, botId, 1, "The worker completed.");
+        yield* h.sendAndDrain({ botId, text: "Thanks." });
+        expect(h.packets[2]).not.toContain("## Stale");
       }),
     ),
+  );
+
+  it.effect(
+    "claims only the event batch sent to the model, with waking events first in selection",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const store = h.runtime.existingStore()!;
+          for (let index = 0; index < 31; index++) {
+            yield* store.enqueue(botId, `Passive completion [${index}]`, false, "t0");
+          }
+          yield* store.enqueue(botId, "Wake for an item update", true, "t0");
+          const queued = yield* store.queued(botId);
+          yield* h.sendAndDrain({ botId, text: "What's new?" });
+          const packet = h.packets[0]!;
+          for (const event of [...queued.slice(0, 29), queued[31]!]) {
+            expect(packet).toContain(event.text);
+          }
+          expect(packet.indexOf(queued[28]!.text)).toBeLessThan(packet.indexOf(queued[31]!.text));
+          for (const event of queued.slice(29, 31)) {
+            expect(packet).not.toContain(event.text);
+          }
+          expect(yield* store.queued(botId)).toEqual(queued.slice(29, 31));
+          yield* endRun(h, botId, 0, "Here's the update.");
+          yield* h.sendAndDrain({ botId, text: "Anything else?" });
+          expect(h.packets[1]).toContain(queued[29]!.text);
+          expect(h.packets[1]).toContain(queued[30]!.text);
+          expect(yield* store.queued(botId)).toEqual([]);
+        }),
+      ),
   );
 
   it.effect("removes a routine the user deletes, and only that bot's", () =>
@@ -3308,8 +3355,8 @@ describe("bot turns", () => {
             reports: [],
           });
 
-          // R5: A failed routine trigger retried alongside its own worker wakeup and another new
-          // routine trigger keeps the combined reply in main chat (not allFreshTriggers).
+          // R5: A failed trigger is consumed, but its worker can still wake alongside a new
+          // routine trigger. The combined reply stays in main chat.
           yield* h.bot.runRoutineNow({ botId, routineId: routineA });
           const failRoutineRun = h.runs.at(-1)!.runId;
           yield* tool(
@@ -3322,6 +3369,13 @@ describe("bot turns", () => {
           );
           const failRoutineWorker = h.runs.at(-1)!;
           yield* h.bot.finishRun(botId, failRoutineRun, "failed");
+          expect(yield* store.queued(botId)).toEqual([]);
+          expect(
+            groupBotChat((yield* store.chatPage(botId, 50)).chat, "last").slice(-2),
+          ).toMatchObject([
+            { kind: "routine", title: "Routine A", quiet: false, reports: [] },
+            { kind: "failure", label: "Turn failed" },
+          ]);
           yield* h.bot.setPaused({ botId, paused: true });
           yield* emitRun(
             failRoutineWorker.threadId,
@@ -3331,6 +3385,10 @@ describe("bot turns", () => {
           );
           yield* h.bot.runRoutineNow({ botId, routineId: routineB });
           yield* h.bot.setPaused({ botId, paused: false });
+          expect(h.packets.at(-1)).toContain("A recovered.");
+          expect(h.packets.at(-1)).not.toContain(
+            `The user ran routine ${routineA} "Routine A" by hand`,
+          );
           const retriedRoutineRun = h.runs.at(-1)!.runId;
           h.replies.set(retriedRoutineRun, "Combined retried A and new B.");
           yield* h.bot.finishRun(botId, retriedRoutineRun, "completed");
@@ -4045,7 +4103,7 @@ describe("bot turns", () => {
         expect((yield* read()).bot.turnsToday).toBe(1);
 
         // A count left from an earlier day reads as none used today.
-        yield* h.runtime.existingStore()!.countTurn(botId, "2000-01-01");
+        yield* h.runtime.existingStore()!.countTurn(botId, "2000-01-01", true);
         expect((yield* read()).bot.turnsToday).toBe(0);
       }),
     ),

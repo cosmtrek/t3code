@@ -75,6 +75,7 @@ import {
   buildPacket,
   chatPreview,
   contextFill,
+  EVENT_LIMIT,
   followUpAssigned,
   FRESH_AT,
   RECENT_CHAT_LIMIT,
@@ -1185,16 +1186,28 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
       const queued = yield* store.queued(botId);
       const wakingEvents = queued.filter((event) => event.wakes);
       if (waiting.length === 0 && wakingEvents.length === 0) return null;
-      let turnEvents = queued;
-      if (waiting.length === 0 && wakingEvents.every((event) => event.routineMessageId !== null)) {
+      const pureRoutineWake =
+        waiting.length === 0 && wakingEvents.every((event) => event.routineMessageId !== null);
+      let eligibleEvents = queued;
+      if (pureRoutineWake) {
         const wakingRoutineMessageIds = new Set(
           wakingEvents.map((event) => event.routineMessageId),
         );
-        turnEvents = queued.filter(
+        eligibleEvents = queued.filter(
           (event) =>
             event.routineMessageId !== null && wakingRoutineMessageIds.has(event.routineMessageId),
         );
       }
+      const prioritizedEvents = wakingEvents.slice(0, EVENT_LIMIT);
+      const turnEvents =
+        eligibleEvents.length <= EVENT_LIMIT
+          ? eligibleEvents
+          : [
+              ...prioritizedEvents,
+              ...eligibleEvents
+                .filter((event) => !event.wakes)
+                .slice(0, EVENT_LIMIT - prioritizedEvents.length),
+            ].sort((left, right) => left.id - right.id);
       const now = yield* DateTime.nowInCurrentZone.pipe(DateTime.withCurrentZoneLocal);
       const today = localDay(now);
       const firstTurnToday = bot.lastTurnDay !== today;
@@ -1244,7 +1257,7 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
           attachmentsDir,
           events: turnEvents.map((event) => event.text),
           now: DateTime.toDateUtc(now),
-          firstTurnToday,
+          firstTurnToday: !pureRoutineWake && bot.staleNoticedDay !== today,
           connectors: yield* briefFor(bot),
           threadModel: modelFlags(yield* threadModelFor(bot)),
         },
@@ -1273,7 +1286,7 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
         turnEvents.map((event) => event.id),
       );
       yield* store.setSeenPacket(botId, { model: bot.modelSelection, sections: packet.sections });
-      yield* store.countTurn(botId, today);
+      yield* store.countTurn(botId, today, !pureRoutineWake);
       runtime.publish(botId);
       return null;
     }).pipe(Effect.tap((failure) => (failure === null ? Effect.void : postError(botId, failure)))),

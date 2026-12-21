@@ -28,6 +28,7 @@ export interface Bot {
   readonly workProjectId: string | null;
   /** The local day of its last turn; a new day starts a fresh provider session. */
   readonly lastTurnDay: string | null;
+  readonly staleNoticedDay: string | null;
   /** Turns started on `lastTurnDay`. */
   readonly turnsToday: number;
   readonly paused: boolean;
@@ -593,6 +594,8 @@ const MIGRATIONS: ReadonlyArray<string> = [
   );
   CREATE INDEX bot_renders_run ON bot_renders (bot_id, run_id, consumed_at, seq);
   CREATE INDEX bot_renders_bot ON bot_renders (bot_id);`,
+  `ALTER TABLE bots ADD COLUMN stale_noticed_day TEXT;
+   UPDATE bots SET stale_noticed_day = last_turn_day;`,
 ];
 
 /** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
@@ -660,6 +663,7 @@ function toBot(row: Row): Bot {
     memoryThreadId: nullableText(row, "memory_thread_id"),
     workProjectId: nullableText(row, "work_project_id"),
     lastTurnDay: nullableText(row, "last_turn_day"),
+    staleNoticedDay: nullableText(row, "stale_noticed_day"),
     turnsToday: Number(row.turns_today),
     paused: Number(row.paused) === 1,
     settings: toSettings(text(row, "settings")),
@@ -1435,12 +1439,16 @@ class BotDatabase {
   }
 
   /** Counts a turn on `day`, starting the count over on a new day. */
-  countTurn(id: string, day: string) {
+  countTurn(id: string, day: string, noticeStale: boolean) {
     this.db
       .prepare(
-        "UPDATE bots SET turns_today = CASE WHEN last_turn_day = ? THEN turns_today + 1 ELSE 1 END, last_turn_day = ? WHERE id = ?",
+        `UPDATE bots SET
+           turns_today = CASE WHEN last_turn_day = ?1 THEN turns_today + 1 ELSE 1 END,
+           last_turn_day = ?1,
+           stale_noticed_day = CASE WHEN ?2 THEN ?1 ELSE stale_noticed_day END
+         WHERE id = ?3`,
       )
-      .run(day, day, id);
+      .run(day, noticeStale ? 1 : 0, id);
   }
 
   /** Claims the day's one over-budget notice; false when it already went out that day. */
@@ -2018,6 +2026,11 @@ class BotDatabase {
                  AND id IN (SELECT routine_message_id FROM queue WHERE bot_id = ? AND taken_by = ? AND routine_message_id IS NOT NULL)`,
             )
             .run(botId, runId, botId, runId);
+          this.db
+            .prepare(
+              "DELETE FROM queue WHERE bot_id = ? AND taken_by = ? AND is_routine_trigger = 1",
+            )
+            .run(botId, runId);
           dropped = (
             this.db
               .prepare(
