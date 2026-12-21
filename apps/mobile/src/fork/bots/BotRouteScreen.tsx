@@ -672,6 +672,11 @@ function ChatRow({
     );
   if (row.kind === "routine") {
     const hasReports = row.reports.length > 0;
+    const combinedText = row.reports
+      .map((report) => report.text)
+      .filter(Boolean)
+      .join("\n\n");
+    const hasReportText = combinedText.trim().length > 0;
     const note = botRoutineNote(row);
     const time = botFailureTime(row.start, row.end, chatTime, minuteTime);
     return (
@@ -680,19 +685,12 @@ function ChatRow({
         title={row.title}
         meta={note ? `${time} · ${note}` : time}
         headerActions={
-          hasReports ? (
+          hasReportText ? (
             <>
               <BotCardAction
                 icon="doc.on.doc"
                 accessibilityLabel="Copy report"
-                onPress={() =>
-                  copyTextWithHaptic(
-                    row.reports
-                      .map((report) => report.text)
-                      .filter(Boolean)
-                      .join("\n\n"),
-                  )
-                }
+                onPress={() => copyTextWithHaptic(combinedText)}
               />
               {viewThread}
             </>

@@ -559,13 +559,14 @@ function BotRoutineCard({
     .map((report) => report.text)
     .filter(Boolean)
     .join("\n\n");
+  const hasReportText = combinedText.trim().length > 0;
   return (
     <BotCard
       icon={<ClockIcon className="size-3.5" />}
       title={row.title}
       meta={meta}
       headerActions={
-        hasReports ? (
+        hasReportText ? (
           <>
             <IconAction
               label="Open in panel"

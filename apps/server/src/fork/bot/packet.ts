@@ -33,7 +33,7 @@ export const RECENT_CHAT_LIMIT = 10;
 /** One chat message in the packet; a longer one is cut, its rest stays in the chat. */
 const MESSAGE_CHARS = 2_000;
 /** Events past this many are counted, not listed. */
-const EVENT_LIMIT = 30;
+export const EVENT_LIMIT = 30;
 const STALE_AFTER_DAYS = 7;
 
 /** Share of a thread's context past which it should start on a fresh one. */
