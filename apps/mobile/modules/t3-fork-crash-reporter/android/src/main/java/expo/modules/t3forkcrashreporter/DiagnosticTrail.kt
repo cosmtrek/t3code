@@ -16,6 +16,7 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentManager
 import com.facebook.react.ReactHost
+import com.facebook.react.internal.featureflags.ReactNativeFeatureFlags
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -150,6 +151,10 @@ internal class DiagnosticTrail(
       put("hasJsUiMounted", heartbeat != null)
       put("lastJsHeartbeatUptimeMs", heartbeat)
       put("lastTrimLevel", trimLevel)
+      put(
+        "disableViewPreallocationAndroid",
+        runCatching { ReactNativeFeatureFlags.disableViewPreallocationAndroid() }.getOrNull(),
+      )
     })
   }
 
