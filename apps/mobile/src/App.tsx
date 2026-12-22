@@ -5,7 +5,10 @@ import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
 import { useLocale } from "gt-react-native";
-import { scheduleLocalExitScan } from "./fork/crashReporting/recordCrash";
+import {
+  recordLocalNavigationState,
+  startLocalCrashDiagnostics,
+} from "./fork/crashReporting/recordCrash";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AppState, Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -230,6 +233,7 @@ function linkToAppPath(href: string): void {
 const Navigation = createStaticNavigation(RootStack);
 
 function handleNavigationStateChange(state: NavigationState | undefined): void {
+  recordLocalNavigationState(state);
   recordWorkspaceSelections(state);
   presentPendingIncomingShare();
   resolvePendingNewTaskPromptLink(state);
@@ -401,7 +405,7 @@ function QuickActionsLanguage() {
 
 export default function App() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- schedules one native exit-info scan after mount
-  useEffect(scheduleLocalExitScan, []);
+  useEffect(startLocalCrashDiagnostics, []);
 
   return (
     <RegistryContext.Provider value={appAtomRegistry}>

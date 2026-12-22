@@ -9,3 +9,8 @@ version = '0.0.0'
 android {
   namespace 'expo.modules.t3forkcrashreporter'
 }
+
+dependencies {
+  implementation 'com.facebook.react:react-android'
+  compileOnly 'androidx.fragment:fragment:1.8.5'
+}

@@ -8,6 +8,9 @@ interface CrashFile {
 }
 
 interface NativeCrashReporter {
+  recordBreadcrumb?(event: string, dataJson: string | null): void;
+  recordHeartbeat?(routeName: string | null): void;
+  getPreviousSessionAsync?(): Promise<string | null>;
   writeCrashSync(json: string): boolean;
   writeCrashAsync(json: string): Promise<boolean>;
   prepareExitScanAsync(): Promise<boolean>;
