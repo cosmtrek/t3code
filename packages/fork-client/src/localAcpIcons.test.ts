@@ -23,13 +23,31 @@ describe("Local ACP icons", () => {
     (command) => expect(autoLocalAcpIconPreset(command)?.id).toBe("deepseek"),
   );
 
-  it.each(["dsh-other", "/opt/bin/dsh.js", "node", "dsh --stdio"])(
-    "leaves %s on the default icon",
-    (command) => expect(autoLocalAcpIconPreset(command)).toBeNull(),
+  it.each([
+    "traex",
+    "TRAEX.EXE",
+    ' "C:\\Users\\name\\traex.cmd" ',
+    "/opt/bin/traex",
+    "' /opt/bin/TRAEX '",
+  ])("recognizes TRAE from %s", (command) =>
+    expect(autoLocalAcpIconPreset(command)?.id).toBe("trae"),
+  );
+
+  it.each([
+    "dsh-other",
+    "/opt/bin/dsh.js",
+    "trae",
+    "traex-other",
+    "/opt/bin/traex.js",
+    "node",
+    "dsh --stdio",
+  ])("leaves %s on the default icon", (command) =>
+    expect(autoLocalAcpIconPreset(command)).toBeNull(),
   );
 
   it("resolves all choices from settings with a safe unknown-preset fallback", () => {
     expect(resolveForkLocalAcpIconUrl(local())).toBe("fork-icon:deepseek");
+    expect(resolveForkLocalAcpIconUrl(local({ commandPath: "traex" }))).toBe("fork-icon:trae");
     expect(
       resolveForkLocalAcpIconUrl(local({ commandPath: "node", commandArgs: ["dsh"] })),
     ).toBeNull();
@@ -39,6 +57,11 @@ describe("Local ACP icons", () => {
         local({ commandPath: "node", forkLocalAcpIcon: { kind: "preset", presetId: "deepseek" } }),
       ),
     ).toBe("fork-icon:deepseek");
+    expect(
+      resolveForkLocalAcpIconUrl(
+        local({ commandPath: "node", forkLocalAcpIcon: { kind: "preset", presetId: "trae" } }),
+      ),
+    ).toBe("fork-icon:trae");
     expect(
       resolveForkLocalAcpIconUrl(local({ forkLocalAcpIcon: { kind: "custom", dataUrl: png } })),
     ).toBe(png);
@@ -53,6 +76,7 @@ describe("Local ACP icons", () => {
       ),
     ).toBeNull();
     expect(parseForkLocalAcpIconToken("fork-icon:deepseek")?.id).toBe("deepseek");
+    expect(parseForkLocalAcpIconToken("fork-icon:trae")?.id).toBe("trae");
     expect(parseForkLocalAcpIconToken("fork-icon:constructor")).toBeNull();
   });
 
