@@ -316,8 +316,10 @@ Review this list after every sync, and upstream whatever upstream would take.
 
 Fork APKs use **Settings → Diagnostics → Local crash logs** to inspect, copy, share, or
 clear reports saved on the device. The recording switch is independent of upstream
-crash reporting. Exit history is collected once after launch. A crash before the process
-metadata is persisted can appear with an unknown version and build.
+crash reporting. Diagnostics collects Android exit history after launch and when opened.
+**Previous session** shows the latest main-process exit, including normal exits, with
+any saved Activity, Fragment, React host, and navigation diagnostics. A crash before
+process metadata is persisted can appear with an unknown version and build.
 
 | File                                                                      | Fork seam                                                                                                           |
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -326,7 +328,8 @@ metadata is persisted can appear with an unknown version and build.
 | `apps/mobile/index.ts`                                                    | Installs the fork JavaScript error handler before app loading.                                                      |
 | `apps/mobile/src/features/observability/observe.ts`                       | Avoids loading upstream Observe and routes fork promise rejections locally.                                         |
 | `apps/mobile/src/components/RenderErrorBoundary.tsx`                      | Routes caught render failures through the active crash reporter.                                                    |
-| `apps/mobile/src/App.tsx`                                                 | Schedules one Android exit history scan after mounting.                                                             |
+| `apps/mobile/src/App.tsx`                                                 | Schedules exit history collection and forwards route names and foreground heartbeats.                               |
+| `apps/mobile/src/features/connection/WelcomeRouteScreen.tsx`              | Records when the sign-out cover appears and disappears.                                                             |
 | `apps/mobile/src/features/diagnostics/SettingsDiagnosticsRouteScreen.tsx` | Mounts the fork crash log viewer.                                                                                   |
 
 ### Bot seams

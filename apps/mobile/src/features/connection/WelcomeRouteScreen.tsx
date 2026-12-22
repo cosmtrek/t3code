@@ -14,6 +14,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { preloadWelcomeArt, WelcomeIntro } from "../../components/ui/WelcomeIntro";
 import { useControlTheme } from "../../components/ui/useControlTheme";
+import { recordLocalBreadcrumb } from "../../fork/crashReporting/recordCrash";
 import { releaseLaunchSplashForWelcome } from "../../lib/launch-splash";
 import { resetRootStack } from "../../lib/root-stack-reset";
 import { rootNavigationRef, whenRootNavigationReady } from "../../lib/rootNavigation";
@@ -189,6 +190,14 @@ export function WelcomeAfterSignOut() {
   const wasSignedIn = useRef(false);
   const [cover, setCover] = useState<"hidden" | "fading" | "ready">("hidden");
   const covering = cover !== "hidden";
+  const previousCovering = useRef(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- report committed sign-out cover visibility to native diagnostics.
+  useEffect(() => {
+    if (previousCovering.current === covering) return;
+    previousCovering.current = covering;
+    recordLocalBreadcrumb(covering ? "welcome_signout.visible" : "welcome_signout.hidden");
+  }, [covering]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clerk and the catalog change outside React; a sign-out that empties the catalog starts the cover.
   useEffect(() => {

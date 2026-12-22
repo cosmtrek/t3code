@@ -1,9 +1,11 @@
+import type { NavigationState } from "@react-navigation/native";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 
 import { createCrashRecorder, installErrorHandler } from "./errorHandler";
 import { formatCrashReport } from "./formatCrashReport";
+import { activeRouteName, createLocalExitScanner } from "./localDiagnostics";
 import { getCrashReporter, isForkLocalCrashBuild } from "./nativeCrashReporter";
 
 let enabled = true;
@@ -12,7 +14,7 @@ let sessionId: string | undefined;
 let sequence = 0;
 let installed = false;
 let scanTimer: ReturnType<typeof setTimeout> | undefined;
-let exitScan: Promise<void> | undefined;
+let currentRouteName: string | null = null;
 
 export async function changeLocalCrashRecording(value: boolean) {
   enabledGeneration += 1;
@@ -88,31 +90,84 @@ export function installLocalCrashHandler() {
   installed = true;
 }
 
-export function scanLocalExits(): Promise<void> {
-  if (scanTimer !== undefined) {
-    clearTimeout(scanTimer);
-    scanTimer = undefined;
+const scanExits = createLocalExitScanner(async () => {
+  const native = getCrashReporter();
+  if (!native) return;
+  const generation = enabledGeneration;
+  const nativeEnabled = await native.prepareExitScanAsync();
+  if (generation === enabledGeneration) {
+    enabled = nativeEnabled;
   }
-  exitScan ??= Promise.resolve()
-    .then(async () => {
-      const native = getCrashReporter();
-      if (!native) return;
-      const generation = enabledGeneration;
-      const nativeEnabled = await native.prepareExitScanAsync();
-      if (generation === enabledGeneration) {
-        enabled = nativeEnabled;
-      }
-      if (nativeEnabled && enabled) {
-        await native.collectHistoricalExitInfosAsync();
-      }
-    })
-    .catch(() => undefined);
-  return exitScan;
+  if (nativeEnabled && enabled) {
+    await native.collectHistoricalExitInfosAsync();
+  }
+});
+
+export function scanLocalExits(force = false): Promise<void> {
+  clearTimeout(scanTimer);
+  scanTimer = undefined;
+  return scanExits.run(force);
 }
 
 export function scheduleLocalExitScan() {
-  if (!isForkLocalCrashBuild || Platform.OS !== "android" || exitScan || scanTimer !== undefined) {
+  if (
+    !isForkLocalCrashBuild ||
+    Platform.OS !== "android" ||
+    scanExits.started() ||
+    scanTimer !== undefined
+  ) {
     return;
   }
   scanTimer = setTimeout(() => void scanLocalExits(), 2500);
+}
+
+export function recordLocalBreadcrumb(
+  event: string,
+  data?: Record<string, string | number | boolean | null>,
+) {
+  if (!enabled) return;
+  try {
+    getCrashReporter()?.recordBreadcrumb?.(event, data ? JSON.stringify(data) : null);
+  } catch {
+    // Diagnostics must not interrupt navigation or lifecycle callbacks.
+  }
+}
+
+export function recordLocalNavigationState(state: NavigationState | undefined) {
+  if (!getCrashReporter()) return;
+  const name = activeRouteName(state);
+  if (name === currentRouteName) return;
+  currentRouteName = name;
+  recordLocalBreadcrumb("nav.route", { route: name });
+}
+
+export function startLocalCrashDiagnostics() {
+  const native = getCrashReporter();
+  if (!native) return;
+  scheduleLocalExitScan();
+  const heartbeat = () => {
+    if (!enabled || AppState.currentState !== "active") return;
+    try {
+      native.recordHeartbeat?.(currentRouteName);
+    } catch {
+      // The native module can be unavailable during a React instance reload.
+    }
+  };
+  let interval: ReturnType<typeof setInterval> | undefined;
+  const update = (state: string) => {
+    clearInterval(interval);
+    recordLocalBreadcrumb("app_state", { state });
+    if (state === "active") {
+      heartbeat();
+      interval = setInterval(heartbeat, 10_000);
+    }
+  };
+  const subscription = AppState.addEventListener("change", update);
+  update(AppState.currentState ?? "unknown");
+  return () => {
+    subscription.remove();
+    clearInterval(interval);
+    clearTimeout(scanTimer);
+    scanTimer = undefined;
+  };
 }

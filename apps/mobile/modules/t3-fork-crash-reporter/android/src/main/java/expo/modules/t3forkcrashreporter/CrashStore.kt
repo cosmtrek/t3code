@@ -16,6 +16,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 internal data class ProcessIdentity(
   val pid: Int,
@@ -29,13 +30,21 @@ internal class CrashStore(private val context: Context) {
   private val root = File(context.noBackupFilesDir, "fork-crashes")
   private val meta = File(root, "meta")
   private val preference = File(meta, "recording")
+  private val previousSession = File(meta, "previous-session.json")
   private val seenFile = File(meta, "seen-exits.json")
 
-  private fun recordingState(): String? = if (preference.exists()) preference.readText() else null
+  private val recording = recordingPreferences.computeIfAbsent(preference) {
+    RecordingPreference(readRecordingState())
+  }
 
-  fun isEnabled(): Boolean = runCatching { recordingState() != "disabled" }.getOrDefault(false)
+  private fun readRecordingState(): String? = runCatching {
+    if (preference.exists()) preference.readText() else null
+  }.getOrElse { "disabled" }
+
+  fun isEnabled(): Boolean = recording.state != "disabled"
 
   fun prepareExitScan(): Boolean = synchronized(maintenance) {
+    recording.state = readRecordingState()
     if (isEnabled()) return@synchronized true
     maintainReports()
     processHistory()
@@ -44,7 +53,10 @@ internal class CrashStore(private val context: Context) {
 
   fun setEnabled(enabled: Boolean): Boolean = synchronized(maintenance) {
     if (enabled == isEnabled()) return@synchronized true
-    writeAtomically(preference, if (enabled) System.currentTimeMillis().toString() else "disabled")
+    val state = if (enabled) System.currentTimeMillis().toString() else "disabled"
+    if (!writeAtomically(preference, state)) return@synchronized false
+    recording.state = state
+    true
   }
 
   fun recordProcess(identity: ProcessIdentity) {
@@ -59,21 +71,78 @@ internal class CrashStore(private val context: Context) {
 
   fun recordJvmCrash(identity: ProcessIdentity, error: Throwable) {
     if (!isEnabled()) return
+    val trail = currentDiagnostics()
+    runCatching { trail?.sampleIfMain() }
+    val diagnostics = runCatching { trail?.snapshot() }.getOrNull()
+    recordDiagnosticReport(identity, "jvm", true, error, diagnostics)
+  }
+
+  fun recordDiagnosticReport(
+    identity: ProcessIdentity,
+    kind: String,
+    fatal: Boolean,
+    error: Throwable?,
+    diagnostics: JSONObject?
+  ): Boolean {
+    if (!isEnabled()) return false
     val now = System.currentTimeMillis()
     val id = UUID.randomUUID().toString()
     val app = appDetails(identity.version, identity.build).put("variant", identity.variant)
-    val details = JSONObject().apply {
-      put("message", redact(error.message.orEmpty()))
-      put("stack", redact(error.stackTraceToString()))
+    val details = JSONObject()
+    if (error != null) {
+      details.put("message", redact(error.message.orEmpty()))
+      details.put("stack", redact(error.stackTraceToString()))
     }
-    val report = envelope(id, "jvm", now, true, app)
+    val report = envelope(id, kind, now, fatal, app)
       .put("sessionId", "${identity.pid}-${identity.startedAt}")
-      .put("error", details)
-    bounded(report, details, "stack", "message")?.let { writeReport(now, id, it) }
+      .put("error", details.takeIf { error != null })
+      .put("diagnostics", diagnostics)
+    val json = bounded(report, details, "stack", "message") ?: return false
+    return synchronized(maintenance) {
+      if (!isEnabled() || !writeReport(now, id, json)) return@synchronized false
+      if (!fatal) maintainReports()
+      true
+    }
   }
 
-  fun writeJsCrash(json: String): Boolean =
-    isEnabled() && writeReport(System.currentTimeMillis(), UUID.randomUUID().toString(), json)
+  fun writeJsCrash(json: String): Boolean {
+    if (!isEnabled() || !fits(json)) return false
+    val enriched = runCatching {
+      val diagnostics = currentDiagnostics()?.snapshot() ?: return@runCatching null
+      JSONObject(json).put("diagnostics", diagnostics).toString().takeIf(::fits)
+    }.getOrNull()
+    return synchronized(maintenance) {
+      isEnabled() && writeReport(System.currentTimeMillis(), UUID.randomUUID().toString(), enriched ?: json)
+    }
+  }
+
+  fun writeSession(identity: ProcessIdentity, diagnostics: JSONObject) = synchronized(maintenance) {
+    if (!isEnabled()) return@synchronized
+    val file = File(meta, "session-${identity.pid}.json")
+    val session = JSONObject(diagnostics.toString()).put("startedAt", identity.startedAt)
+    val previous = readObject(file)
+    if (previous?.optLong("startedAt") == identity.startedAt &&
+      previous.optLong("uptimeMs") > session.optLong("uptimeMs")
+    ) return@synchronized
+    val json = session.toString()
+    if (fits(json)) writeAtomically(file, json)
+  }
+
+  fun readPreviousSession(): String? = synchronized(maintenance) {
+    val state = recording.state
+    if (state == "disabled") return@synchronized null
+    val report = readObject(previousSession) ?: return@synchronized null
+    val occurredAt = runCatching {
+      reportDateFormat().parse(report.optString("occurredAt"))?.time
+    }.getOrNull() ?: return@synchronized null
+    report.takeIf {
+      occurredAt >= maxOf(System.currentTimeMillis() - MAX_AGE_MS, state?.toLongOrNull() ?: 0L)
+    }?.toString()
+  }
+
+  private fun readObject(file: File): JSONObject? = runCatching {
+    if (!file.isFile || file.length() > MAX_BYTES) null else JSONObject(file.readText())
+  }.getOrNull()
 
   fun writeAsyncJsCrash(json: String): Boolean = synchronized(maintenance) {
     if (!writeJsCrash(json)) return@synchronized false
@@ -82,11 +151,12 @@ internal class CrashStore(private val context: Context) {
   }
 
   private fun writeReport(at: Long, id: String, content: String): Boolean =
-    content.length <= MAX_BYTES && content.toByteArray(Charsets.UTF_8).size <= MAX_BYTES &&
+    fits(content) &&
       writeAtomically(File(root, "crash-$at-$id.json"), content)
 
   fun collectExits(): Int = synchronized(maintenance) {
-    val state = runCatching { recordingState() }.getOrElse { return@synchronized 0 }
+    val state = readRecordingState()
+    recording.state = state
     maintainReports()
     val processes = processHistory()
     if (state == "disabled" || Build.VERSION.SDK_INT < 30) return@synchronized 0
@@ -96,12 +166,14 @@ internal class CrashStore(private val context: Context) {
 
   private fun processHistory(): Map<Int, JSONObject> {
     cleanTemporaryWrites(meta, System.currentTimeMillis())
+    val currentPid = Process.myPid()
+    sessionFiles().filter { it.name != "session-$currentPid.json" }
+      .sortedByDescending { it.lastModified() }.drop(15).forEach { it.delete() }
     val entries = meta.listFiles().orEmpty().mapNotNull { file ->
       if (!processFile.matches(file.name)) return@mapNotNull null
       val data = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return@mapNotNull null
       file to data
     }.sortedByDescending { (_, data) -> data.optLong("startedAt") }
-    val currentPid = Process.myPid()
     val current = entries.filter { (_, data) -> data.optInt("pid") == currentPid }
     val others = entries.filter { (_, data) -> data.optInt("pid") != currentPid }
     others.drop(15).forEach { (file, _) -> file.delete() }
@@ -122,21 +194,51 @@ internal class CrashStore(private val context: Context) {
       (0 until stored.length()).map { stored.getString(it) }
         .filter { exitIdPattern.matches(it) }.takeLast(64).toMutableSet()
     }.getOrDefault(linkedSetOf())
-    @Suppress("DEPRECATION")
-    val collectorVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    var imported = 0
     val mainExits = exits.filter { it.processName == context.packageName }
       .sortedWith(compareBy<ApplicationExitInfo> { it.timestamp }.thenBy(::exitId))
     val expiry = System.currentTimeMillis() - MAX_AGE_MS
-    for (info in mainExits) {
-      if (info.timestamp <= clearedThrough || info.timestamp < maxOf(expiry, enabledAfter)) continue
-      val reasonName = exitReasonName(info.reason) ?: continue
+    val eligible = mainExits.filter {
+      it.timestamp > clearedThrough && it.timestamp >= maxOf(expiry, enabledAfter)
+    }
+    val currentPid = Process.myPid()
+    val currentStartedAt = currentDiagnostics()?.identity?.startedAt
+    fun matchesExit(info: ApplicationExitInfo, metadata: JSONObject): Boolean {
+      val startedAt = metadata.optLong("startedAt")
+      if (startedAt <= 0L || (info.pid == currentPid &&
+          (currentStartedAt == null || startedAt >= currentStartedAt))
+      ) return false
+      return mainExits.firstOrNull { it.pid == info.pid && it.timestamp >= startedAt } == info
+    }
+    fun sessionFor(info: ApplicationExitInfo): JSONObject? =
+      readObject(File(meta, "session-${info.pid}.json"))?.takeIf { session ->
+        session.optLong("at") <= info.timestamp && matchesExit(info, session)
+      }
+
+    val previousExit = eligible.lastOrNull()
+    if (previousExit == null) {
+      previousSession.delete()
+    } else {
+      val info = previousExit
+      val details = JSONObject().apply {
+        put("pid", info.pid)
+        put("reason", info.reason)
+        put("reasonName", exitReasonName(info.reason))
+        put("description", redact(info.description.orEmpty()))
+      }
+      val report = envelope(exitId(info), "previous_session", info.timestamp, false, appDetails(null, null))
+        .put("exitInfo", details)
+        .put("diagnostics", sessionFor(info))
+      bounded(report, details, "description")?.let { writeAtomically(previousSession, it) }
+    }
+    @Suppress("DEPRECATION")
+    val collectorVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+    var imported = 0
+    for (info in eligible) {
+      if (!isCrashExit(info.reason)) continue
+      val reasonName = exitReasonName(info.reason)
       val id = exitId(info)
       if (id in seen || orderingKey(id) <= prunedThrough) continue
-      val process = processes[info.pid]?.takeIf { metadata ->
-        val startedAt = metadata.optLong("startedAt")
-        mainExits.firstOrNull { it.pid == info.pid && it.timestamp >= startedAt } == info
-      }
+      val process = processes[info.pid]?.takeIf { matchesExit(info, it) }
       val app = appDetails(
         process?.takeUnless { it.isNull("versionName") }?.optString("versionName"),
         process?.optString("versionCode")
@@ -168,7 +270,9 @@ internal class CrashStore(private val context: Context) {
           }
         }
       }
-      val report = envelope(id, "android_exit", info.timestamp, true, app).put("exitInfo", details)
+      val report = envelope(id, "android_exit", info.timestamp, true, app)
+        .put("exitInfo", details)
+        .put("diagnostics", sessionFor(info))
       val json = bounded(report, details, "trace", "description") ?: break
       val file = File(root, "crash-${info.timestamp}-$id.json")
       if (!file.isFile) {
@@ -219,11 +323,19 @@ internal class CrashStore(private val context: Context) {
     val saved = readSeenExits()
     saved.put("clearedThrough", maxOf(saved.optLong("clearedThrough"), System.currentTimeMillis()))
     check(writeAtomically(seenFile, saved.toString())) { "Could not save the crash history cutoff" }
+    val trails = sessionFiles().filter { it.name != "session-${Process.myPid()}.json" }
+    val remainingTrails = (trails + previousSession).filterNot { it.delete() || !it.exists() }
+    check(remainingTrails.isEmpty()) {
+      "Could not delete every previous-session diagnostic"
+    }
     val files = reports()
     val removed = files.count { it.delete() || !it.exists() }
     check(removed == files.size) { "Could not delete every crash report" }
     removed
   }
+
+  private fun sessionFiles(): List<File> =
+    meta.listFiles().orEmpty().filter { it.isFile && sessionFile.matches(it.name) }
 
   private fun reports(): List<File> =
     root.listFiles().orEmpty().filter { it.isFile && reportFile.matches(it.name) }
@@ -254,13 +366,17 @@ internal class CrashStore(private val context: Context) {
     put("deviceModel", Build.MODEL)
   }
 
+  private class RecordingPreference(@Volatile var state: String?)
+
   companion object {
     private const val MAX_AGE_MS = 14 * 24 * 60 * 60_000L
     private const val MAX_BYTES = 48 * 1024
     private const val MAX_TRACE = 24 * 1024
     private val maintenance = Any()
+    private val recordingPreferences = ConcurrentHashMap<File, RecordingPreference>()
     private val reportFile = Regex("^crash-[0-9]+-[a-zA-Z0-9_-]+\\.json$")
     private val exitIdPattern = Regex("^[0-9]+_[0-9]+_[0-9]+_-?[0-9]+$")
+    private val sessionFile = Regex("^session-[0-9]+\\.json$")
     private val processFile = Regex("^proc-[0-9]+\\.json$")
     private val jsonCredentials = Regex(
       """(?i)("(?:authorization|(?:set-)?cookie|wsTicket|dpop|[a-z0-9_]*(?:token|key|secret))"\s*:\s*)"(?:[^"\\]|\\[\s\S])*+(?:"|\\?$)"""
@@ -271,7 +387,7 @@ internal class CrashStore(private val context: Context) {
     private val queryParameters = Regex("""(?i)([?&](?:wsTicket|dpop|[a-z0-9_]*token|[a-z0-9_]*key|[a-z0-9_]*secret)=)[^\s&#"']+""")
     private val parameters = Regex("""(?i)\b(wsTicket|dpop|[a-z0-9_]*token|[a-z0-9_]*key|[a-z0-9_]*secret)=([^\s&#"',;]+)""")
 
-    private fun redact(text: String): String {
+    internal fun redact(text: String): String {
       val fieldsRedacted = jsonCredentials.replace(text) { it.groupValues[1] + "\"[REDACTED]\"" }
       val headersRedacted = dpopHeader.replace(
         headers.replace(fieldsRedacted) { it.groupValues[1] + ": [REDACTED]" }
@@ -294,20 +410,26 @@ internal class CrashStore(private val context: Context) {
       }
     }.getOrDefault(false)
 
+    private fun reportDateFormat() = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+      timeZone = TimeZone.getTimeZone("UTC")
+      isLenient = false
+    }
+
     private fun envelope(id: String, kind: String, at: Long, fatal: Boolean, app: JSONObject) =
       JSONObject().apply {
         put("reportId", id)
         put("kind", kind)
         put("fatal", fatal)
-        put("occurredAt", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-          timeZone = TimeZone.getTimeZone("UTC")
-        }.format(Date(at)))
+        put("occurredAt", reportDateFormat().format(Date(at)))
         put("sessionId", JSONObject.NULL)
         put("app", app)
       }
 
+    private fun fits(value: String): Boolean =
+      value.length <= MAX_BYTES && value.toByteArray(Charsets.UTF_8).size <= MAX_BYTES
+
     private fun bounded(report: JSONObject, details: JSONObject, vararg fields: String): String? {
-      fun fitting(): String? = report.toString().takeIf { it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES }
+      fun fitting(): String? = report.toString().takeIf(::fits)
       fitting()?.let { return it }
       for (field in fields) {
         val original = details.optString(field)
@@ -354,7 +476,29 @@ internal class CrashStore(private val context: Context) {
     }
 
     @android.annotation.TargetApi(30)
-    private fun exitReasonName(reason: Int): String? = when (reason) {
+    private fun isCrashExit(reason: Int): Boolean = when (reason) {
+      ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE,
+      ApplicationExitInfo.REASON_ANR, ApplicationExitInfo.REASON_LOW_MEMORY,
+      ApplicationExitInfo.REASON_SIGNALED, ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+      ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> true
+      else -> false
+    }
+
+    @android.annotation.TargetApi(30)
+    private fun exitReasonName(reason: Int): String = when (reason) {
+      ApplicationExitInfo.REASON_UNKNOWN -> "UNKNOWN"
+      ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+      ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
+      ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
+      ApplicationExitInfo.REASON_USER_STOPPED -> "USER_STOPPED"
+      ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDENCY_DIED"
+      ApplicationExitInfo.REASON_OTHER -> "OTHER"
+      ApplicationExitInfo.REASON_FREEZER -> "FREEZER"
+      ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE -> "PACKAGE_STATE_CHANGE"
+      ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "PACKAGE_UPDATED"
+      // These public exit reasons were added after the module's compile SDK.
+      17 -> "MEMORY_LIMITER"
+      18 -> "ANOMALY"
       ApplicationExitInfo.REASON_CRASH -> "CRASH"
       ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
       ApplicationExitInfo.REASON_ANR -> "ANR"
@@ -362,7 +506,7 @@ internal class CrashStore(private val context: Context) {
       ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
       ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE_USAGE"
       ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INITIALIZATION_FAILURE"
-      else -> null
+      else -> "REASON_$reason"
     }
   }
 }
