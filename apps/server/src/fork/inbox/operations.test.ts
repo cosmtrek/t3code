@@ -3,14 +3,10 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import {
-  CommandId,
-  DEFAULT_SERVER_SETTINGS,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -19,6 +15,7 @@ import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -330,6 +327,8 @@ const harnessWith = Effect.fn("Test.harnessWith")(function* (
       cliPath: NodePath.join(dir, "bots", "bin", "t3bot"),
       existingStore: () => null,
       active: Latch.makeUnsafe(false),
+      continuationScope: yield* Scope.Scope,
+      continuationWaits: new Map(),
       turnLock: Semaphore.makeUnsafe(1),
       threadStartLock: Semaphore.makeUnsafe(1),
       memoryLock: Semaphore.makeUnsafe(1),
@@ -346,8 +345,9 @@ const harnessWith = Effect.fn("Test.harnessWith")(function* (
     Layer.mock(ThreadManagement.ThreadManagementService)({
       getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
       getThreadRecords: () => Effect.succeed({ messages: [] } as never),
-      settleThread: ({ threadId, byOwnAgent, commandId }) =>
+      closeThread: ({ action, threadId, byOwnAgent, commandId }) =>
         Effect.gen(function* () {
+          expect(action).toBe("settle");
           settledThreads.push(threadId);
           settledByOwnAgent.push(byOwnAgent);
           if (control.settleBehavior === "fail") {

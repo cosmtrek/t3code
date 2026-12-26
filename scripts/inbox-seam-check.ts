@@ -392,7 +392,10 @@ const symbols: ReadonlyArray<Check> = [
     name: "ThreadManagementService.streamDomainEvents starts at the latest event",
     file: "apps/server/src/orchestration-v2/Orchestrator.ts",
     ok: (text) =>
-      between(text, "streamDomainEvents: Stream.unwrap(", "),").includes("latestSequence()"),
+      text.includes("streamDomainEvents: domainEventsFromLatest()") &&
+      between(text, "const domainEventsFromLatest =", "return OrchestratorV2.of(").includes(
+        "latestSequence()",
+      ),
     fix: "apps/server/src/fork/inbox/linkedThreads.ts must not replay history; start it at the latest sequence there.",
   },
   {
@@ -427,7 +430,7 @@ const symbols: ReadonlyArray<Check> = [
   },
   {
     name: "formatRelativeElapsed",
-    file: "apps/web/src/timestampFormat.ts",
+    file: "packages/client-runtime/src/relativeTime.ts",
     ok: (text) => /export function formatRelativeElapsed\b/.test(text),
     fix: "apps/web/src/fork/presentation.tsx formats spans like the sidebar with it.",
   },

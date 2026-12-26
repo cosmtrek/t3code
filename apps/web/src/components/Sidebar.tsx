@@ -3911,7 +3911,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           {showThreadList ? (
             <ForkSidebarGroups
               bots={botListings}
-              projectScope={chosenProjectGroups}
+              projectScope={scopedProjectGroups}
               excludedEnvironmentIds={excludedEnvironmentIds}
             />
           ) : null}

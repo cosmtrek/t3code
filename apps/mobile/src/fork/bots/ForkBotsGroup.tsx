@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/provider-instance-display";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   botInitial,
   botRowStatus,
@@ -19,7 +19,7 @@ import {
 import { botMessagePreview } from "@t3tools/fork-client/text";
 import { useNavigationState } from "@react-navigation/native";
 import { useMessages } from "gt-react-native";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useMemo, useSyncExternalStore } from "react";
 import { Platform, Pressable, StyleSheet, View, type ViewStyle } from "react-native";
 
@@ -39,7 +39,7 @@ import {
 import {
   resolveThreadListRowStatus,
   type ThreadListStatus,
-} from "../../features/threads/threadList";
+} from "@t3tools/client-runtime/state/thread-list";
 import { useThreadListNow } from "../../features/threads/use-thread-list-now";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";

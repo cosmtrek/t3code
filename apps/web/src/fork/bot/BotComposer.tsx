@@ -1,4 +1,5 @@
-import type { AssistantCitation, EnvironmentId } from "@t3tools/contracts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { matchComposerThreadItems } from "@t3tools/client-runtime/composerThreadItems";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { useMessages } from "gt-react";
@@ -104,6 +105,7 @@ export function BotComposer({
   readonly onStop?: () => void;
   readonly onSend: SendBotMessage;
 }) {
+  const formRef = useRef<HTMLFormElement>(null);
   const editorRef = useRef<ComposerPromptEditorHandle>(null);
   const pickerRef = useRef<HTMLInputElement>(null);
   const draftKey = botComposerDraftId(environmentId, botId);
@@ -288,6 +290,7 @@ export function BotComposer({
 
   return (
     <form
+      ref={formRef}
       onDragEnterCapture={drop.onDragEnter}
       onDragOverCapture={drop.onDragOver}
       onDragLeaveCapture={drop.onDragLeave}
@@ -470,6 +473,7 @@ export function BotComposer({
         <ComposerCommandMenuLayer anchor={composerMenuAnchor}>
           <ComposerCommandMenu
             listId={mentionListId}
+            composerFormRef={formRef}
             items={mentionItems}
             resolvedTheme={resolvedTheme}
             isLoading={false}
@@ -478,6 +482,11 @@ export function BotComposer({
             activeItemId={activeMentionItemId}
             onHighlightedItemChange={setHighlightedItemId}
             onSelect={selectMentionItem}
+            onDismiss={() => {
+              if (activeMentionTrigger) {
+                setDismissedTriggerKey(botThreadMentionTriggerKey(activeMentionTrigger));
+              }
+            }}
           />
         </ComposerCommandMenuLayer>
       ) : null}

@@ -26,13 +26,9 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import {
-  AuthOrchestrationOperateScope,
-  ThreadId,
-  type EnvironmentId,
-  type ScopedProjectRef,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   botAttention,
   botRowStatus,
@@ -48,7 +44,7 @@ import {
 import { botMessagePreview } from "@t3tools/fork-client/text";
 import { replaceThreadLinks, threadLinkCandidates } from "@t3tools/shared/threadLinks";
 import { Link, useLocation, useNavigate, useSearch } from "@tanstack/react-router";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 import {
   ArrowUpRightIcon,

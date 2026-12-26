@@ -4,7 +4,7 @@ import {
   type ReplyMode,
   withMention,
 } from "@t3tools/fork-client/inbox-draft";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowDownIcon,

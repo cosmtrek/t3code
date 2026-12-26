@@ -1,4 +1,5 @@
-import { AuthOrchestrationReadScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   clearForgeDescriptors,
   updateForgeDescriptors,

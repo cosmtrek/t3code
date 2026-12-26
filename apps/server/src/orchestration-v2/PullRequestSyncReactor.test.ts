@@ -1,4 +1,3 @@
-import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
   buildExternalSourceControlDefinition,
   ForgeClientDescriptor,
@@ -6,7 +5,6 @@ import {
 import * as Schema from "effect/Schema";
 import initializeFixture from "../fork/forges/fixtures/initialize.json" with { type: "json" };
 import { externalSourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-import * as Stream from "effect/Stream";
 import {
   EventId,
   MessageId,

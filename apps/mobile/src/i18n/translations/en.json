@@ -3181,6 +3181,7 @@
   "aa8cc502f57e502a": "Enter an http:// or https:// URL.",
   "a94333217d0fcbd4": "Enter the client ID you registered.",
   "91472d01d2cbe260": "Enter the client secret again. It stays on the environment that has it.",
+  "e9dbf75dfd2d240e": "Enter a port between 1024 and 65535.",
   "77ce0bd6f40f4c08": "Give it a name without spaces.",
   "ea8581ebb8f9741b": "This name is already used above.",
   "053e2daa6d09b84c": "Enter a value, or remove it.",

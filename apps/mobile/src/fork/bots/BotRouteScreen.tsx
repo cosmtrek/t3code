@@ -5,12 +5,9 @@ import { useResolveClassNames } from "uniwind";
 import { themeColorWithContrast } from "../../lib/mobileTheme";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  AuthOrchestrationOperateScope,
-  EnvironmentId,
-  ThreadId,
-  type AssistantCitation,
-} from "@t3tools/contracts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   BotActivity,
   BotChatMessage,

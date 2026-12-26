@@ -373,7 +373,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
   const [readGroupDestinations] = useState(createThreadGroupDestinationsCache);
   const groupDestinationsOf = readGroupDestinations({
-    threads: threads,
+    threads: launchingThreads,
     projectLabel: (projectRef) => {
       const key = scopedProjectKey(projectRef.environmentId, projectRef.projectId);
       const project = projectByKey.get(key);

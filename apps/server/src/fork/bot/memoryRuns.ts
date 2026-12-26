@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Paths and run identities use the host representation.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
-import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

@@ -1,4 +1,5 @@
-import type { ChatAttachment, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";

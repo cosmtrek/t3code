@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
-import { ProviderDriverKind, type ProviderInstanceConfig } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  type ProviderInstanceConfig,
+} from "@t3tools/contracts/providerInstance";
 import { resolveForkLocalAcpIconUrl } from "@t3tools/fork-client/local-acp-icons";
 import { act, render, type Screen } from "../../../test/render";
 import {

@@ -1,6 +1,6 @@
 import * as NodeVM from "node:vm";
 import { CONTENT_HEIGHT_SCRIPT } from "../../features/threads/htmlRenderContentHeight";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CSSProperties, ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";

@@ -4,17 +4,14 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import {
-  CommandId,
-  MessageId,
-  ModelSelection,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  ProjectId,
-  ThreadId,
-  isProviderAvailable,
-  type OrchestrationProjectShell,
   type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { isProviderAvailable } from "@t3tools/contracts/server";
 import {
   agentDraftReply,
   mentionablePeople,
@@ -1252,7 +1249,8 @@ const settleFromInbox = Effect.fn("ForkInbox.settleFromInbox")(function* (
     if (active !== undefined) {
       const threads = yield* ThreadManagement.ThreadManagementService;
       const result = yield* threads
-        .settleThread({
+        .closeThread({
+          action: "settle",
           threadId: ThreadId.make(active.threadId),
           commandId: CommandId.make(
             `fork-inbox:${byOwnAgent ? "agent-settle" : "settle"}:${NodeCrypto.randomUUID()}`,

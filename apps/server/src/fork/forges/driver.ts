@@ -1,10 +1,10 @@
+import type { GitCommandError } from "@t3tools/contracts/git";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import {
-  type GitCommandError,
-  IssueTrackerKind,
   SourceControlProviderError,
   ChangeRequest as SchemaSourceChange,
   type SourceControlFailureReason,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/sourceControl";
 import { parseExternalForgeRemote, type ForgeClientDescriptor } from "@t3tools/fork-client/forges";
 import type { SourceControlDriverInstance } from "@t3tools/source-control-core/server/driver";
 import { providerAuth } from "@t3tools/source-control-core/server/discovery";

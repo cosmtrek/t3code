@@ -1,8 +1,10 @@
+import { formatRelativeElapsed } from "@t3tools/client-runtime/relative-time";
+import { mSource } from "gt-react";
 import type { ComponentProps } from "react";
 
 import { cn } from "../lib/utils";
 import { useClientSettings } from "../hooks/useSettings";
-import { formatDayAwareTimestamp, formatRelativeElapsed } from "../timestampFormat";
+import { formatDayAwareTimestamp } from "../timestampFormat";
 import type { ChannelStatus } from "./types";
 
 export const CHANNEL_STATUS_LABELS: Readonly<Record<ChannelStatus, string>> = {
@@ -51,7 +53,7 @@ export function ChannelStatusDot({
 
 /** "3m", "5h", "1d", as the sidebar shows them; "now" under a minute. */
 export function formatSpan(ms: number): string {
-  const relative = formatRelativeElapsed(Math.max(0, ms));
+  const relative = formatRelativeElapsed(Math.max(0, ms), mSource);
   return relative.suffix === null ? "now" : relative.value;
 }
 

@@ -1,9 +1,9 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import {
   IssueTrackerKind,
   issueTrackerBindingScopes,
   type IssueRef,
-  type EnvironmentId,
   type IssueTrackerConnectionList,
 } from "@t3tools/contracts/issue";
 import {

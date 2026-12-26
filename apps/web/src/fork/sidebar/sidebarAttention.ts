@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { isFollowUpWaitingOnUser, needsYou } from "../inbox/inboxView";
 import { CHANNEL_STATUS_LABELS } from "../presentation";

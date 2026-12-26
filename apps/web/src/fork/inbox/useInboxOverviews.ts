@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import type { InboxChannelSummary } from "../types";
 import { useEnvironmentReads } from "../useEnvironmentReads";

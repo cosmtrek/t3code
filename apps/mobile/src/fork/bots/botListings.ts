@@ -1,5 +1,5 @@
 import { useForgeDescriptorSync } from "../forges/useForgeDescriptorSync";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { filterBotSidebarThreads, type BotSummary } from "@t3tools/fork-client/bots";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import type { ForkEvent } from "@t3tools/fork-client/sse";

@@ -5,7 +5,8 @@ import { StackActions, useNavigation, type StaticScreenProps } from "@react-navi
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
-import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BOT_WORKSPACE_ITEM_LABELS,
   botWorkspaceThreadState,
@@ -26,7 +27,7 @@ import {
   type BotWorkspaceTab,
 } from "@t3tools/fork-client/bots";
 import { invalidatesBot } from "@t3tools/fork-client/sse";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useRef, useState, type ReactNode } from "react";
 import { Alert, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -43,13 +44,14 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
 import { Inspector } from "../../features/layout/AdaptiveWorkspaceLayout";
 import { SettingsSection } from "../../features/settings/components/SettingsSection";
-import { resolveThreadListRowStatus } from "../../features/threads/threadList";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-list";
+import { mSource } from "gt-react-native";
 import { STATUS_LABEL_BY_STATUS } from "../../features/threads/thread-list-items";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { cn } from "../../lib/cn";
 import { useNowMinuteMs } from "../../lib/clock";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
-import { relativeTime } from "../../lib/time";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { environmentThreadShells } from "../../state/threads";
@@ -67,6 +69,7 @@ import {
 import type { BotWorkspaceParams } from "./botWorkspaceNavigation";
 
 type WorkspaceIdentity = { readonly environmentId: EnvironmentId; readonly botId: string };
+const relativeTime = (iso: string) => formatRelativeTimeLabel(iso, mSource);
 
 type WorkspaceFile = {
   readonly kind: BotWorkspaceFileKind;

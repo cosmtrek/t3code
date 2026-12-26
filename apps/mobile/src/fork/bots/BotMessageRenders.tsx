@@ -1,5 +1,5 @@
 import { useNavigation } from "@react-navigation/native";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { htmlRenderFileName, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
@@ -31,6 +31,7 @@ export function BotMessageRenders(props: {
               key={key}
               environmentId={props.environmentId}
               threadId={props.workThreadId}
+              citeItemId={undefined}
               render={render}
               frameWidth={width}
               iconColor={iconColor}

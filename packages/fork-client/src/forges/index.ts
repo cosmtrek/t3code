@@ -1,4 +1,5 @@
-import { PullRequestAction, SourceControlProviderKind } from "@t3tools/contracts";
+import { PullRequestAction } from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { canonicalRepositoryPath, parseGitRemoteRepository } from "@t3tools/shared/git";
 import {
   defineSourceControl,

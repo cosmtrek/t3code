@@ -3187,6 +3187,7 @@
   "aa8cc502f57e502a": "Digite uma URL http:// ou https://.",
   "a94333217d0fcbd4": "Digite o ID do cliente que você registrou.",
   "91472d01d2cbe260": "Digite o segredo do cliente novamente. Ele fica no ambiente que o tem.",
+  "e9dbf75dfd2d240e": "Digite uma porta entre 1024 e 65535.",
   "77ce0bd6f40f4c08": "Dê um nome sem espaços.",
   "ea8581ebb8f9741b": "Este nome já está em uso acima.",
   "053e2daa6d09b84c": "Digite um valor ou remova-o.",

@@ -1,13 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
-  AuthSessionId,
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   AuthProvidersManageScope,
-  ProviderInstanceId,
   type AuthEnvironmentScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
@@ -125,6 +125,7 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
             createdAt: "2026-11-29T00:00:00.000Z",
           });
         }
+        const scope = yield* Scope.Scope;
         return {
           files,
           botsDir,
@@ -133,12 +134,14 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
           existingStore: () => store,
           store: store ? Effect.succeed(store) : Effect.die("This fixture has no bot store."),
           active: yield* Latch.make(),
+          continuationScope: scope,
+          continuationWaits: new Map(),
           turnLock: yield* Semaphore.make(1),
           threadStartLock: yield* Semaphore.make(1),
           memoryLock: yield* Semaphore.make(1),
           memoryThreads: new Map(),
           scheduleMemory: () => Effect.void,
-          scheduleMessageDelivery: BotRuntime.makeMessageDelivery(yield* Scope.Scope),
+          scheduleMessageDelivery: BotRuntime.makeMessageDelivery(scope),
           workThreads: new Map(),
           ownedThreads: new Map(),
           activity: new Map(),
@@ -426,7 +429,12 @@ describe("fork HTTP contract", () => {
       expect(full).toEqual({
         ...chat,
         ...profile,
-        bot: { ...(chat.bot as object), ...(profile.bot as object), memoryThreadId: null },
+        bot: {
+          ...(chat.bot as object),
+          ...(profile.bot as object),
+          memoryThreadId: null,
+          staleNoticedDay: null,
+        },
       });
     }).pipe(Effect.scoped),
   );

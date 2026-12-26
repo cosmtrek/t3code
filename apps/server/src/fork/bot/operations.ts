@@ -19,21 +19,16 @@ import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2Thread
 import { latestRestartContinuation } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 
+import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachment, getProviderAttachmentLimitError } from "@t3tools/contracts/chatAttachment";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  ChatAttachment,
-  CommandId,
-  getProviderAttachmentLimitError,
-  MessageId,
-  ModelSelection,
-  ProjectId,
-  RunId,
-  RuntimeMode,
   OrchestrationV2TurnItemJson,
-  ThreadId,
   type OrchestrationV2Run,
   type OrchestrationV2RunStatus,
   type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -1834,7 +1829,8 @@ const settleThread = Effect.fn("ForkBot.settleThread")(function* (input: unknown
   }
   if (shell.archivedAt == null && !isBotThreadSettled(shell)) {
     yield* threads
-      .settleThread({
+      .closeThread({
+        action: "settle",
         threadId: id,
         commandId: CommandId.make(newId("fork-bot")),
         byOwnAgent: false,

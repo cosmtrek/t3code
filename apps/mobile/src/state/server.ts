@@ -1,4 +1,4 @@
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { projectForkLocalAcpConfig } from "@t3tools/fork-client/local-acp-icons";
 import { createServerEnvironmentAtoms } from "@t3tools/client-runtime/state/server";
 import {

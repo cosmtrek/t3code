@@ -1,5 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BotWorkspace } from "@t3tools/fork-client/bots";
 import { invalidatesBot } from "@t3tools/fork-client/sse";
 import { Link } from "@tanstack/react-router";

@@ -1,4 +1,5 @@
-import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { parseAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { expect, it } from "vite-plus/test";
 

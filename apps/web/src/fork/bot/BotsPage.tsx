@@ -1,16 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useMessages } from "gt-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
-import {
-  ThreadId,
-  type ChatAttachment,
-  type EnvironmentId,
-  type ModelSelection,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   BotMessageSquareIcon,

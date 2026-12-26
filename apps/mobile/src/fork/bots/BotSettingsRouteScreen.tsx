@@ -1,5 +1,7 @@
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { EnvironmentId, type ModelSelection, type RuntimeMode } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { BotSettings, BotWorkspace } from "@t3tools/fork-client/bots";
 import { useMessages } from "gt-react-native";
 import { useRef, useState } from "react";

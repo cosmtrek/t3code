@@ -1,5 +1,6 @@
 import { projectForkLocalAcpConfig } from "@t3tools/fork-client/local-acp-icons";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { createThreadListEnvironmentsAtom } from "../state/thread-list-environments";
 import { describe, expect, it } from "vite-plus/test";
 

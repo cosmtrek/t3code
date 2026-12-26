@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BotSummary } from "@t3tools/fork-client/bots";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import { useEffect, useSyncExternalStore } from "react";

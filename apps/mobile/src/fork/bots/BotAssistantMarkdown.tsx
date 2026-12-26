@@ -1,10 +1,6 @@
 import { classifyMarkdownImageSource } from "@t3tools/client-runtime/markdown-images";
-import {
-  MessageId,
-  ThreadId,
-  type AssistantCitation,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import { MessageId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";

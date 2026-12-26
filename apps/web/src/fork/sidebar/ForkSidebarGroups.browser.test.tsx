@@ -1,11 +1,5 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { sourceControlClientsForEnvironment } from "@t3tools/client-runtime/source-control-clients";
 import type { BotSummary } from "@t3tools/fork-client/bots";

@@ -1,4 +1,5 @@
-import type { ProviderInstanceConfig, ServerConfig, ServerProvider } from "@t3tools/contracts";
+import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 
 export type ForkLocalAcpIconConfig =
   | { readonly kind: "preset"; readonly presetId: string }

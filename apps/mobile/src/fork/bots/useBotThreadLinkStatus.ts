@@ -1,8 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useResolveClassNames } from "uniwind";
-import { Atom } from "effect/reactivity";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import * as Atom from "effect/reactivity/Atom";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   parseThreadLinkHref,
   threadLinkCandidates,
@@ -11,7 +12,7 @@ import {
 import {
   resolveThreadListRowStatus,
   type ThreadListStatus,
-} from "../../features/threads/threadList";
+} from "@t3tools/client-runtime/state/thread-list";
 import { CONTEXT_CHIP_ICON_SOURCES } from "../../lib/contextChipIcons.generated";
 import type { MarkdownLinkCustomization } from "../../native/SelectableMarkdownText";
 import { enrichedThreadLinkCustomization } from "../../native/useEnrichedLinkVariants";

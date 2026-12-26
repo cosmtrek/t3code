@@ -1,4 +1,6 @@
-import type { ChatAttachment, ModelSelection, RuntimeMode } from "@t3tools/contracts";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { ThreadLink } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";

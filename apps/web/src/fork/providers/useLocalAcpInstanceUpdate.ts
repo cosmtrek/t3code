@@ -1,5 +1,5 @@
 import { localAcpIconConfig } from "@t3tools/fork-client/local-acp-icons";
-import type { ProviderInstanceConfig } from "@t3tools/contracts";
+import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
 import { useRef } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 

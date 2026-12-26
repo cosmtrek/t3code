@@ -39,12 +39,12 @@ const CHECKED_FILES = [
   "apps/web/src/routes/_chat.settings.forges.tsx",
   "apps/web/src/state/entities.ts",
   "apps/web/src/state/pullRequests.ts",
-  "apps/web/src/timestampFormat.ts",
   "package.json",
   "packages/client-runtime/src/changeRequestLinks.ts",
   "packages/client-runtime/src/issueLinks.ts",
   "packages/client-runtime/src/operations/projects.ts",
   "packages/client-runtime/src/pullRequestLinkInput.ts",
+  "packages/client-runtime/src/relativeTime.ts",
   "packages/client-runtime/src/sourceControlClients.ts",
   "packages/client-runtime/src/state/deviceHubAccess.ts",
   "packages/client-runtime/src/state/session.ts",
@@ -121,7 +121,7 @@ describe("inbox seam check", () => {
       "a domain event stream that replays history",
       (root: string) =>
         edit(root, "apps/server/src/orchestration-v2/Orchestrator.ts", (text) =>
-          text.replace(/streamDomainEvents: Stream\.unwrap\([\s\S]*?latestSequence\(\)/, (match) =>
+          text.replace(/const domainEventsFromLatest =[\s\S]*?latestSequence\(\)/, (match) =>
             match.replace("latestSequence()", "earliestSequence()"),
           ),
         ),

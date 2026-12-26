@@ -1,4 +1,4 @@
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import { ChevronDownIcon, ListTodoIcon, MessagesSquareIcon } from "lucide-react";
 import { useState } from "react";

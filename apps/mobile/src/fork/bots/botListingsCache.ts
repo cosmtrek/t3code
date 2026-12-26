@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BotSummary } from "@t3tools/fork-client/bots";
 import { File, Paths } from "expo-file-system";
 

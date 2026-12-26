@@ -1,4 +1,5 @@
-import { EnvironmentId, type ServerConfig } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { pendingBotMessage, type PendingBotMessage } from "@t3tools/fork-client/bots";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";

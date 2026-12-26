@@ -1,13 +1,14 @@
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
-  IsoDateTime,
   IssueComment,
   IssueCommentsPage,
   IssueInvolvement,
   IssueListSort,
   IssueListState,
   IssueState,
-  NonNegativeInt,
+} from "@t3tools/contracts/issue";
+import {
   PullRequestAction,
   PullRequestCheckStatus,
   PullRequestComment,
@@ -26,8 +27,7 @@ import {
   PullRequestReviewVerdict,
   PullRequestThreadCommentsResult,
   PullRequestUpdateMethod,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
 import { ForgeClientDescriptor } from "@t3tools/fork-client/forges";
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

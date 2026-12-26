@@ -2,7 +2,10 @@
  * A linked thread's state shows in the inbox (Investigating, the thread card), but the inbox
  * reads it only on fetch. Its run and lifecycle events tell clients to fetch again.
  */
-import type { OrchestrationV2DomainEvent, OrchestrationV2StoredEvent } from "@t3tools/contracts";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2StoredEvent,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";

@@ -3181,6 +3181,7 @@
   "aa8cc502f57e502a": "Ange en http://- eller https://-URL.",
   "a94333217d0fcbd4": "Ange klient-ID:t du registrerade.",
   "91472d01d2cbe260": "Ange klienthemligheten igen. Den stannar i miljön som har den.",
+  "e9dbf75dfd2d240e": "Ange en port mellan 1024 och 65535.",
   "77ce0bd6f40f4c08": "Ge den ett namn utan mellanslag.",
   "ea8581ebb8f9741b": "Det här namnet används redan ovan.",
   "053e2daa6d09b84c": "Ange ett värde eller ta bort det.",

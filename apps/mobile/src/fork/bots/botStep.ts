@@ -7,7 +7,7 @@ import { formatFilePathPosition, splitFilePathPosition } from "@t3tools/shared/f
 import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { collectToolFilePaths } from "@t3tools/shared/toolActivity";
 import { buildThreadFeed, workEntryRowLabel } from "@t3tools/client-runtime/work-log/thread-feed";
-import { OrchestrationV2TurnItemJson } from "@t3tools/contracts";
+import { OrchestrationV2TurnItemJson } from "@t3tools/contracts/orchestrationV2";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

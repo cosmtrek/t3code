@@ -663,6 +663,7 @@ it("overrides both memory settings only on native starts with an opt-out", () =>
   const input = {
     threadId: ThreadId.make("memory-policy"),
     mcpSession: undefined,
+    mcpToolRefresh: false,
     runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
     backgroundCompaction: false,
     lateBackgroundCompaction: false,

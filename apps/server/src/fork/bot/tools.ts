@@ -11,21 +11,18 @@ import {
   isBotThreadGraduated,
   isBotThreadSettled,
 } from "@t3tools/fork-client/bots";
+import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ChatAttachmentId,
   ChatFileAttachment,
   ChatImageAttachment,
-  CommandId,
   getProviderAttachmentLimitError,
   isProviderSendTurnSupportedImageMimeType,
-  MessageId,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-  ProjectId,
-  ThreadId,
   type ChatAttachment,
-  type ModelSelection,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { HTML_RENDER_LAYOUT_GUIDE, HTML_RENDER_THEME_GUIDE } from "@t3tools/shared/htmlRender";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
@@ -1396,7 +1393,8 @@ export const makeToolOperations = (
         return `Thread ${threadId} is already settled.`;
       }
       yield* threads
-        .settleThread({
+        .closeThread({
+          action: "settle",
           threadId: id,
           commandId: CommandId.make(newId("fork-bot")),
           byOwnAgent: false,

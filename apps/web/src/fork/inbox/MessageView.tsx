@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
 import { botInitial } from "@t3tools/fork-client/bots";
 import { DownloadIcon, ExternalLinkIcon, LinkIcon } from "lucide-react";

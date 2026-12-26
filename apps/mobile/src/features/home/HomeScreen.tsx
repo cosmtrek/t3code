@@ -446,21 +446,6 @@ export function HomeScreen(props: HomeScreenProps) {
     scopedProjectGroup,
   );
   const hasVisibleBots = botScope.listings.length > 0;
-  const projectTitleByProjectKey = useMemo(
-    () =>
-      new Map(
-        projectScopes.flatMap((scope) =>
-          scope.projectRefs.map(
-            (projectRef) =>
-              [
-                scopedProjectKey(projectRef.environmentId, projectRef.projectId),
-                scope.title,
-              ] as const,
-          ),
-        ),
-      ),
-    [projectScopes],
-  );
   const environmentLabelsById = useSavedEnvironmentLabels();
   const {
     search: threadSearch,

@@ -15,26 +15,25 @@ import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import * as NodePath from "node:path";
 
+import { EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ChatAttachmentId,
-  EventId,
-  ProjectId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
   type ChatAttachment,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2RunStatus,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2RunStatus,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "@effect/vitest";
 import { groupBotChat, partitionBotWorkspace } from "@t3tools/fork-client/bots";
 import { HTML_RENDER_LAYOUT_GUIDE, HTML_RENDER_THEME_GUIDE } from "@t3tools/shared/htmlRender";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { systemError } from "effect/PlatformError";
+import * as PlatformError from "effect/PlatformError";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -483,7 +482,8 @@ const harness = (
             message: { attachments: input.attachments },
           } as never;
         }),
-        settleThread: ({ threadId, commandId, byOwnAgent }) => {
+        closeThread: ({ action, threadId, commandId, byOwnAgent }) => {
+          expect(action).toBe("settle");
           expect(byOwnAgent).toBe(false);
           const shell = shells.get(threadId)!;
           if (shell.archived) {
@@ -3846,7 +3846,7 @@ describe("bot turns", () => {
           "Another",
         );
         const beforeCopy = (yield* fs.readDirectory(h.attachmentsDir)).toSorted();
-        const copyFailure = systemError({
+        const copyFailure = PlatformError.systemError({
           _tag: "PermissionDenied",
           module: "FileSystem",
           method: "copyFile",

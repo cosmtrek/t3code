@@ -3187,6 +3187,7 @@
   "aa8cc502f57e502a": "Saisissez une URL http:// ou https://.",
   "a94333217d0fcbd4": "Saisissez l’ID client que vous avez enregistré.",
   "91472d01d2cbe260": "Saisissez à nouveau le secret du client. Il reste sur l’environnement qui le détient.",
+  "e9dbf75dfd2d240e": "Saisissez un port compris entre 1024 et 65535.",
   "77ce0bd6f40f4c08": "Donnez-lui un nom sans espaces.",
   "ea8581ebb8f9741b": "Ce nom est déjà utilisé plus haut.",
   "053e2daa6d09b84c": "Saisissez une valeur ou retirez-la.",

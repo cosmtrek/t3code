@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { ProjectId, ThreadId, type EnvironmentId, type ModelSelection } from "@t3tools/contracts";
+import { ProjectId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { createModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import {

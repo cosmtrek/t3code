@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ForkApiError } from "@t3tools/fork-client/http";
 import type { ForkEvent } from "@t3tools/fork-client/sse";
 import { useEffect, useEffectEvent, useRef, useState } from "react";

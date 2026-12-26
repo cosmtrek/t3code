@@ -1,9 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  AuthOrchestrationOperateScope,
-  type ChatAttachment,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Option from "effect/Option";
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
@@ -19,7 +17,7 @@ import {
 import type { ComposerPromptEditorHandle } from "../../components/ComposerPromptEditorTiptap";
 import {
   attachmentsToReleaseOnUploadCapabilityLoss,
-  environmentFileAttachmentBytes,
+  environmentFileUploadLimit,
   fileAttachmentCapabilityBlockReason,
   fileAttachmentStagingLimit,
   fileFitsUploadLimit,
@@ -90,11 +88,13 @@ export function useBotComposerAttachments(
     configs.get(environmentId),
   );
   const preparedConnection = Option.getOrNull(usePreparedConnection(environmentId));
+  const uploadLimit = environmentFileUploadLimit(config ?? null, preparedConnection);
   const capabilities = {
     attachmentUploadsCapabilityKnown: config !== undefined,
     supportsAttachmentUploads: config !== undefined,
-    maxFileAttachmentBytes: environmentFileAttachmentBytes(config ?? null, preparedConnection),
+    maxFileAttachmentBytes: uploadLimit.maxFileAttachmentBytes,
   };
+  const { indirectRoute: indirectUploadRoute } = uploadLimit;
   const { attachmentUploadsCapabilityKnown, supportsAttachmentUploads, maxFileAttachmentBytes } =
     capabilities;
   const fileStagingLimit = fileAttachmentStagingLimit(capabilities);
@@ -114,7 +114,12 @@ export function useBotComposerAttachments(
     (hasAttachments
       ? canAttach &&
         uploadsReady &&
-        fileAttachmentCapabilityBlockReason({ ...capabilities, files, environmentId }) === null
+        fileAttachmentCapabilityBlockReason({
+          ...capabilities,
+          files,
+          environmentId,
+          indirectRoute: indirectUploadRoute,
+        }) === null
       : draft.prompt.trim() !== "");
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands draft attachments to the environment upload queue, including after hydration and reconnect
@@ -203,6 +208,7 @@ export function useBotComposerAttachments(
     attachmentTargetKey: target,
     attachmentDraftTarget: target,
     fileStagingLimit,
+    indirectUploadRoute,
     promptRef,
     composerImagesRef,
     composerFilesRef,
@@ -258,6 +264,7 @@ export function useBotComposerAttachments(
           ...capabilities,
           files: current.files,
           environmentId,
+          indirectRoute: indirectUploadRoute,
         }) ||
         !getUploadedAttachments({ environmentId, images })
       )

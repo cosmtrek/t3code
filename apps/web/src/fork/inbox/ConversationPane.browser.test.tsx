@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page as browserPage, userEvent } from "vite-plus/test/browser";

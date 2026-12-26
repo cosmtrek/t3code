@@ -392,7 +392,8 @@ runtime reconciliation so presentation changes keep live ACP sessions.
 | `apps/web/src/providerInstances.test.ts`                             | Verify Local ACP branding across environments and Registry fallback.                            |
 | `apps/web/src/components/chat/ProviderInstanceIcon.tsx`              | Render themed presets and full-color PNGs with the fork renderer.                               |
 | `apps/web/src/components/settings/AddProviderInstanceDialog.tsx`     | Mount the Local ACP icon picker and gate submission while processing.                           |
-| `apps/web/src/components/settings/ProviderInstanceCard.tsx`          | Mount the picker with the latest instance configuration and existing save permissions.          |
+| `apps/web/src/components/settings/ProviderInstanceDetail.tsx`        | Mount the picker in Appearance with the latest instance configuration and existing permissions. |
+| `apps/web/src/components/settings/ProviderInstanceParts.tsx`         | Resolve Local ACP and official Registry icons in the shared provider title icon.                |
 | `apps/web/src/components/settings/AcpRegistrySearchStep.tsx`         | Validate raw search result icons before forwarding them to the shared renderer.                 |
 | `apps/web/src/components/chat/SubagentTooltipContent.tsx`            | Use the derived instance icon in subagent hover cards.                                          |
 | `apps/web/src/components/chat/V2LifecycleRow.tsx`                    | Use instance branding in lifecycle avatars.                                                     |
@@ -407,11 +408,8 @@ runtime reconciliation so presentation changes keep live ACP sessions.
 | `apps/mobile-nitro/package.json`                                     | Link the shared fork-client package.                                                            |
 | `apps/mobile-nitro/src/state/server.ts`                              | Project settings-derived icons into the live config and provider atoms.                         |
 | `apps/mobile-nitro/src/features/modelPicker/ProviderIcon.tsx`        | Use the fork image loader for presets and PNGs.                                                 |
-| `apps/mobile-nitro/src/features/modelPicker/modelOptions.ts`         | Carry instance icon URLs into model and provider group options.                                 |
+| `apps/mobile-nitro/src/features/modelPicker/modelOptions.ts`         | Project Local ACP icons before upstream maps them into `providerIconUrl`.                       |
 | `apps/mobile-nitro/src/features/modelPicker/modelOptions.test.ts`    | Verify that settings-only changes update picker icons.                                          |
-| `apps/mobile-nitro/src/features/modelPicker/ModelPicker.tsx`         | Forward icons and include them in the recyclable row comparisons.                               |
-| `apps/mobile-nitro/src/features/thread/Composer.tsx`                 | Render the current model's instance icon.                                                       |
-| `apps/mobile-nitro/src/features/thread/ComposerCommandMenu.tsx`      | Render instance icons in model mention candidates.                                              |
 | `apps/mobile-nitro/src/features/home/ThreadListRow.tsx`              | Keep instance icons in historical provider marks.                                               |
 | `apps/mobile-nitro/src/features/home/ThreadRowLines.tsx`             | Render the instance marks in configurable agent lines.                                          |
 | `packages/client-runtime/src/state/threadListLayout.ts`              | Export the existing provider stack with instance metadata alongside the driver-only projection. |

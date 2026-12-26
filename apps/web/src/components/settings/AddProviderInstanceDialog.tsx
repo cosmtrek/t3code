@@ -750,7 +750,7 @@ export function AddProviderInstanceDialog({
                       {isLocalAcp ? (
                         <LocalAcpIconPicker
                           config={localConfig}
-                          iconUrl={localIconUrl}
+                          iconUrl={localIconUrl ?? null}
                           picker={iconPicker}
                         />
                       ) : null}

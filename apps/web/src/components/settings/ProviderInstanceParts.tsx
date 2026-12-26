@@ -93,7 +93,7 @@ export function ProviderTitleIcon({ instance }: { readonly instance: ProviderIns
       }
       acpRegistryIconUrl={
         local
-          ? localIconUrl
+          ? (localIconUrl ?? undefined)
           : (resolveOfficialAcpRegistryIconUrl(
               readProviderConfigText(instance.config, "registryIconUrl"),
             ) ?? undefined)

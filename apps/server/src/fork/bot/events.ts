@@ -4,15 +4,13 @@ import { workerRenderHints } from "./render.ts";
  * its items and those of threads it follows `now` give the chat a live status line, and what happens in a thread a bot started is
  * queued for it. Every other event costs one map lookup.
  */
+import { ThreadId, ProjectId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
-  ThreadId,
-  ProjectId,
-  RunId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
   backgroundWorkHoldsCompletion,
   monitorHoldsWakeCompletion,

@@ -18,7 +18,7 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import {
   layoutThreadListRowMenuActions,
-  resolveThreadListProviderDrivers,
+  resolveThreadListProviderStack,
   resolveThreadListRowStatus,
   resolveThreadListSnoozeGateExpiryMs,
   resolveThreadListSnoozeMenuSelection,
@@ -766,7 +766,7 @@ function threadCardProvider(thread: EnvironmentThreadShell, context: CardContext
   return {
     instance,
     iconUrl,
-    historyDrivers: resolveThreadListProviderDrivers(thread, context.providers).slice(0, -1),
+    historyProviders: resolveThreadListProviderStack(thread, context.providers).slice(0, -1),
     nameLabel: providerInstanceNameLabel({
       provider: instance.driverKind,
       iconUrl,
@@ -1180,14 +1180,19 @@ function defaultThreadCard(
         </Pressable>
         {provider === null ? null : (
           <View layout={PROVIDER_CLUSTER_LAYOUT}>
-            {provider.historyDrivers.map((driver, index) => (
+            {provider.historyProviders.map((historyProvider, index) => (
               <View
                 // Provider history can repeat a driver; recycle slots in place by position.
                 // oxlint-disable-next-line react/no-array-index-key
                 key={index}
                 layout={HISTORY_ICON_LAYOUT}
               >
-                <ProviderIcon driver={driver} size={12} opacity={0.3 * fadeOpacity} />
+                <ProviderIcon
+                  driver={historyProvider.driver}
+                  iconUrl={historyProvider.iconUrl}
+                  size={12}
+                  opacity={0.3 * fadeOpacity}
+                />
               </View>
             ))}
             <ProviderInstanceIcon
