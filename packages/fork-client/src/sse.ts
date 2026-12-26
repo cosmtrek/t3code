@@ -1,3 +1,5 @@
+import { isUiRevision, type ForkUiStateEvent } from "./ui.ts";
+
 /** Splits an SSE byte stream into (event, data) frames. Keeps a partial frame between chunks. */
 export function createSseParser(onFrame: (event: string, data: string) => void) {
   let buffer = "";
@@ -34,6 +36,11 @@ export interface ForkEvent {
   readonly type: string;
   readonly channelId?: string;
   readonly conversationId?: string;
+  readonly widgetId?: string;
+  readonly scopeKind?: string;
+  readonly scopeId?: string;
+  readonly revision?: number;
+  readonly updatedAt?: string;
   readonly botId?: string;
   readonly scope?: BotScope;
   /** A `bot-activity` event's line, its tool call if it is one, and the thread it came from. */
@@ -63,4 +70,19 @@ export function invalidatesBot(event: ForkEvent, botId: string, scope: BotScope)
 
 export function invalidatesForges(event: ForkEvent): boolean {
   return event.type === "forges" || event.type === "reconnect";
+}
+
+export function isForkUiEvent(event: ForkEvent): event is ForkUiStateEvent {
+  return (
+    event.type === "ui-state" &&
+    typeof event.widgetId === "string" &&
+    (event.scopeKind === "bot" || event.scopeKind === "thread") &&
+    typeof event.scopeId === "string" &&
+    isUiRevision(event.revision) &&
+    typeof event.updatedAt === "string"
+  );
+}
+
+export function invalidatesWidget(event: ForkEvent, widgetId: string): boolean {
+  return isForkUiEvent(event) && event.widgetId === widgetId;
 }

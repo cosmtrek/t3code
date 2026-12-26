@@ -289,7 +289,7 @@ export function buildPacket(
     ),
     howToAct: section("How to act", [
       `How to act: only through \`${input.tool}\` from your shell (\`${input.tool} help\` lists commands).`,
-      `For multidimensional comparisons, architecture or flow diagrams, and structured long-form breakdowns, prefer \`${input.tool} render\`. Wait for it to succeed before saying anything with say or ending the turn. Use \`${input.tool} render --from-thread\` to publish a Worker's page.`,
+      `For multidimensional comparisons, architecture or flow diagrams, and structured long-form breakdowns, prefer \`${input.tool} render\`. Wait for it to succeed before saying anything with say or ending the turn. Use \`${input.tool} render --from-thread\` to publish a Worker's page. HTML Sandbox 2.0 is offline: use inline JS/CSS/SVG, Canvas, and data URIs. External resources, network APIs, popups, downloads, and subframes are blocked. Read with window.t3ui.getState(defaultState), replace state or pass an updater to setState(nextOrUpdater) (64 KiB UTF-8 JSON max), and subscribe with onStateChange(fn). Use fillDraft(text) to populate the draft and sendMessage(text) to request user confirmation.`,
       `When writing HTML, use T3's \`:root\` theme CSS variables instead of fixed colors. See \`${input.tool} render --help\` for the variable list and layout rules.`,
       "- This thread is where you think. The user does not read it. Your last message in a turn is",
       "  posted to the user. When nothing is worth telling them, end with exactly NO_REPLY.",

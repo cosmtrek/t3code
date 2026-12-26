@@ -235,6 +235,7 @@ export class HtmlRender extends Context.Service<
         readonly title: string;
         readonly height: number;
         readonly recordForMcp?: boolean;
+        readonly sandboxV2?: boolean;
         readonly localImages: boolean;
       },
     ) => Effect.Effect<
@@ -602,7 +603,7 @@ const make = Effect.gen(function* () {
     );
 
   const measure = Effect.fn("HtmlRender.measure")(
-    function* (html: string) {
+    function* (html: string, sandboxV2 = false) {
       const executable = yield* previewBrowser.installed;
       if (Option.isNone(executable)) return undefined;
       const heights: Array<readonly [number, number]> = [];
@@ -611,6 +612,7 @@ const make = Effect.gen(function* () {
           executable: executable.value,
           noSandbox,
           html,
+          sandboxV2,
           widths: MEASURE_WIDTHS,
           onHeight: (width, height) => heights.push([width, height]),
           urlFragment: MEASURE_FRAGMENT,
@@ -722,6 +724,7 @@ const make = Effect.gen(function* () {
       readonly title: string;
       readonly height: number;
       readonly recordForMcp?: boolean;
+      readonly sandboxV2?: boolean;
       readonly localImages: boolean;
     },
   ) {
@@ -747,7 +750,7 @@ const make = Effect.gen(function* () {
     return yield* fileSystem.writeFileString(filePath, html).pipe(
       Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
       Effect.uninterruptible,
-      Effect.andThen(measure(html)),
+      Effect.andThen(measure(html, input.sandboxV2)),
       Effect.tap((measured) =>
         measured?.text
           ? fileSystem.writeFileString(extractedTextPath(filePath), measured.text).pipe(

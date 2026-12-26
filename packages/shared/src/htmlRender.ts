@@ -546,16 +546,26 @@ function bootstrapMarkup(markup: string): string {
 }
 
 // Blank inert content without shifting offsets so it cannot receive the bootstrap.
-const blankNonMarkup = (html: string) => {
+const blankNonMarkup = (html: string, keepScripts = false) => {
+  const tokens = keepScripts
+    ? /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/\1\s*>|$)|<plaintext(?=[\s/>])[\s\S]*$|(<\/?[a-z](?:[^"'<>]|"[^"]*"|'[^']*')*>)/gi
+    : /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)\b[\s\S]*?(?:<\/\1\s*>|$)|<plaintext\b[\s\S]*$/gi;
   const scan = html.replace(
-    /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)\b[\s\S]*?(?:<\/\1\s*>|$)|<plaintext\b[\s\S]*$/gi,
-    (match) => " ".repeat(match.length),
+    tokens,
+    (match, tag: string | undefined, markup: string | undefined) => {
+      if (keepScripts && typeof markup === "string") return markup;
+      if (keepScripts && tag?.toLowerCase() === "script") {
+        return match.slice(0, 7) + " ".repeat(match.length - 7);
+      }
+      return " ".repeat(match.length);
+    },
   );
   const parts: string[] = [];
   let depth = 0;
   let start = 0;
   let at = 0;
-  for (const match of scan.matchAll(/<(\/?)template(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?\/?>/gi)) {
+  for (const match of scan.matchAll(/<(\/?)([a-z][^\s/<>]*)(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)) {
+    if (match[2]?.toLowerCase() !== "template") continue;
     if (!match[1]) {
       if (depth++ === 0) start = match.index;
     } else if (depth > 0 && --depth === 0) {
@@ -591,6 +601,28 @@ export function injectHtmlRenderBootstrap(html: string): string {
     return `${html.slice(0, at)}<head>${markup}</head>${html.slice(at)}`;
   }
   return `<!doctype html><head>${markup}</head>${html}`;
+}
+
+/** Insert executable markup before the document's first executable script position. */
+export function insertBeforeHtmlScripts(html: string, markup: string): string {
+  const scan = blankNonMarkup(html, true);
+  const tags =
+    /<(script|head)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>|<script(?=\s|$)|<!doctype(?:[^"'<>]|"[^"]*"|'[^']*')*>|<[a-z](?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
+  let fallback: number | undefined;
+  for (const match of scan.matchAll(tags)) {
+    const tag = match[0].toLowerCase();
+    if (match[1]?.toLowerCase() === "script" || tag === "<script") {
+      return html.slice(0, match.index) + markup + html.slice(match.index);
+    }
+    if (
+      match[1]?.toLowerCase() === "head" ||
+      (fallback === undefined && tag.startsWith("<!doctype"))
+    ) {
+      fallback = match.index + match[0].length;
+    }
+  }
+  const at = fallback ?? 0;
+  return html.slice(0, at) + markup + html.slice(at);
 }
 
 export interface FilePreviewScroll {

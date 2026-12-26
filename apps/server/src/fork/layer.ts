@@ -1,3 +1,5 @@
+import { uiStoreLayer } from "./ui/store.ts";
+import { uiRuntimeLayer } from "./ui/runtime.ts";
 import { ServerRuntimeStartup } from "../serverRuntimeStartup.ts";
 /**
  * Everything this fork adds to the server, merged into one layer so `server.ts` carries a single
@@ -23,7 +25,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { externalDriverRevision } from "../sourceControl/builtInDrivers.ts";
 import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
 import * as ForgeHub from "./forges/hub.ts";
-import { routesWithForgesLayer } from "./http.ts";
+import { routesWithForgesLayer, uiRoutes } from "./http.ts";
 import * as Artifacts from "./inbox/artifacts.ts";
 import * as InboxRuntime from "./inbox/InboxRuntime.ts";
 import { followLinkedThreads } from "./inbox/linkedThreads.ts";
@@ -129,6 +131,7 @@ const forgeLayer = ForgeHub.layer.pipe(Layer.provide(ServerSourceControlHost.lay
 export const layer = Layer.mergeAll(
   Layer.merge(routesWithForgesLayer, forgeIdentitiesLayer).pipe(Layer.provide(forgeLayer)),
   linkedThreadsLayer,
+  uiRoutes,
   Layer.effectDiscard(Inbox.followBotFollowUps()),
   Layer.effectDiscard(
     Inbox.refreshThreadTools().pipe(
@@ -139,11 +142,14 @@ export const layer = Layer.mergeAll(
   ),
   botsLayer.pipe(Layer.provide(Layer.merge(Inbox.layer, Bots.layer))),
 ).pipe(
+  Layer.provide(uiRuntimeLayer),
   Layer.provide(Artifacts.layer),
   Layer.provide(InboxRuntime.layer),
   Layer.provide(ChannelHub.layer.pipe(Layer.provide(FetchHttpClient.layer))),
 );
 
 export const botRuntimeLayer = BotThreadAccess.layer.pipe(
-  Layer.provideMerge(BotRuntime.layer.pipe(Layer.provide(BotFiles.layer))),
+  Layer.provideMerge(
+    Layer.merge(uiStoreLayer, BotRuntime.layer.pipe(Layer.provide(BotFiles.layer))),
+  ),
 );

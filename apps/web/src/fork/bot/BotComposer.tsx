@@ -1,3 +1,4 @@
+import { appendWidgetDraft } from "../ui/botHtmlBridge";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { matchComposerThreadItems } from "@t3tools/client-runtime/composerThreadItems";
@@ -79,7 +80,8 @@ import {
 
 export interface BotComposerHandle {
   /** Puts the citation at the caret and opens its comment beside the cited text, as a thread does. */
-  cite: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
+  cite: (citation: AssistantCitation, sourceAnchor?: AssistantCitationSourceAnchor) => boolean;
+  fillDraft: (text: string) => boolean;
 }
 
 /**
@@ -267,6 +269,15 @@ export function BotComposer({
   };
 
   useImperativeHandle(ref, () => ({
+    fillDraft: (text) => {
+      const editor = editorRef.current;
+      if (!editor || sending) return false;
+      const value = appendWidgetDraft(editor.readSnapshot().value, text);
+      editor.requestSelectionRange(value, { start: value.length, end: value.length });
+      write(value);
+      requestAnimationFrame(() => editorRef.current?.focus());
+      return true;
+    },
     cite: (citation, sourceAnchor) => {
       const editor = editorRef.current;
       if (!editor || sending) return false;
@@ -276,6 +287,12 @@ export function BotComposer({
       const before = at > 0 && !/\s/.test(snapshot.value[at - 1] ?? "");
       const end = extendReplacementRangeForTrailingSpace(snapshot.value, at, text);
       const next = replaceTextRange(snapshot.value, at, end, before ? ` ${text}` : text);
+      if (!sourceAnchor) {
+        editor.requestSelectionRange(next.text, { start: next.cursor, end: next.cursor });
+        write(next.text);
+        requestAnimationFrame(() => editorRef.current?.focus());
+        return true;
+      }
       editor.requestCitationComment({
         previousValue: snapshot.value,
         value: next.text,

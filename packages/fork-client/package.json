@@ -23,6 +23,10 @@
       "types": "./src/botComposerStop.ts",
       "import": "./src/botComposerStop.ts"
     },
+    "./ui": {
+      "types": "./src/ui.ts",
+      "import": "./src/ui.ts"
+    },
     "./bots": {
       "types": "./src/bots.ts",
       "import": "./src/bots.ts"

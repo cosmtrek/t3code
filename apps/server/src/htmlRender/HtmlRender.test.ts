@@ -16,6 +16,7 @@ import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
 import * as NodeURL from "node:url";
 
+import { extractedTextPath } from "../attachmentPaths.ts";
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "./HtmlRender.ts";
@@ -554,6 +555,36 @@ describe("HtmlRender", () => {
         expect(texts).toContain("secret: none");
         expect(texts.join(" ")).not.toContain("abc123");
       }).pipe(Effect.scoped, Effect.provide(layerHtmlRender(executable)));
+    }),
+  );
+
+  it.live("measures sandbox v2 pages with the guest stub before author code", (ctx) =>
+    Effect.gen(function* () {
+      const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];
+      if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
+      yield* Effect.gen(function* () {
+        const renderer = yield* HtmlRender.HtmlRender;
+        const fs = yield* FileSystem.FileSystem;
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const page = yield* renderer.publish({
+          threadId: ThreadId.make("sandbox"),
+          html: '<p id="result">missing stub</p><script>document.getElementById("result").textContent = window.t3ui.getState("preview ready")</script>',
+          title: "Sandbox",
+          height: 300,
+          localImages: false,
+          recordForMcp: false,
+          sandboxV2: true,
+        });
+        const path = resolveAttachmentPathById({
+          attachmentsDir,
+          attachmentId: page.attachmentId,
+        })!;
+        expect(page.heights?.length).toBeGreaterThan(0);
+        expect(yield* fs.readFileString(extractedTextPath(path))).toContain("preview ready");
+        expect(yield* fs.readFileString(path)).not.toContain(
+          'Object.defineProperty(window, "t3ui"',
+        );
+      }).pipe(Effect.provide(layerHtmlRender(executable)));
     }),
   );
 

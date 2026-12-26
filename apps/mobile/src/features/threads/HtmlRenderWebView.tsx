@@ -46,6 +46,25 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { CONTENT_HEIGHT_SCRIPT } from "./htmlRenderContentHeight";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 
+import type { T3UiHostMessage } from "@t3tools/fork-client/ui";
+import {
+  allowsBotWidgetImage,
+  botWidgetPostScript,
+  isSameBotWidgetDocument,
+} from "../../fork/ui/botWidgetWebViewPolicy";
+
+type BridgeMessage = (
+  message: unknown,
+  post: (reply: T3UiHostMessage) => void,
+  isCurrent: () => boolean,
+) => void;
+
+export type HtmlRenderSandboxDocument = {
+  readonly uri: string | null | undefined;
+  readonly retry: () => void;
+  readonly onBridgeMessage: BridgeMessage;
+};
+
 const ROW_BOTTOM_MARGIN = 8;
 const ACTION_ROW_HEIGHT = 32;
 const FULL_SCREEN_GUTTER = 16;
@@ -122,6 +141,8 @@ export function HtmlRenderWebView(props: {
   readonly nested: boolean;
   readonly onLoad?: () => void;
   readonly onLoadError?: () => void;
+  readonly sandboxV2?: boolean;
+  readonly onBridgeMessage?: BridgeMessage;
   readonly onContentHeight?: (height: number) => void;
 }) {
   const gt = useGT();
@@ -139,6 +160,7 @@ export function HtmlRenderWebView(props: {
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
   const webView = useRef<WebView<object>>(null);
   const crashes = useRef(0);
+  const navigationGeneration = useRef(0);
   const shownTheme = useRef<HtmlRenderTheme | null>(null);
   const source = { uri: props.uri + htmlRenderThemeFragment(initialTheme) };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts theme changes into the already loaded WebView
@@ -148,6 +170,11 @@ export function HtmlRenderWebView(props: {
     postTheme(webView.current, theme);
   }, [theme]);
   const restart = () => {
+    if (props.sandboxV2) {
+      navigationGeneration.current += 1;
+      props.onLoadError?.();
+      return;
+    }
     crashes.current += 1;
     if (crashes.current > 1) {
       props.onLoadError?.();
@@ -176,7 +203,7 @@ export function HtmlRenderWebView(props: {
       }
     >
       <WebView<object>
-        key={generation}
+        key={props.sandboxV2 ? source.uri : generation}
         ref={webView}
         source={source}
         accessibilityLabel={props.title}
@@ -193,16 +220,22 @@ export function HtmlRenderWebView(props: {
         nestedScrollEnabled={props.nested && overflow.y}
         overScrollMode={props.nested ? "never" : "always"}
         // iOS asks about subframes too, and the default list cancels srcdoc iframes.
-        originWhitelist={["http://*", "https://*", "about:srcdoc"]}
+        setSupportMultipleWindows={!props.sandboxV2}
+        originWhitelist={props.sandboxV2 ? ["*"] : ["http://*", "https://*", "about:srcdoc"]}
         onShouldStartLoadWithRequest={(request) =>
-          request.isTopFrame === false ||
+          (!props.sandboxV2 && request.isTopFrame === false) ||
           withoutFragment(request.url) === withoutFragment(props.uri)
         }
         onOpenWindow={(event) => {
           const url = event.nativeEvent.targetUrl;
-          if (/^https?:/i.test(url)) void openLink(url);
+          if (!props.sandboxV2 && /^https?:/i.test(url)) void openLink(url);
         }}
-        onLoadStart={cutLoad.handleLoadStart}
+        onLoadStart={(event) => {
+          if (props.sandboxV2 && !isSameBotWidgetDocument(source.uri, event.nativeEvent.url)) {
+            navigationGeneration.current += 1;
+          }
+          cutLoad.handleLoadStart();
+        }}
         onLoadProgress={cutLoad.handleLoadProgress}
         onLoad={(event) => void (event.nativeEvent.loading || props.onLoad?.())}
         onLoadEnd={() => {
@@ -223,7 +256,23 @@ export function HtmlRenderWebView(props: {
         }
         onMessage={(event: WebViewMessageEvent) => {
           const message = parseMessage(event.nativeEvent.data);
-          const image = imagePreviewSource(message);
+          if (props.sandboxV2) {
+            const view = webView.current;
+            const generation = navigationGeneration.current;
+            const isCurrent = () =>
+              view !== null &&
+              view === webView.current &&
+              generation === navigationGeneration.current;
+            props.onBridgeMessage?.(
+              message,
+              (reply) => {
+                if (isCurrent()) view?.injectJavaScript(botWidgetPostScript(reply));
+              },
+              isCurrent,
+            );
+          }
+          const image =
+            !props.sandboxV2 || allowsBotWidgetImage(message) ? imagePreviewSource(message) : null;
           if (image !== null) {
             setPreview(image);
             return;
@@ -292,6 +341,8 @@ function NewSessionListener(props: {
 
 export function ThreadHtmlRender(props: {
   readonly onCite?: ((text: string) => boolean) | undefined;
+  readonly onOpenFullscreen?: () => void;
+  readonly sandboxDocument?: HtmlRenderSandboxDocument;
   readonly citeItemId: string | undefined;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId | undefined;
@@ -316,15 +367,20 @@ export function ThreadHtmlRender(props: {
     mimeType: "text/html",
     disposition: "inline" as const,
   };
-  const asset = useAssetUrlState(props.environmentId, resource);
+  const asset = useAssetUrlState(props.environmentId, props.sandboxDocument ? null : resource);
   const refresh = () => refreshAssetUrl(props.environmentId, resource).catch(() => null);
   // Signed URLs are re-minted periodically; following them would reload the page.
-  const [uri, setUri] = useState<string | null>(null);
-  if (uri === null && asset._tag === "Success") setUri(asset.url);
+  const [legacyUri, setUri] = useState<string | null>(null);
+  if (!props.sandboxDocument && legacyUri === null && asset._tag === "Success") setUri(asset.url);
+  const uri = props.sandboxDocument ? (props.sandboxDocument.uri ?? null) : legacyUri;
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const retried = useRef(false);
   const handleLoadError = () => {
+    if (props.sandboxDocument) {
+      setFailed(true);
+      return;
+    }
     if (retried.current) {
       setFailed(true);
       return;
@@ -340,29 +396,35 @@ export function ThreadHtmlRender(props: {
   const reload = () => {
     retried.current = false;
     setFailed(false);
+    if (props.sandboxDocument) {
+      props.sandboxDocument.retry();
+      return;
+    }
     if (uri === null) void refresh().then((next) => next !== null && setUri(next));
   };
 
   return (
     <View style={{ marginBottom: ROW_BOTTOM_MARGIN }}>
       <View style={{ height: ACTION_ROW_HEIGHT }} className="flex-row items-start justify-end">
-        {uri !== null && !failed ? (
+        {(uri !== null && !failed) || props.onOpenFullscreen ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt`Open ${{ title }}`}
             hitSlop={8}
             className="h-7 w-7 items-center justify-center rounded-full border border-border/60 bg-card/80"
-            onPress={() =>
-              navigation.navigate("ThreadAttachment", {
-                environmentId: String(props.environmentId),
-                ...(props.threadId === undefined ? {} : { threadId: String(props.threadId) }),
-                attachmentId,
-                name: fileName,
-                mimeType: "text/html",
-                sizeBytes: "0",
-                htmlRender: "1",
-                ...(props.citeItemId ? { citeItemId: props.citeItemId } : {}),
-              })
+            onPress={
+              props.onOpenFullscreen ??
+              (() =>
+                navigation.navigate("ThreadAttachment", {
+                  environmentId: String(props.environmentId),
+                  ...(props.threadId === undefined ? {} : { threadId: String(props.threadId) }),
+                  attachmentId,
+                  name: fileName,
+                  mimeType: "text/html",
+                  sizeBytes: "0",
+                  htmlRender: "1",
+                  ...(props.citeItemId ? { citeItemId: props.citeItemId } : {}),
+                }))
             }
           >
             <SymbolView
@@ -379,15 +441,18 @@ export function ThreadHtmlRender(props: {
           <HtmlRenderWebView
             key={`${uri}:${attempt}`}
             uri={uri}
+            {...(props.sandboxDocument
+              ? { sandboxV2: true, onBridgeMessage: props.sandboxDocument.onBridgeMessage }
+              : {})}
             title={title}
             onCite={props.onCite}
             nested
             onLoadError={handleLoadError}
             {...(props.dynamicHeight ? { onContentHeight: setContentHeight } : {})}
           />
-        ) : failed || asset._tag === "Failure" ? (
+        ) : failed || props.sandboxDocument?.uri === null || asset._tag === "Failure" ? (
           <>
-            {failed ? (
+            {failed && !props.sandboxDocument ? (
               <NewSessionListener
                 environmentId={props.environmentId}
                 onSession={() => {

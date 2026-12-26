@@ -1,3 +1,5 @@
+import { createForkUiRuntime, ForkUiRuntime } from "./ui/runtime.ts";
+import { uiStoreLayer } from "./ui/store.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
   AuthOrchestrationReadScope,
@@ -63,6 +65,7 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
   const botListeners = new Set<(event: BotRuntime.BotEvent) => void>();
   const botEvents: BotRuntime.BotEvent[] = [];
   const subscribed = Promise.withResolvers<void>();
+  const widgets = createForkUiRuntime();
   const hubLayer = Layer.mock(Hub.ChannelHub)({
     list: () => [channel],
     revision: () => 0,
@@ -180,6 +183,8 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
     Layer.mock(DocumentText.DocumentText)({}),
     Layer.mock(HtmlRender.HtmlRender)({}),
     Layer.mock(ServerSettings.ServerSettingsService)({}),
+    Layer.succeed(ForkUiRuntime, widgets),
+    uiStoreLayer.pipe(Layer.provide(configLayer), Layer.provide(NodeServices.layer)),
     configLayer.pipe(Layer.provide(NodeServices.layer)),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({
       authenticateWebSocketUpgrade: () =>
@@ -208,7 +213,15 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
     });
-  return { request, json, inboxListeners, botListeners, botEvents, subscribed: subscribed.promise };
+  return {
+    request,
+    json,
+    inboxListeners,
+    botListeners,
+    botEvents,
+    widgets,
+    subscribed: subscribed.promise,
+  };
 });
 
 describe("fork HTTP contract", () => {
@@ -651,6 +664,16 @@ describe("fork HTTP contract", () => {
       expect(yield* read()).toBe('data: {"type":"bots","botId":"bot","scope":"chat"}\n\n');
       for (const listener of forgeListeners) listener({ type: "forges" });
       expect(yield* read()).toBe('data: {"type":"forges"}\n\n');
+      const widgetEvent = {
+        type: "ui-state",
+        widgetId: "widget",
+        scopeKind: "bot",
+        scopeId: "bot",
+        revision: 2,
+        updatedAt: "now",
+      } as const;
+      h.widgets.publish(widgetEvent);
+      expect(yield* read()).toBe(`data: ${JSON.stringify(widgetEvent)}\n\n`);
       yield* Effect.promise(() => reader.cancel());
       expect(forgeListeners.size).toBe(0);
       expect(h.inboxListeners.size).toBe(0);

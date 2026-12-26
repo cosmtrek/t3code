@@ -1,3 +1,5 @@
+import { SANDBOX_V2_HEADERS } from "./fork/ui/document.ts";
+import { sandboxVersionForAsset, UiStore } from "./fork/ui/store.ts";
 import * as NodeZlib from "node:zlib";
 
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
@@ -282,6 +284,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     readonly renderIntent?: "mcp-app" | "file-preview";
     readonly mcpAppDocumentProof?: string;
     readonly htmlRenderScript?: string;
+    readonly sandboxV2?: boolean;
   },
   rangeHeader?: string,
   ifRangeHeader?: string,
@@ -293,12 +296,14 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
   },
 ) {
   const headers = assetResponseHeaders(asset.path, asset);
-  const isFilePreview = asset.renderIntent === "file-preview";
+  if (asset.sandboxV2) Object.assign(headers, SANDBOX_V2_HEADERS);
+  const isFilePreview = !asset.sandboxV2 && asset.renderIntent === "file-preview";
   if (isFilePreview) {
     // The signed URL stays the same while the workspace file changes, so a reload must revalidate.
     headers["Cache-Control"] = "private, no-cache";
   }
   if (
+    !asset.sandboxV2 &&
     asset.renderIntent === "mcp-app" &&
     !asset.download &&
     headers["Content-Type"] === "text/html; charset=utf-8"
@@ -829,8 +834,10 @@ const UNTRACED_REQUEST_PATHS: ReadonlySet<string> = new Set([OTLP_TRACES_PROXY_P
 // HttpRouter.serve builds routes privately; provide the server-wide TracerDisabledWhen to the served layer.
 const layerUntracedRequests = Layer.succeed(HttpMiddleware.TracerDisabledWhen)((request) => {
   const queryIndex = request.url.indexOf("?");
-  return UNTRACED_REQUEST_PATHS.has(
-    queryIndex === -1 ? request.url : request.url.slice(0, queryIndex),
+  const pathname = queryIndex === -1 ? request.url : request.url.slice(0, queryIndex);
+  return (
+    UNTRACED_REQUEST_PATHS.has(pathname) ||
+    /^\/api\/fork\/ui\/widgets\/[^/]+\/document\/?$/i.test(pathname)
   );
 });
 
@@ -851,95 +858,117 @@ export const withRootRequestSpans = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
     ),
   );
 
-export const layerAssetRoute = HttpRouter.add(
-  "GET",
-  `${ASSET_ROUTE_PREFIX}/*`,
-  Effect.gen(function* () {
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const url = requestUrl(request);
-    if (Option.isNone(url)) {
-      return HttpServerResponse.text("Bad Request", { status: 400 });
-    }
-
-    const suffix = url.value.pathname.slice(`${ASSET_ROUTE_PREFIX}/`.length);
-    const separatorIndex = suffix.indexOf("/");
-    if (separatorIndex <= 0) {
-      return HttpServerResponse.text("Not Found", { status: 404 });
-    }
-
-    const asset = yield* resolveAsset(
-      suffix.slice(0, separatorIndex),
-      suffix.slice(separatorIndex + 1),
-    );
-    if (!asset) {
-      return HttpServerResponse.text("Not Found", { status: 404 });
-    }
-    if (asset.kind === "bytes") {
-      const digest = yield* Digest.Digest;
-      const hash = yield* digest.digestHex(Digest.sha256, asset.bytes);
-      const etag = `W/"b-${hash.slice(0, 32)}"`;
-      const headers = {
-        "cache-control": "private, max-age=3600",
-        "x-content-type-options": "nosniff",
-        etag,
-      };
-      if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
-        return HttpServerResponse.empty({
-          status: 304,
-          headers: { ...headers, vary: "Accept-Encoding" },
-        });
+const assetRouteWithWidgets = (widgets: Option.Option<UiStore["Service"]>) =>
+  HttpRouter.add(
+    "GET",
+    `${ASSET_ROUTE_PREFIX}/*`,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const url = requestUrl(request);
+      if (Option.isNone(url)) {
+        return HttpServerResponse.text("Bad Request", { status: 400 });
       }
-      return bytesOrHeadResponse(
-        asset.bytes,
-        headers,
+
+      const suffix = url.value.pathname.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const separatorIndex = suffix.indexOf("/");
+      if (separatorIndex <= 0) {
+        return HttpServerResponse.text("Not Found", { status: 404 });
+      }
+
+      const asset = yield* resolveAsset(
+        suffix.slice(0, separatorIndex),
+        suffix.slice(separatorIndex + 1),
+      );
+      if (!asset) {
+        return HttpServerResponse.text("Not Found", { status: 404 });
+      }
+      if (asset.kind === "bytes") {
+        const digest = yield* Digest.Digest;
+        const hash = yield* digest.digestHex(Digest.sha256, asset.bytes);
+        const etag = `W/"b-${hash.slice(0, 32)}"`;
+        const headers = {
+          "cache-control": "private, max-age=3600",
+          "x-content-type-options": "nosniff",
+          etag,
+        };
+        if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
+          return HttpServerResponse.empty({
+            status: 304,
+            headers: { ...headers, vary: "Accept-Encoding" },
+          });
+        }
+        return bytesOrHeadResponse(
+          asset.bytes,
+          headers,
+          request.method === "HEAD" ? "HEAD" : "GET",
+          asset.mimeType,
+        );
+      }
+      if (asset.kind === "source-control-media") {
+        return yield* sourceControlMediaResponse(asset, request.headers).pipe(
+          Effect.tapError((cause) =>
+            // The URL can carry a token in its query string, and the error keeps the request it
+            // failed on; the host and the failure kind are enough to diagnose.
+            Effect.logWarning("Failed to fetch source control media.", {
+              host: URL.canParse(asset.url) ? new URL(asset.url).host : undefined,
+              reason: cause.reason._tag,
+            }),
+          ),
+          Effect.orElseSucceed(() =>
+            HttpServerResponse.empty({
+              status: 502,
+              headers: {
+                "cache-control": "private, no-store",
+                "x-content-type-options": "nosniff",
+              },
+            }),
+          ),
+        );
+      }
+      let sandboxV2 = false;
+      if (Option.isSome(widgets)) {
+        const version = yield* sandboxVersionForAsset(widgets.value, asset.path).pipe(
+          Effect.result,
+        );
+        if (version._tag === "Failure")
+          return HttpServerResponse.empty({ status: 500, headers: SANDBOX_V2_HEADERS });
+        sandboxV2 = version.success === 2;
+      }
+      return yield* assetFileResponse(
+        {
+          ...asset,
+          sandboxV2,
+          htmlRenderScript:
+            (url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM)
+              ? HTML_RENDER_ESCAPE_SCRIPT
+              : "") +
+            (url.value.searchParams.has(HTML_RENDER_SELECTION_PARAM)
+              ? HTML_RENDER_SELECTION_SCRIPT
+              : ""),
+        },
+        request.method === "GET" ? request.headers.range : undefined,
+        request.headers["if-range"],
         request.method === "HEAD" ? "HEAD" : "GET",
-        asset.mimeType,
-      );
-    }
-    if (asset.kind === "source-control-media") {
-      return yield* sourceControlMediaResponse(asset, request.headers).pipe(
-        Effect.tapError((cause) =>
-          // The URL can carry a token in its query string, and the error keeps the request it
-          // failed on; the host and the failure kind are enough to diagnose.
-          Effect.logWarning("Failed to fetch source control media.", {
-            host: URL.canParse(asset.url) ? new URL(asset.url).host : undefined,
-            reason: cause.reason._tag,
-          }),
-        ),
+        request.headers.origin === undefined &&
+          (request.headers["sec-fetch-mode"] ?? "navigate") === "navigate" &&
+          (request.headers["sec-fetch-dest"] ?? "iframe") === "iframe",
+        sandboxV2
+          ? undefined
+          : {
+              ifNoneMatch: request.headers["if-none-match"],
+              ifModifiedSince: request.headers["if-modified-since"],
+            },
+      ).pipe(
         Effect.orElseSucceed(() =>
-          HttpServerResponse.empty({
-            status: 502,
-            headers: { "cache-control": "private, no-store", "x-content-type-options": "nosniff" },
-          }),
+          HttpServerResponse.text("Internal Server Error", { status: 500 }),
         ),
       );
-    }
-    return yield* assetFileResponse(
-      {
-        ...asset,
-        htmlRenderScript:
-          (url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM)
-            ? HTML_RENDER_ESCAPE_SCRIPT
-            : "") +
-          (url.value.searchParams.has(HTML_RENDER_SELECTION_PARAM)
-            ? HTML_RENDER_SELECTION_SCRIPT
-            : ""),
-      },
-      request.method === "GET" ? request.headers.range : undefined,
-      request.headers["if-range"],
-      request.method === "HEAD" ? "HEAD" : "GET",
-      request.headers.origin === undefined &&
-        (request.headers["sec-fetch-mode"] ?? "navigate") === "navigate" &&
-        (request.headers["sec-fetch-dest"] ?? "iframe") === "iframe",
-      {
-        ifNoneMatch: request.headers["if-none-match"],
-        ifModifiedSince: request.headers["if-modified-since"],
-      },
-    ).pipe(
-      Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
-    );
-  }),
-  SIGNED_URL_ROUTE_OPTIONS,
+    }),
+    SIGNED_URL_ROUTE_OPTIONS,
+  );
+
+export const layerAssetRoute = Layer.unwrap(
+  Effect.map(Effect.serviceOption(UiStore), assetRouteWithWidgets),
 );
 
 export const layerAttachmentUploadRoute = HttpRouter.add(

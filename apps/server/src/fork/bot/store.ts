@@ -8,7 +8,7 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { BotChatEvent, ReorderBotsInput } from "@t3tools/fork-client/bots";
-import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import type { BotHtmlRenderReference } from "@t3tools/fork-client/bots";
 
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -127,7 +127,7 @@ export interface ChatMessage {
   readonly routineMessageId?: string | null;
   readonly event?: BotChatEvent;
   /** Pages its work thread showed with `html_render`, shown above the text. */
-  readonly renders?: ReadonlyArray<HtmlRenderReference>;
+  readonly renders?: ReadonlyArray<BotHtmlRenderReference>;
   readonly attachments?: ReadonlyArray<ChatAttachment>;
 }
 
@@ -687,7 +687,7 @@ function toChat(row: Row): ChatMessage {
     ...(row.event == null ? {} : { event: JSON.parse(text(row, "event")) as BotChatEvent }),
     ...(row.renders === null || row.renders === undefined
       ? {}
-      : { renders: JSON.parse(text(row, "renders")) as ReadonlyArray<HtmlRenderReference> }),
+      : { renders: JSON.parse(text(row, "renders")) as ReadonlyArray<BotHtmlRenderReference> }),
     ...(row.attachments === null || row.attachments === undefined
       ? {}
       : { attachments: JSON.parse(text(row, "attachments")) as ReadonlyArray<ChatAttachment> }),
@@ -1551,7 +1551,7 @@ class BotDatabase {
   registerRenders(
     botId: string,
     runId: string,
-    renders: ReadonlyArray<HtmlRenderReference>,
+    renders: ReadonlyArray<BotHtmlRenderReference>,
     at: string,
   ) {
     this.transaction(() => {
@@ -1564,13 +1564,13 @@ class BotDatabase {
     });
   }
 
-  pendingRenders(botId: string, runId: string): ReadonlyArray<HtmlRenderReference> {
+  pendingRenders(botId: string, runId: string): ReadonlyArray<BotHtmlRenderReference> {
     const rows = this.db
       .prepare(
         "SELECT render_json FROM bot_renders WHERE bot_id = ? AND run_id = ? AND consumed_at IS NULL ORDER BY seq",
       )
       .all(botId, runId) as Row[];
-    return rows.map((row) => JSON.parse(text(row, "render_json")) as HtmlRenderReference);
+    return rows.map((row) => JSON.parse(text(row, "render_json")) as BotHtmlRenderReference);
   }
 
   private deleteRenders(botId: string, runId?: string) {
@@ -1638,7 +1638,7 @@ class BotDatabase {
       .all(botId, since) as Row[];
     return new Set(
       rows.flatMap((row) =>
-        (JSON.parse(text(row, "renders")) as ReadonlyArray<HtmlRenderReference>).map(
+        (JSON.parse(text(row, "renders")) as ReadonlyArray<BotHtmlRenderReference>).map(
           (render) => render.attachmentId,
         ),
       ),

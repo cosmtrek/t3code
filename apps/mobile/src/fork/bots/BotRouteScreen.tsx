@@ -439,6 +439,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                   onActivateRender={activateRender}
                   environmentId={environmentId}
                   botId={botId}
+                  botName={data.bot.name}
                   workThreadId={workThreadId}
                   workspacePath={workspacePath}
                   openThread={openThread}
@@ -620,6 +621,7 @@ function useMarkSeen(
 }
 
 type BotReplyProps = {
+  readonly botName: string;
   readonly textFirst?: boolean;
   readonly message: ShownBotMessage;
   readonly activeRenders: ReadonlySet<string>;
@@ -838,6 +840,8 @@ function BotReply(props: BotReplyProps) {
       <BotMessageRenders
         environmentId={props.environmentId}
         workThreadId={props.workThreadId === null ? undefined : ThreadId.make(props.workThreadId)}
+        botId={props.botId}
+        botName={props.botName}
         renders={renders}
         messageId={message.id}
         activeRenders={props.activeRenders}

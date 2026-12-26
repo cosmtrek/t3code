@@ -1,3 +1,4 @@
+import { SANDBOX_V2_CSP, SANDBOX_V2_MEASUREMENT_SCRIPT } from "../fork/ui/document.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { HTML_RENDER_COLUMN_WIDTH } from "@t3tools/shared/htmlRender";
 import type { ThemeAppearance } from "@t3tools/shared/themePalettes";
@@ -201,6 +202,8 @@ const EXIT_SIGNAL = /signal: '(SIG[A-Z0-9]+)'/;
 
 interface PageEvents {
   readonly mainFrameId: string;
+  readonly sandboxV2: boolean;
+  servedInitialDocument: boolean;
   body: Uint8Array | undefined;
   loaded: Deferred.Deferred<void, BrowserFailure> | undefined;
   readonly consoleMessages: Array<ConsoleMessage>;
@@ -297,10 +300,15 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     ).pipe(Effect.asVoid);
 
   // Queue shared body bytes between JSON halves to avoid copies across capture widths.
-  const fulfillPage = (sessionId: string, requestId: string, body: Uint8Array) =>
+  const fulfillPage = (
+    sessionId: string,
+    requestId: string,
+    body: Uint8Array,
+    sandboxV2: boolean,
+  ) =>
     Queue.offerAll(outgoing, [
       textEncoder.encode(
-        `{"id":${++nextId},"sessionId":${JSON.stringify(sessionId)},"method":"Fetch.fulfillRequest","params":{"requestId":${JSON.stringify(requestId)},"responseCode":200,"responseHeaders":[{"name":"Content-Type","value":"text/html; charset=utf-8"}],"body":"`,
+        `{"id":${++nextId},"sessionId":${JSON.stringify(sessionId)},"method":"Fetch.fulfillRequest","params":{"requestId":${JSON.stringify(requestId)},"responseCode":200,"responseHeaders":[{"name":"Content-Type","value":"text/html; charset=utf-8"}${sandboxV2 ? `,{"name":"Content-Security-Policy","value":${JSON.stringify(SANDBOX_V2_CSP)}}` : ""}],"body":"`,
       ),
       body,
       textEncoder.encode('"}}\0'),
@@ -334,8 +342,25 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       if (!paused) return yield* Effect.void;
       const body = page.body;
       const url = paused.request.url.split("#", 1)[0]!;
-      if (url === PAGE_URL && body !== undefined) {
-        return yield* fulfillPage(sessionId, paused.requestId, body);
+      if (
+        url === PAGE_URL &&
+        body !== undefined &&
+        (!page.sandboxV2 ||
+          (!page.servedInitialDocument &&
+            paused.frameId === page.mainFrameId &&
+            paused.resourceType === "Document"))
+      ) {
+        page.servedInitialDocument = true;
+        return yield* fulfillPage(sessionId, paused.requestId, body, page.sandboxV2);
+      }
+      if (page.sandboxV2) {
+        return yield* url.startsWith("data:") || url.startsWith("blob:")
+          ? post("Fetch.continueRequest", { requestId: paused.requestId }, sessionId)
+          : post(
+              "Fetch.failRequest",
+              { requestId: paused.requestId, errorReason: "BlockedByClient" },
+              sessionId,
+            );
       }
       // Subframes may show other sites covered by Local Network Access; the main frame stays on T3's page.
       const otherSiteFrame =
@@ -457,7 +482,11 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     Schema.Struct({ browserContextId: Schema.String }),
   );
 
-  const openPage = Effect.fnUntraced(function* (width: number, appearance: ThemeAppearance) {
+  const openPage = Effect.fnUntraced(function* (
+    width: number,
+    appearance: ThemeAppearance,
+    sandboxV2 = false,
+  ) {
     const { targetId } = yield* send(
       "Target.createTarget",
       { url: "about:blank", browserContextId },
@@ -471,6 +500,8 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     const events: PageEvents = {
       // A page target's id is its main frame's id.
       mainFrameId: targetId,
+      sandboxV2,
+      servedInitialDocument: false,
       body: undefined,
       loaded: undefined,
       consoleMessages: [],
@@ -491,7 +522,9 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     yield* send(
       "Page.addScriptToEvaluateOnNewDocument",
       {
-        source: "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;",
+        source:
+          "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;" +
+          (sandboxV2 ? SANDBOX_V2_MEASUREMENT_SCRIPT : ""),
         runImmediately: true,
       },
       Ignored,
@@ -501,10 +534,9 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     yield* send(
       "Fetch.enable",
       {
-        patterns: [
-          { urlPattern: `${PAGE_ORIGIN}/*` },
-          { urlPattern: "*", resourceType: "Document" },
-        ],
+        patterns: sandboxV2
+          ? [{ urlPattern: "*" }]
+          : [{ urlPattern: `${PAGE_ORIGIN}/*` }, { urlPattern: "*", resourceType: "Document" }],
       },
       Ignored,
       sessionId,
@@ -667,6 +699,7 @@ export const measureHtmlRender = Effect.fn("headlessChrome.measureHtmlRender")(f
   readonly executable: string;
   readonly noSandbox: boolean;
   readonly html: string;
+  readonly sandboxV2?: boolean;
   readonly widths: ReadonlyArray<number>;
   readonly onHeight: (width: number, height: number) => void;
   readonly urlFragment: string;
@@ -683,7 +716,7 @@ export const measureHtmlRender = Effect.fn("headlessChrome.measureHtmlRender")(f
   yield* Effect.forEach(
     input.widths,
     (width) =>
-      browser.openPage(width, "dark").pipe(
+      browser.openPage(width, "dark", input.sandboxV2).pipe(
         Effect.flatMap((page) =>
           Effect.gen(function* () {
             const height = yield* page.load(body, input.urlFragment);

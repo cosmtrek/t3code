@@ -6,7 +6,7 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { useGT } from "gt-react";
 import { MinusIcon, PlusIcon, XIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useRef, useState } from "react";
 
 import { observeResize } from "~/lib/observeResize";
 import { textDirection } from "~/textDirection";
@@ -19,6 +19,7 @@ export function HtmlRenderDialog(props: {
   readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly src: string;
+  readonly renderDocument?: (props: ComponentProps<typeof HtmlRenderDocument>) => ReactNode;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onComplete?: () => void;
@@ -66,21 +67,23 @@ export function HtmlRenderDialog(props: {
           <div className="max-h-[min(86vh,calc(100vh-160px))] scrollbar-gutter-stable overflow-y-auto overscroll-contain rounded-lg bg-background p-4 shadow-2xl ring-1 ring-border/70">
             <div ref={measureBox}>
               <div className="relative" style={{ zoom, height }}>
-                <HtmlRenderDocument
-                  key={props.src}
-                  frameRef={previewRef}
-                  src={props.src}
-                  title={title}
-                  threadRef={props.threadRef}
-                  className="block size-full outline-none"
-                  awaitingHeight={contentHeight === undefined}
-                  onContentHeight={(height) => setContentHeight(height)}
-                  {...(props.onComplete ? { onComplete: props.onComplete } : {})}
-                  onCite={props.onCite}
-                  onAskInSideChat={props.onAskInSideChat}
-                  onSelectionHandled={props.onClose}
-                  onUnhandledEscape={props.onClose}
-                />
+                {(
+                  props.renderDocument ??
+                  ((document) => <HtmlRenderDocument key={document.src} {...document} />)
+                )({
+                  src: props.src,
+                  frameRef: previewRef,
+                  title,
+                  threadRef: props.threadRef,
+                  className: "block size-full outline-none",
+                  awaitingHeight: contentHeight === undefined,
+                  onContentHeight: (height) => setContentHeight(height),
+                  ...(props.onComplete ? { onComplete: props.onComplete } : {}),
+                  onCite: props.onCite,
+                  onAskInSideChat: props.onAskInSideChat,
+                  onSelectionHandled: props.onClose,
+                  onUnhandledEscape: props.onClose,
+                })}
               </div>
             </div>
           </div>

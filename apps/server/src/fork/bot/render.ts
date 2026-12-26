@@ -1,10 +1,13 @@
+import type { BotHtmlRenderReference } from "@t3tools/fork-client/bots";
+import { UiStore, type NewWidget } from "../ui/store.ts";
+import { BotStoreError } from "./store.ts";
 import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { HTML_RENDER_MAX_TITLE_LENGTH, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { resolveAttachmentRelativePath } from "../../attachmentPaths.ts";
+import { attachmentStoragePaths, resolveAttachmentRelativePath } from "../../attachmentPaths.ts";
 import {
   createAttachmentId,
   parseAttachmentFileExtension,
@@ -23,17 +26,39 @@ import { nowIso } from "./operations.ts";
 const renderPath = (attachmentsDir: string, attachmentId: string) =>
   resolveAttachmentRelativePath({ attachmentsDir, relativePath: `${attachmentId}.html` });
 
+const removeRenderFiles = (fs: FileSystem.FileSystem, files: ReadonlyArray<string>) =>
+  Effect.forEach(
+    files,
+    (path) =>
+      fs
+        .remove(path, { force: true })
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not remove a Bot render file.", { path, cause }),
+          ),
+        ),
+    { discard: true },
+  );
+
 export const removeBotRenders = Effect.fn("ForkBot.removeBotRenders")(function* (
   attachmentIds: ReadonlyArray<string>,
 ) {
   if (attachmentIds.length === 0) return;
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
+  const widgets = yield* UiStore;
   for (const id of attachmentIds) {
     if (parseAttachmentFileExtension(id) !== "html") continue;
     const path = renderPath(attachmentsDir, id);
-    if (path !== null) yield* fs.remove(path, { force: true }).pipe(Effect.ignore);
+    if (path !== null) yield* removeRenderFiles(fs, attachmentStoragePaths(path));
   }
+  yield* widgets
+    .deleteAttachments(attachmentIds)
+    .pipe(
+      Effect.mapError(
+        (cause) => new BotStoreError({ operation: "removeRenders", path: "ui.sqlite", cause }),
+      ),
+    );
 });
 
 const workerRunPages = Effect.fn("ForkBot.workerRunPages")(function* (
@@ -139,11 +164,27 @@ export const publishBotRender = Effect.fn("ForkBot.publishRender")(function* (
   const threadId = ThreadId.make(bot.workThreadId);
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
+  const widgets = yield* UiStore;
   const created: string[] = [];
+  const registrations: NewWidget[] = [];
+  let widgetsRegistered = false;
   let registered = false;
   return yield* Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
-      const pages: HtmlRenderReference[] = [];
+      const pages: BotHtmlRenderReference[] = [];
+      const at = yield* nowIso;
+      const addPage = (page: HtmlRenderReference, stateJson: string | null) => {
+        const widgetId = page.attachmentId;
+        registrations.push({
+          widgetId,
+          attachmentId: page.attachmentId,
+          scopeKind: "bot",
+          scopeId: botId,
+          stateJson,
+          at,
+        });
+        pages.push({ ...page, widgetId, sandboxVersion: 2 });
+      };
       if ("html" in input) {
         const page = yield* restore(
           renderer.publish({
@@ -151,11 +192,12 @@ export const publishBotRender = Effect.fn("ForkBot.publishRender")(function* (
             threadId,
             localImages: false,
             recordForMcp: false,
+            sandboxV2: true,
           }),
         ).pipe(Effect.mapError((error) => toolError(error.message)));
         const path = renderPath(attachmentsDir, page.attachmentId);
         if (path !== null) created.push(path);
-        pages.push(page);
+        addPage(page, null);
       } else {
         const sourcePages = yield* restore(
           workerSources(botId, input.fromThread, input.attachment),
@@ -179,11 +221,17 @@ export const publishBotRender = Effect.fn("ForkBot.publishRender")(function* (
           yield* restore(fs.copyFile(source.path!, path).pipe(Effect.uninterruptible)).pipe(
             Effect.mapError(() => toolError("Could not copy a Worker page.")),
           );
-          pages.push({
-            ...source.page,
-            attachmentId,
-            title: input.title?.slice(0, HTML_RENDER_MAX_TITLE_LENGTH) ?? source.page.title,
-          });
+          const stateJson = yield* widgets
+            .getSourceState(source.page.attachmentId, input.fromThread)
+            .pipe(Effect.mapError(() => toolError("Could not read the Worker page state.")));
+          addPage(
+            {
+              ...source.page,
+              attachmentId,
+              title: input.title?.slice(0, HTML_RENDER_MAX_TITLE_LENGTH) ?? source.page.title,
+            },
+            stateJson,
+          );
         }
       }
       yield* restore(
@@ -195,7 +243,11 @@ export const publishBotRender = Effect.fn("ForkBot.publishRender")(function* (
                   "The active turn ended before the pages could be registered.",
                 );
               }
-              yield* store.registerRenders(botId, turn.runId, pages, yield* nowIso);
+              yield* widgets
+                .register(registrations)
+                .pipe(Effect.mapError(() => toolError("Could not register widget state.")));
+              widgetsRegistered = true;
+              yield* store.registerRenders(botId, turn.runId, pages, at);
               registered = true;
             }),
           ),
@@ -207,10 +259,14 @@ export const publishBotRender = Effect.fn("ForkBot.publishRender")(function* (
         Effect.suspend(() =>
           registered
             ? Effect.void
-            : Effect.forEach(
-                created,
-                (path) => fs.remove(path, { force: true }).pipe(Effect.ignore),
-                { discard: true },
+            : Effect.gen(function* () {
+                yield* removeRenderFiles(fs, created.flatMap(attachmentStoragePaths));
+                if (widgetsRegistered)
+                  yield* widgets.deleteAttachments(registrations.map((row) => row.attachmentId));
+              }).pipe(
+                Effect.catch((cause) =>
+                  Effect.logError("Could not roll back Bot HTML pages.", { cause }),
+                ),
               ),
         ),
       ),

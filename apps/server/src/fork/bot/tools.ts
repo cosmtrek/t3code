@@ -131,6 +131,13 @@ const FLAGS: Readonly<Record<string, FlagSpec>> = {
   "thread read": { values: ["limit"] },
 };
 
+export const BOT_HTML_SANDBOX_GUIDE = `HTML Sandbox 2.0 is offline. External resources, network APIs, popups, downloads,
+and subframes are blocked. Use inline JavaScript, CSS, SVG, Canvas, and data URIs.
+Read state synchronously with window.t3ui.getState(defaultState). Use setState(nextOrUpdater)
+for full replacement or a function of the previous state, up to 64 KiB of UTF-8 JSON.
+Subscribe with onStateChange(fn). fillDraft(text) fills the chat draft, and sendMessage(text)
+asks the user to confirm before sending.`;
+
 const CORE_HELP = new Map([
   [
     "render",
@@ -140,6 +147,7 @@ const CORE_HELP = new Map([
 
   ${HTML_RENDER_THEME_GUIDE}
   ${HTML_RENDER_LAYOUT_GUIDE}
+  ${BOT_HTML_SANDBOX_GUIDE}
   For interactive pages, use borderless soft cards with
   color-mix(in srgb, var(--foreground) 5%, transparent). Collapse columns at 540px,
   use inline SVG icons, and use tabular-nums for numbers.

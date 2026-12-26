@@ -4,7 +4,6 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { showBotComposerStop, useBotComposerStop } from "@t3tools/fork-client/botComposerStop";
 import type { PendingBotMessage } from "@t3tools/fork-client/bots";
-import * as Atom from "effect/reactivity/Atom";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 
@@ -31,21 +30,8 @@ import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-
 import { workspaceConnections } from "../../state/workspace";
 import { asForkError } from "../forkApi";
 import { canSendBotDraft, sendBotDraft } from "./botComposerSend";
+import { postingAtom, setPosting } from "./botComposerPosting";
 import { botDraftKey } from "./botDraftKey";
-
-const postingDraftKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(Atom.keepAlive);
-const postingAtom = Atom.family((key: string) =>
-  Atom.map(postingDraftKeysAtom, (keys) => keys.has(key)),
-);
-
-function setPosting(key: string, posting: boolean) {
-  appAtomRegistry.update(postingDraftKeysAtom, (keys) => {
-    const next = new Set(keys);
-    if (posting) next.add(key);
-    else next.delete(key);
-    return next;
-  });
-}
 
 export function BotComposer(props: {
   readonly environmentId: EnvironmentId;

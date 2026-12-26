@@ -1,3 +1,23 @@
+import * as DateTime from "effect/DateTime";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isUiRevision, serializeUiState, type ForkUiStateEvent } from "@t3tools/fork-client/ui";
+import {
+  HTML_RENDER_ESCAPE_SCRIPT,
+  HTML_RENDER_FULLSCREEN_PARAM,
+  HTML_RENDER_SELECTION_PARAM,
+  HTML_RENDER_SELECTION_SCRIPT,
+} from "@t3tools/shared/htmlRender";
+import * as Clock from "effect/Clock";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
+import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
+import { parseAttachmentFileExtension } from "../attachmentStore.ts";
+import { ServerConfig } from "../config.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { injectWidgetDocument, SANDBOX_V2_HEADERS, UI_NO_STORE } from "./ui/document.ts";
+import { ForkUiRuntime } from "./ui/runtime.ts";
+import { UiStore } from "./ui/store.ts";
 /**
  * The inbox and channel settings, as plain HTTP routes under `/api/fork/` so contracts stay
  * untouched. Clients authenticate like the device hub proxy: a session cookie, or a `wsTicket`
@@ -310,31 +330,240 @@ const channelIdOf = (input: unknown) =>
         new ForkRequestError({ status: 400, code: "bad_request", detail: "Name a channel." }),
       );
 
+const UI_WIDGETS = `${FORK_ROUTE_PREFIX}/ui/widgets`;
+
+const uiError = (status: number, code: string, message: string) =>
+  HttpServerResponse.jsonUnsafe({ code, message }, { status, headers: UI_NO_STORE });
+
+const widgetMissing = () => uiError(404, "not_found", "Widget not found.");
+const documentUnauthorized = () =>
+  uiError(401, "unauthorized", "Invalid or expired document access.");
+
+const findUiWidget = Effect.fn("Fork.findUiWidget")(function* (widgetId: string) {
+  const store = yield* UiStore;
+  const widget = yield* store.get(widgetId);
+  if (widget?.sandboxVersion !== 2) return null;
+  if (widget.scopeKind === "bot") {
+    const bots = yield* BotRuntime;
+    if ((yield* (yield* bots.store).getBot(widget.scopeId)) === null) return null;
+  } else if (widget.scopeKind === "thread") {
+    const threads = yield* ThreadManagementService;
+    if ((yield* threads.getThreadShell(ThreadId.make(widget.scopeId))) === null) return null;
+  } else {
+    return null;
+  }
+  return widget;
+});
+
+const isForkRequestError = Schema.is(ForkRequestError);
+
+const uiResponses = <E, R>(effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) => {
+      if (isForkRequestError(error))
+        return Effect.succeed(uiError(error.status, error.code, error.detail));
+      if (HttpServerRespondable.isRespondable(error)) {
+        return HttpServerRespondable.toResponse(error).pipe(
+          Effect.map(HttpServerResponse.setHeaders(UI_NO_STORE)),
+        );
+      }
+      return Effect.succeed(uiError(500, "internal", "Widget unavailable."));
+    }),
+  );
+
+const uiRoutesBase = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    `${UI_WIDGETS}/:widgetId/document`,
+    Effect.gen(function* () {
+      const params = yield* query;
+      const { widgetId = "" } = yield* HttpRouter.params;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const runtime = yield* ForkUiRuntime;
+      const token = params.get("t3ui-doc-token");
+      if (params.has("wsTicket")) return documentUnauthorized();
+      const grant =
+        token === null ? null : runtime.verify(token, widgetId, yield* Clock.currentTimeMillis);
+      if (token !== null && !grant) return documentUnauthorized();
+      if (token === null) yield* authenticateMediaRequest(AuthOrchestrationReadScope);
+      const widget = yield* findUiWidget(widgetId);
+      if (
+        !widget ||
+        (grant && (grant.scopeKind !== widget.scopeKind || grant.scopeId !== widget.scopeId))
+      ) {
+        return widgetMissing();
+      }
+      const { attachmentsDir } = yield* ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      if (parseAttachmentFileExtension(widget.attachmentId) !== "html") return widgetMissing();
+      const filePath = resolveAttachmentRelativePath({
+        attachmentsDir,
+        relativePath: `${widget.attachmentId}.html`,
+      });
+      if (!filePath) return widgetMissing();
+      const actualPath = yield* fs.realPath(filePath).pipe(Effect.orElseSucceed(() => null));
+      if (actualPath === null) return widgetMissing();
+      const root = yield* fs.realPath(attachmentsDir);
+      if (
+        path.dirname(actualPath) !== root ||
+        path.basename(actualPath) !== `${widget.attachmentId}.html`
+      )
+        return widgetMissing();
+      const info = yield* fs.stat(actualPath).pipe(Effect.orElseSucceed(() => null));
+      if (info?.type !== "File") return widgetMissing();
+      const headers = { ...SANDBOX_V2_HEADERS, "X-Content-Type-Options": "nosniff" };
+      if (request.method === "HEAD")
+        return HttpServerResponse.empty({
+          status: 200,
+          headers: { ...headers, "Content-Type": "text/html; charset=utf-8" },
+        });
+      const html = yield* fs.readFileString(actualPath);
+      return HttpServerResponse.text(
+        injectWidgetDocument(html, widget) +
+          (params.has(HTML_RENDER_FULLSCREEN_PARAM) ? HTML_RENDER_ESCAPE_SCRIPT : "") +
+          (params.has(HTML_RENDER_SELECTION_PARAM) ? HTML_RENDER_SELECTION_SCRIPT : ""),
+        { contentType: "text/html; charset=utf-8", headers },
+      );
+    }).pipe(uiResponses),
+  ),
+  HttpRouter.add(
+    "POST",
+    `${UI_WIDGETS}/:widgetId/document-token`,
+    Effect.gen(function* () {
+      yield* authenticateMediaRequest(AuthOrchestrationReadScope);
+      const { widgetId = "" } = yield* HttpRouter.params;
+      const widget = yield* findUiWidget(widgetId);
+      if (!widget) return widgetMissing();
+      const runtime = yield* ForkUiRuntime;
+      return HttpServerResponse.jsonUnsafe(runtime.mint(widget, yield* Clock.currentTimeMillis), {
+        headers: UI_NO_STORE,
+      });
+    }).pipe(uiResponses),
+  ),
+  HttpRouter.add(
+    "GET",
+    `${UI_WIDGETS}/:widgetId/state`,
+    Effect.gen(function* () {
+      yield* authenticateMediaRequest(AuthOrchestrationReadScope);
+      const { widgetId = "" } = yield* HttpRouter.params;
+      const widget = yield* findUiWidget(widgetId);
+      return widget
+        ? yield* HttpServerResponse.json(widget, { headers: UI_NO_STORE })
+        : widgetMissing();
+    }).pipe(uiResponses),
+  ),
+  HttpRouter.add(
+    "POST",
+    `${UI_WIDGETS}/:widgetId/state`,
+    Effect.gen(function* () {
+      yield* authenticateMediaRequest(AuthOrchestrationOperateScope);
+      const { widgetId = "" } = yield* HttpRouter.params;
+      const body = yield* (yield* HttpServerRequest.HttpServerRequest).json.pipe(
+        Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(96 * 1024)),
+        Effect.mapError((cause) =>
+          cause.reason._tag === "RequestParseError" && cause.reason.reason === "BodyTooLarge"
+            ? new ForkRequestError({
+                status: 413,
+                code: "body_too_large",
+                detail: "The request body exceeds 96 KiB.",
+              })
+            : new ForkRequestError({ status: 400, code: "bad_request", detail: "Send JSON." }),
+        ),
+      );
+      if (
+        typeof body !== "object" ||
+        body === null ||
+        Array.isArray(body) ||
+        !Object.hasOwn(body, "state")
+      ) {
+        return uiError(400, "bad_request", "Send state and a non-negative baseRevision.");
+      }
+      const baseRevision: unknown = Reflect.get(body, "baseRevision");
+      if (!isUiRevision(baseRevision))
+        return uiError(400, "bad_request", "Send a non-negative integer baseRevision.");
+      const serialized = yield* Effect.try({
+        try: () => serializeUiState(Reflect.get(body, "state")),
+        catch: (error) =>
+          new ForkRequestError({
+            status: error instanceof RangeError ? 413 : 400,
+            code: error instanceof RangeError ? "state_too_large" : "bad_request",
+            detail:
+              error instanceof RangeError
+                ? "Widget state exceeds 64 KiB."
+                : "Widget state must be JSON.",
+          }),
+      }).pipe(Effect.result);
+      if (serialized._tag === "Failure") return yield* serialized.failure;
+      const widget = yield* findUiWidget(widgetId);
+      if (!widget) return widgetMissing();
+      const store = yield* UiStore;
+      const runtime = yield* ForkUiRuntime;
+      const at = DateTime.formatIso(yield* DateTime.now);
+      return yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const saved = yield* store.save(widgetId, baseRevision, serialized.success, at);
+          if (!saved)
+            return (yield* store.get(widgetId)) === null
+              ? widgetMissing()
+              : uiError(409, "conflict", "Widget state has changed.");
+          const { revision, hasState, state, updatedAt, scopeKind, scopeId } = saved;
+          runtime.publish({ type: "ui-state", widgetId, scopeKind, scopeId, revision, updatedAt });
+          return yield* HttpServerResponse.json(
+            { widgetId, revision, hasState, state, updatedAt },
+            { headers: UI_NO_STORE },
+          );
+        }),
+      );
+    }).pipe(uiResponses),
+  ),
+);
+
+export const uiRoutes = Layer.unwrap(
+  Effect.gen(function* () {
+    const ui = yield* ForkUiRuntime;
+    const store = yield* UiStore;
+    const bots = yield* BotRuntime;
+    return uiRoutesBase.pipe(
+      HttpRouter.provideRequest(
+        Layer.mergeAll(
+          Layer.succeed(ForkUiRuntime, ui),
+          Layer.succeed(UiStore, store),
+          Layer.succeed(BotRuntime, bots),
+        ),
+      ),
+    );
+  }),
+);
+
 /** One stream for every fork view: inbox and channel changes, and which bot changed. */
 const eventsRoute = (
   runtime: InboxRuntimeShape,
   bots: BotRuntime["Service"],
   forges?: ForgeHub["Service"],
+  ui?: ForkUiRuntime["Service"],
 ) =>
   HttpRouter.add(
     "GET",
     `${INBOX}/events`,
     Effect.gen(function* () {
       yield* authenticateMediaRequest(AuthOrchestrationReadScope);
-      const events = Stream.callback<HubEvent | BotEvent | ForgeEvent>((queue) =>
+      const events = Stream.callback<HubEvent | BotEvent | ForgeEvent | ForkUiStateEvent>((queue) =>
         Effect.acquireRelease(
           Effect.gen(function* () {
-            const offer = (event: HubEvent | BotEvent | ForgeEvent) =>
+            const offer = (event: HubEvent | BotEvent | ForgeEvent | ForkUiStateEvent) =>
               Queue.offerUnsafe(queue, event);
             const stopInbox = yield* runtime.subscribe(offer);
             const stopBots = bots.subscribe(offer);
             const stopForges = forges?.subscribe(offer);
+            const stopUi = ui?.subscribe(offer);
             if (forges !== undefined) offer({ type: "forges" });
             return stopInbox.pipe(
               Effect.andThen(
                 Effect.sync(() => {
                   stopBots();
                   stopForges?.();
+                  stopUi?.();
                 }),
               ),
             );
@@ -462,6 +691,7 @@ const routes = (
   bots: BotRuntime["Service"],
   contextFiles: Artifacts.Artifacts["Service"],
   forges?: ForgeHub["Service"],
+  ui?: ForkUiRuntime["Service"],
 ) => {
   const route = makeRoute(runtime, bots, contextFiles);
   return Layer.mergeAll(
@@ -750,7 +980,7 @@ const routes = (
         }),
       ),
     ),
-    eventsRoute(runtime, bots, forges),
+    eventsRoute(runtime, bots, forges, ui),
     forges === undefined ? Layer.empty : forgeRoutes(route, forges),
   );
 };
@@ -765,6 +995,7 @@ const makeRoutesLayer = (forges?: ForgeHub["Service"]) =>
         yield* BotRuntime,
         yield* Artifacts.Artifacts,
         forges,
+        Option.getOrUndefined(yield* Effect.serviceOption(ForkUiRuntime)),
       );
     }),
   ).pipe(Layer.provide(Layer.merge(Inbox.layer, Bots.layer)));

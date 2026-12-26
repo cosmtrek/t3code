@@ -1,4 +1,6 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useAtomValue } from "@effect/atom-react";
+import { useIsFocused } from "@react-navigation/native";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, View } from "react-native";
 import Animated from "react-native-reanimated";
 
@@ -26,6 +28,9 @@ import {
 } from "../../features/voice-input/ComposerDictationControl";
 import { useVoiceInputController } from "../../features/voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../../features/voice-input/voiceInputPresentation";
+
+import { appAtomRegistry } from "../../state/atom-registry";
+import { botComposerFocusAtom } from "../ui/botWidgetActions";
 
 // The thread composer's editor starts after its attachment button; this keeps the same text inset.
 const EDITOR_LEADING_INSET = 14;
@@ -106,6 +111,22 @@ export function BotComposerField(props: {
     (voiceInput.state.phase === "recording" || voiceInput.state.phase === "transcribing");
   const firstLineHeight = Math.ceil(bodyText.lineHeight);
   const locked = props.posting || voiceInput.blocksSubmission;
+  const screenFocused = useIsFocused();
+  const focusAtom = botComposerFocusAtom(props.ownerKey);
+  const requestFocus = useAtomValue(focusAtom);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the native editor after a widget inserts text
+  useEffect(() => {
+    if (!requestFocus || !screenFocused || props.blocked !== null || locked) return;
+    const frame = requestAnimationFrame(() => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      const end = readDraft().length;
+      editor.focus();
+      editor.setSelection({ start: end, end });
+      appAtomRegistry.set(focusAtom, false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [requestFocus, screenFocused, props.blocked, locked, readDraft, focusAtom]);
   const canSend = props.blocked === null && !locked && props.attachments.canSubmit;
 
   const sending = useRef(false);

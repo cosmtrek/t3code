@@ -1,3 +1,5 @@
+import * as Context from "effect/Context";
+import { UiStore, UiStoreError, uiStoreLayer } from "../ui/store.ts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Option from "effect/Option";
@@ -150,6 +152,7 @@ interface Shell {
 interface Harness {
   readonly runtime: BotRuntime["Service"];
   readonly bot: Bots.BotOperations["Service"];
+  readonly widgets: UiStore["Service"];
   readonly deliveryScope: Scope.Closeable;
   readonly sendAndDrain: Bots.BotOperations["Service"]["sendMessage"];
   readonly drainDeliveries: Effect.Effect<void>;
@@ -412,10 +415,25 @@ const harness = (
           Layer.provide(NodeServices.layer),
         )
       : Layer.mock(HtmlRender.HtmlRender)({});
+    const widgets = Context.get(
+      yield* Layer.build(
+        uiStoreLayer.pipe(
+          Layer.provide(ServerConfig.layerTest(process.cwd(), botsDir)),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+      UiStore,
+    );
     const bot = yield* Bots.BotOperations.pipe(
       Effect.provide(
         Bots.layer.pipe(
-          Layer.provide(Layer.merge(Layer.succeed(BotRuntime, runtime), renderLayer)),
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(BotRuntime, runtime),
+              renderLayer,
+              Layer.succeed(UiStore, widgets),
+            ),
+          ),
         ),
       ),
     );
@@ -714,6 +732,7 @@ const harness = (
     );
     const h: Harness = {
       bot,
+      widgets,
       runtime,
       deliveryScope,
       sendAndDrain: (input) => bot.sendMessage(input).pipe(Effect.tap(() => drainDeliveries)),
@@ -3722,7 +3741,13 @@ describe("bot turns", () => {
             });
             yield* h.bot.runTool(yield* authenticate(Buffer.from(source).toString("base64")));
             const [page] = yield* pending(0);
-            expect(page).toEqual({ attachmentId: expect.any(String), title: "Page", height: 480 });
+            expect(page).toEqual({
+              attachmentId: expect.any(String),
+              widgetId: expect.any(String),
+              sandboxVersion: 2,
+              title: "Page",
+              height: 480,
+            });
             expect(
               yield* fs.readFileString(
                 resolveAttachmentPathById({
@@ -3777,8 +3802,75 @@ describe("bot turns", () => {
             yield* Fiber.interrupt(inFlight);
             expect((yield* files).toSorted()).toEqual(publishedFiles);
 
-            yield* h.bot.deleteBot({ botId });
-            expect(yield* files).toEqual([]);
+            const removalError = PlatformError.systemError({
+              _tag: "PermissionDenied",
+              module: "FileSystem",
+              method: "remove",
+            });
+            const failOneRemoval = (attachmentPath: () => string | undefined) => ({
+              ...fs,
+              remove: (...args: Parameters<typeof fs.remove>) =>
+                args[0] === attachmentPath() ? Effect.fail(removalError) : fs.remove(...args),
+            });
+            delete h.beforeMeasure;
+            let rolledBack: (typeof displayed)[number] | undefined;
+            const register = vi
+              .spyOn(store, "registerRenders")
+              .mockImplementationOnce((_botId, _runId, pages) =>
+                Effect.gen(function* () {
+                  rolledBack = pages[0];
+                  expect(
+                    yield* h.widgets.get(rolledBack!.widgetId!).pipe(Effect.orDie),
+                  ).not.toBeNull();
+                  return yield* new BotStore.BotStoreError({
+                    operation: "registerRenders",
+                    path: "bots.sqlite",
+                    cause: "test failure",
+                  });
+                }),
+              );
+            const rollbackPath = () =>
+              rolledBack && NodePath.join(h.attachmentsDir, rolledBack.attachmentId + ".html");
+            yield* Effect.flip(
+              render().pipe(
+                Effect.provideService(FileSystem.FileSystem, failOneRemoval(rollbackPath)),
+              ),
+            ).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  register.mockRestore();
+                }),
+              ),
+            );
+            expect(yield* fs.exists(rollbackPath()!)).toBe(true);
+            expect(yield* h.widgets.get(rolledBack!.widgetId!)).toBeNull();
+            yield* fs.remove(rollbackPath()!);
+
+            const workThreadId = (yield* store.getBot(botId))!.workThreadId!;
+            const blockedPath = NodePath.join(h.attachmentsDir, page!.attachmentId + ".html");
+            yield* h.widgets.register([
+              {
+                widgetId: "detached-widget",
+                attachmentId: "detached-page",
+                scopeKind: "bot",
+                scopeId: botId,
+                stateJson: null,
+                at: "now",
+              },
+            ]);
+            yield* h.bot.deleteBot({ botId }).pipe(
+              Effect.provideService(
+                FileSystem.FileSystem,
+                failOneRemoval(() => blockedPath),
+              ),
+            );
+            expect(yield* files).toEqual([NodePath.basename(blockedPath)]);
+            for (const render of displayed)
+              expect(yield* h.widgets.get(render.widgetId!)).toBeNull();
+            expect(yield* h.widgets.get("detached-widget")).toBeNull();
+            expect(yield* store.getBot(botId)).toBeNull();
+            expect(h.runtime.workThreads.has(workThreadId)).toBe(false);
+            expect(h.deletedThreads).toContain(workThreadId);
           }).pipe(Effect.scoped),
         undefined,
         undefined,
@@ -3889,6 +3981,16 @@ describe("bot turns", () => {
           stdin: "",
         });
         expect(readByOther).not.toContain("--attachment");
+        yield* h.widgets.register([
+          {
+            widgetId: "worker-widget",
+            attachmentId: oldPage.attachmentId,
+            scopeKind: "thread",
+            scopeId: worker,
+            stateJson: "null",
+            at: "t0",
+          },
+        ]);
         yield* forward(botId, "--attachment", oldPage.attachmentId, "--title", "Forwarded");
         yield* fs.remove(NodePath.join(h.attachmentsDir, oldPage.attachmentId + ".html"));
         yield* store.removeThread(worker, "t1", false);
@@ -3900,6 +4002,15 @@ describe("bot turns", () => {
           heights: oldPage.heights,
         });
         expect(page?.attachmentId).not.toBe(oldPage.attachmentId);
+        expect(yield* h.widgets.get(page!.widgetId!)).toMatchObject({
+          scopeKind: "bot",
+          scopeId: botId,
+          revision: 1,
+          hasState: true,
+          state: null,
+        });
+        yield* h.widgets.save("worker-widget", 1, "42", "t1");
+        expect(yield* h.widgets.get(page!.widgetId!)).toMatchObject({ revision: 1, state: null });
         const pageFile = resolveAttachmentPathById({
           attachmentsDir: h.attachmentsDir,
           attachmentId: page!.attachmentId,
@@ -6950,29 +7061,41 @@ describe("bot workspace", () => {
     ),
   );
 
-  it.effect("deletes the bot's work thread when deleting a bot, leaving owned threads intact", () =>
-    withHarness((h) =>
-      Effect.gen(function* () {
-        const { botId } = yield* h.bot.createBot({
-          name: "Release Watcher",
-          modelSelection: MODEL,
-        });
-        const store = h.runtime.existingStore()!;
-        yield* h.bot.sendMessage({ botId, text: "Check releases" });
-        yield* h.drainDeliveries;
-        const workThreadId = (yield* store.getBot(botId))!.workThreadId!;
-        expect(h.runtime.workThreads.get(workThreadId)).toBe(botId);
+  it.effect(
+    "deletes the bot's work thread when widget scope cleanup fails, leaving owned threads intact",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({
+            name: "Release Watcher",
+            modelSelection: MODEL,
+          });
+          const store = h.runtime.existingStore()!;
+          yield* h.bot.sendMessage({ botId, text: "Check releases" });
+          yield* h.drainDeliveries;
+          const workThreadId = (yield* store.getBot(botId))!.workThreadId!;
+          expect(h.runtime.workThreads.get(workThreadId)).toBe(botId);
 
-        h.runtime.ownedThreads.set("owned-thread-1", botId);
+          h.runtime.ownedThreads.set("owned-thread-1", botId);
 
-        yield* h.bot.deleteBot({ botId });
+          const scopeCleanup = vi
+            .spyOn(h.widgets, "deleteByScope")
+            .mockReturnValueOnce(Effect.fail(new UiStoreError({ cause: "UI store unavailable" })));
+          yield* h.bot.deleteBot({ botId }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                expect(scopeCleanup).toHaveBeenCalledWith("bot", botId);
+                scopeCleanup.mockRestore();
+              }),
+            ),
+          );
 
-        expect(yield* store.getBot(botId)).toBeNull();
-        expect(h.runtime.workThreads.has(workThreadId)).toBe(false);
-        expect(h.runtime.ownedThreads.has("owned-thread-1")).toBe(false);
-        expect(h.deletedThreads).toEqual([workThreadId]);
-      }),
-    ),
+          expect(yield* store.getBot(botId)).toBeNull();
+          expect(h.runtime.workThreads.has(workThreadId)).toBe(false);
+          expect(h.runtime.ownedThreads.has("owned-thread-1")).toBe(false);
+          expect(h.deletedThreads).toEqual([workThreadId]);
+        }),
+      ),
   );
 
   it.effect("skips work thread deletion when deleting a bot without a launched work thread", () =>

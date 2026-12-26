@@ -35,12 +35,18 @@ import {
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { isZipFile, ZipArchiveView } from "./ZipArchiveView";
+import { FilePreviewLoading } from "./FilePreviewFeedback";
 import { AttachmentDocumentBody, nativeViewerKind } from "./AttachmentDocumentBody";
 
-export type AttachmentFileRouteParams = {
+import { showBotWidgetPreview } from "../../fork/ui/botWidgetWebViewPolicy";
+import { FullscreenBotWidget } from "../../fork/ui/FullscreenBotWidget";
+import { citeBotHtmlRender } from "../../fork/ui/citeBotHtmlRender";
+import { useVerifiedBotAttachment } from "../../fork/ui/useVerifiedBotAttachment";
+import type { BotAttachmentRoute } from "../../fork/ui/verifyBotAttachment";
+
+export type AttachmentFileRouteParams = BotAttachmentRoute & {
   readonly environmentId?: string;
   readonly threadId?: string;
-  readonly attachmentId: string;
   readonly name: string;
   readonly mimeType: string;
   readonly sizeBytes: string;
@@ -92,6 +98,25 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
   const pendingNativeError = useRef<string | null>(null);
   const handleBack = () => {
     if (navigation.canGoBack()) navigation.goBack();
+  };
+  const botRoute =
+    params.forkBotId !== undefined ||
+    params.forkMessageId !== undefined ||
+    params.forkWidgetId !== undefined ||
+    params.forkSandboxVersion !== undefined;
+  const verifiedBot = useVerifiedBotAttachment(
+    params.htmlRender === "1" ? environmentId : null,
+    params,
+  );
+  const citeBot = (text: string) => {
+    if (
+      !environmentId ||
+      !verifiedBot ||
+      !citeBotHtmlRender(environmentId, verifiedBot.botId, verifiedBot.messageId, text)
+    )
+      return false;
+    handleBack();
+    return true;
   };
   const { uri, resource } = document;
   // A file only the native viewer can show opens it as soon as the file resolves.
@@ -279,42 +304,69 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         onBack={handleBack}
         menus={[fileMenu]}
       />
-      <AttachmentDocumentBody
-        document={document}
-        name={params.name}
-        environmentId={environmentId}
-        htmlRender={params.htmlRender === "1"}
-        onCite={
-          environmentId &&
-          threadId &&
-          params.citeItemId &&
-          citeDraft &&
-          !saving &&
-          pendingSendOwnerKey !== citeDraft
-            ? (text) => {
-                const citation = htmlRenderCitation(
-                  { environmentId, threadId },
-                  params.citeItemId!,
-                  text,
-                );
-                const inserted = insertComposerCitation(citeDraft, citation);
-                if (inserted) handleBack();
-                else
-                  Dialog.alert(
-                    gt`Could not add quote`,
-                    gt`This quote would make the message too long to send. Shorten the draft or select less text.`,
-                  );
-                return inserted;
-              }
-            : undefined
-        }
-        nativeViewer={nativeViewer}
-        nativeError={nativeError}
-        onOpenNative={() => {
-          setNativeViewer((current) => (current === null ? null : "open"));
-          setNativeOpen(true);
-        }}
-      />
+      {showBotWidgetPreview(activeMode) &&
+      params.htmlRender === "1" &&
+      environmentId &&
+      params.forkBotId &&
+      params.forkMessageId &&
+      verifiedBot === undefined ? (
+        <FilePreviewLoading message={gt`Loading file...`} />
+      ) : showBotWidgetPreview(activeMode) &&
+        environmentId &&
+        verifiedBot?.widgetId &&
+        verifiedBot.botName ? (
+        <FullscreenBotWidget
+          key={verifiedBot.widgetId}
+          environmentId={environmentId}
+          botId={verifiedBot.botId}
+          botName={verifiedBot.botName}
+          widgetId={verifiedBot.widgetId}
+          title={params.name}
+          onCite={citeBot}
+        />
+      ) : (
+        <AttachmentDocumentBody
+          document={document}
+          name={params.name}
+          environmentId={environmentId}
+          htmlRender={params.htmlRender === "1"}
+          sandboxV2={botRoute && !verifiedBot}
+          onCite={
+            botRoute
+              ? verifiedBot
+                ? citeBot
+                : undefined
+              : environmentId &&
+                  threadId &&
+                  params.citeItemId &&
+                  citeDraft &&
+                  !saving &&
+                  pendingSendOwnerKey !== citeDraft
+                ? (text) => {
+                    const citation = htmlRenderCitation(
+                      { environmentId, threadId },
+                      params.citeItemId!,
+                      text,
+                    );
+                    const inserted = insertComposerCitation(citeDraft, citation);
+                    if (inserted) handleBack();
+                    else
+                      Dialog.alert(
+                        gt`Could not add quote`,
+                        gt`This quote would make the message too long to send. Shorten the draft or select less text.`,
+                      );
+                    return inserted;
+                  }
+                : undefined
+          }
+          nativeViewer={nativeViewer}
+          nativeError={nativeError}
+          onOpenNative={() => {
+            setNativeViewer((current) => (current === null ? null : "open"));
+            setNativeOpen(true);
+          }}
+        />
+      )}
       {nativeOpen && nativeSource ? (
         <FilePreviewModal
           source={nativeSource}

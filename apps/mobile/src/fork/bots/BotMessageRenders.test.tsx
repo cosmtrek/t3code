@@ -16,7 +16,18 @@ import type { BotChatMessage } from "@t3tools/fork-client/bots";
 import { BotMessageRenders } from "./BotMessageRenders";
 import { ClampedRoutineReports } from "./ClampedRoutineReports";
 
-vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
+const mocks = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  flush: vi.fn(),
+  cite: vi.fn(),
+  document: vi.fn(() => ({ uri: undefined, retry: vi.fn(), onBridgeMessage: vi.fn() })),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ navigate: mocks.navigate, isFocused: () => true }),
+}));
+vi.mock("../ui/botWidgetStateStore", () => ({ botWidgetStateStore: { flush: mocks.flush } }));
+vi.mock("../ui/citeBotHtmlRender", () => ({ citeBotHtmlRender: mocks.cite }));
+vi.mock("../ui/useBotWidgetDocument", () => ({ useBotWidgetDocument: mocks.document }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
@@ -53,6 +64,8 @@ vi.mock("../../features/threads/HtmlRenderWebView", () => ({
     frameWidth: number;
     iconColor: string;
     dynamicHeight: boolean;
+    onOpenFullscreen: () => void;
+    onCite: (text: string) => boolean;
   }) => (
     <section
       data-thread={props.threadId}
@@ -61,6 +74,8 @@ vi.mock("../../features/threads/HtmlRenderWebView", () => ({
       data-dynamic={props.dynamicHeight}
     >
       {props.render.title}
+      <button aria-label="Fullscreen" onClick={props.onOpenFullscreen} />
+      <button aria-label="Cite" onClick={() => props.onCite("selected")} />
     </section>
   ),
 }));
@@ -80,6 +95,8 @@ it("draws each html_render page at the measured width, tied to the work thread w
     environmentId: EnvironmentId.make("remote"),
     renders,
     messageId: "m",
+    botId: "bot",
+    botName: "Release Watcher",
     activeRenders: new Set(renders.map((page) => botRenderKey("m", page.attachmentId))),
     onActivate,
   } as const;
@@ -202,4 +219,53 @@ it("updates the routine disclosure when a render resizes while the report is col
   act(() => container.querySelector("button")!.click());
   expect(container.querySelector("button")?.textContent).toBe("Show less");
   expect(clip.style.maxHeight).toBe("");
+});
+
+it("opens an evicted and active render with identical verified route inputs and cites into the Bot", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _restoreGlobals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _unmount = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  const props = {
+    environmentId: EnvironmentId.make("env"),
+    botId: "bot",
+    botName: "Release Watcher",
+    messageId: "message",
+    workThreadId: ThreadId.make("work"),
+    renders: [
+      { attachmentId: "asset", widgetId: "widget", sandboxVersion: 2, title: "Demo", height: 480 },
+    ],
+    onActivate: vi.fn(),
+  };
+  mocks.navigate.mockClear();
+  mocks.flush.mockClear();
+  act(() => root.render(<BotMessageRenders {...props} activeRenders={new Set()} />));
+  act(() => container.querySelector<HTMLElement>('[aria-label="Open Demo fullscreen"]')!.click());
+  act(() => container.querySelector<HTMLElement>('[aria-label="Load Demo inline"]')!.click());
+  expect(props.onActivate).toHaveBeenCalledWith("message:asset");
+  act(() => container.querySelector<HTMLElement>("[data-testid=frame]")!.click());
+  act(() =>
+    root.render(<BotMessageRenders {...props} activeRenders={new Set(["message:asset"])} />),
+  );
+  act(() => container.querySelector<HTMLElement>('[aria-label="Fullscreen"]')!.click());
+  act(() => container.querySelector<HTMLElement>('[aria-label="Cite"]')!.click());
+  expect(mocks.navigate).toHaveBeenCalledTimes(2);
+  expect(mocks.navigate.mock.calls[0]).toEqual(mocks.navigate.mock.calls[1]);
+  expect(mocks.navigate).toHaveBeenCalledWith(
+    "ThreadAttachment",
+    expect.objectContaining({
+      attachmentId: "asset",
+      threadId: "work",
+      forkBotId: "bot",
+      forkMessageId: "message",
+      forkWidgetId: "widget",
+      forkSandboxVersion: "2",
+    }),
+  );
+  expect(mocks.flush.mock.calls).toEqual([
+    ["env", "widget"],
+    ["env", "widget"],
+  ]);
+  expect(mocks.cite).toHaveBeenCalledWith("env", "bot", "message", "selected");
 });

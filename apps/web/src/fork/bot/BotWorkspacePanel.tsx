@@ -1,3 +1,4 @@
+import { BotHtmlRenderFrame } from "../ui/BotHtmlRenderFrame";
 import { useAtomValue } from "@effect/atom-react";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { isHostPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
@@ -439,7 +440,31 @@ function BotWorkspacePreviewDetail({
           ) : null}
         </div>
       ) : null}
-      {entry.previewKind === "citation" ? (
+      {entry.reports ? (
+        entry.reports.map((report) => (
+          <div key={report.messageId} className="flex min-w-0 flex-col gap-2">
+            {report.text ? (
+              <ChatMarkdown
+                text={report.text}
+                cwd={cwd}
+                environmentId={environmentId}
+                onOpenFileInPanel={onOpenFile}
+                className="text-sm"
+              />
+            ) : null}
+            {report.renders.map((render) => (
+              <div key={render.attachmentId} className="html-preview-lane min-w-0">
+                <BotHtmlRenderFrame
+                  environmentId={environmentId}
+                  render={render}
+                  messageId={report.messageId}
+                  inPanel
+                />
+              </div>
+            ))}
+          </div>
+        ))
+      ) : entry.previewKind === "citation" ? (
         <blockquote className="rounded-xl border-l-2 border-foreground/20 bg-foreground/5 px-3.5 py-3 text-sm whitespace-pre-wrap wrap-anywhere text-foreground">
           {entry.body}
         </blockquote>

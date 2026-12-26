@@ -156,7 +156,7 @@ export interface BotChatMessage {
   readonly routineMessageId?: string | null;
   readonly event?: BotChatEvent;
   /** Pages its work thread showed with `html_render`, drawn above the text. */
-  readonly renders?: ReadonlyArray<HtmlRenderReference>;
+  readonly renders?: ReadonlyArray<BotHtmlRenderReference>;
   readonly attachments?: ReadonlyArray<ChatAttachment>;
 }
 
@@ -1273,4 +1273,9 @@ export function withPendingMessages(
       pending: entry,
     })),
   ];
+}
+
+export interface BotHtmlRenderReference extends HtmlRenderReference {
+  readonly widgetId?: string;
+  readonly sandboxVersion?: number;
 }

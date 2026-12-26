@@ -1,3 +1,7 @@
+import { createAttachmentId } from "./attachmentStore.ts";
+import { AssetSigner } from "./assets/AssetSigner.ts";
+import { SANDBOX_V2_CSP } from "./fork/ui/document.ts";
+import { UiStore, uiStoreLayer } from "./fork/ui/store.ts";
 import { expect, it } from "@effect/vitest";
 import { describe } from "vite-plus/test";
 import * as NodeUtil from "node:util";
@@ -55,6 +59,92 @@ import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
 import * as ServerHttp from "./http.ts";
+
+describe("signed widget assets", () => {
+  it.effect("applies v2 CSP based on the resolved attachment and leaves the document static", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const config = Layer.effect(
+        ServerConfig.ServerConfig,
+        Effect.map(ServerConfig.ServerConfig, (base) => ({
+          ...base,
+          attachmentsDir: dir,
+          stateDir: dir,
+        })),
+      ).pipe(
+        Layer.provide(ServerConfig.layerTest(process.cwd(), dir)),
+        Layer.provide(NodeServices.layer),
+      );
+      const widgets = Context.get(
+        yield* Layer.build(uiStoreLayer.pipe(Layer.provide(config))),
+        UiStore,
+      );
+      const strictId = createAttachmentId("bot", "html")!;
+      const legacyId = createAttachmentId("bot", "html")!;
+      const html = "<!doctype html><script>author()</script>";
+      for (const id of [strictId, legacyId])
+        yield* fs.writeFileString(path.join(dir, id + ".html"), html);
+      yield* widgets.register([
+        {
+          widgetId: "widget",
+          scopeKind: "bot",
+          scopeId: "bot",
+          attachmentId: strictId,
+          stateJson: '"private state"',
+          at: "now",
+        },
+      ]);
+      const { handler, dispose } = HttpRouter.toWebHandler(
+        ServerHttp.layerAssetRoute.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              config,
+              NodeServices.layer,
+              NodeHttpPlatform.layer,
+              Layer.succeed(UiStore, widgets),
+              Layer.succeed(AssetSigner, {
+                sign: () => Effect.succeed("signature"),
+                verify: (_payload, signature) => Effect.succeed(signature === "signature"),
+              }),
+            ),
+          ),
+        ),
+        { disableLogger: true },
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(dispose));
+      const fetchAsset = (attachmentId: string, name: string) => {
+        const claims = Buffer.from(
+          JSON.stringify({
+            version: 1,
+            kind: "attachment",
+            attachmentId,
+            expiresAt: Number.MAX_SAFE_INTEGER,
+          }),
+        ).toString("base64url");
+        return Effect.promise(() =>
+          handler(
+            new Request(`http://localhost/api/assets/${claims}.signature/${name}`, {
+              headers: { "if-none-match": "*" },
+            }),
+            Context.empty() as Parameters<typeof handler>[1],
+          ),
+        );
+      };
+      const strict = yield* fetchAsset(strictId, legacyId + ".html");
+      expect(strict.status).toBe(200);
+      expect(strict.headers.get("content-security-policy")).toBe(SANDBOX_V2_CSP);
+      expect(strict.headers.get("cache-control")).toBe("private, no-store");
+      expect(strict.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(yield* Effect.promise(() => strict.text())).toBe(html);
+      const legacy = yield* fetchAsset(legacyId, strictId + ".html");
+      expect(legacy.headers.get("content-security-policy")).toBe(
+        "sandbox allow-scripts allow-forms allow-popups allow-downloads",
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
 
 describe("MCP app asset responses", () => {
   it.effect(

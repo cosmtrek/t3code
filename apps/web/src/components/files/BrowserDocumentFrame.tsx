@@ -369,6 +369,9 @@ function FileDocument(props: {
 
 /** Keep the initial URL while mounted; re-signing must not reload the page. */
 export function HtmlRenderDocument(props: {
+  readonly interceptMessage?: (frame: HTMLIFrameElement, event: MessageEvent) => boolean;
+  readonly onFrameLoad?: () => void;
+  readonly loading?: "eager" | "lazy";
   readonly onSelectionHandled?: () => void;
   readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
   readonly onCite?: ((text: string) => boolean) | undefined;
@@ -519,6 +522,7 @@ export function HtmlRenderDocument(props: {
   // focus by script, so this blocks opens on load, though not a page that waits for the
   // reader's next input.
   const onFrameMessage = useEffectEvent((frame: HTMLIFrameElement, event: MessageEvent) => {
+    if (props.interceptMessage?.(frame, event)) return;
     const size = readHtmlRenderContentSize(event.data);
     if (size !== undefined) {
       report("hasHeight");
@@ -592,8 +596,9 @@ export function HtmlRenderDocument(props: {
         sandbox="allow-scripts allow-forms"
         // Lets a page's video or image viewer take the screen.
         allow="fullscreen"
-        loading={props.onUnhandledEscape === undefined ? "lazy" : "eager"}
+        loading={props.loading ?? (props.onUnhandledEscape === undefined ? "lazy" : "eager")}
         onLoad={(event) => {
+          props.onFrameLoad?.();
           setLoaded(true);
           setSelection(null);
           report("hasLoaded");

@@ -1,3 +1,4 @@
+import { UiStore } from "../ui/store.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- UUIDs remain synchronous.
 /**
  * Bots: create one, talk to it, and run its turns. A turn starts when the user writes, a routine
@@ -772,6 +773,7 @@ const BotIdInput = Schema.Struct({ botId: Schema.String });
 const deleteBot = Effect.fn("ForkBot.deleteBot")(function* (input: unknown) {
   const runtime = yield* BotRuntime;
   const { botId } = yield* decode(BotIdInput, input);
+  const widgets = yield* UiStore;
   const { bot, memoryThreadId } = yield* runtime.memoryLock.withPermit(
     runtime.turnLock.withPermit(
       Effect.gen(function* () {
@@ -780,7 +782,24 @@ const deleteBot = Effect.fn("ForkBot.deleteBot")(function* (input: unknown) {
         const memoryThreadId =
           (yield* store.getMemoryState(botId))?.state.run?.threadId ?? bot.memoryThreadId;
         yield* Effect.uninterruptible(
-          store.deleteBot(bot.id).pipe(Effect.flatMap(removeBotRenders)),
+          store.deleteBot(bot.id).pipe(
+            Effect.flatMap((attachments) =>
+              removeBotRenders(attachments).pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Could not clean up Bot render attachments.", { botId, cause }),
+                ),
+              ),
+            ),
+            Effect.andThen(
+              widgets
+                .deleteByScope("bot", bot.id)
+                .pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Could not clean up Bot widget scope.", { botId, cause }),
+                  ),
+                ),
+            ),
+          ),
         );
         yield* cancelContinuationWait(runtime, bot.id);
         if (bot.workThreadId !== null) runtime.workThreads.delete(bot.workThreadId);
@@ -2409,12 +2428,16 @@ const handBack = Effect.fn("ForkBot.handBack")(function* (input: unknown) {
 
 const makeCore = Effect.gen(function* () {
   const runtime = yield* BotRuntime;
+  const widgets = yield* UiStore;
   const bind =
     <Args extends ReadonlyArray<unknown>, A, E, R>(
       operation: (...args: Args) => Effect.Effect<A, E, R>,
     ) =>
     (...args: Args) =>
-      operation(...args).pipe(Effect.provideService(BotRuntime, runtime));
+      operation(...args).pipe(
+        Effect.provideService(BotRuntime, runtime),
+        Effect.provideService(UiStore, widgets),
+      );
 
   return {
     bind,

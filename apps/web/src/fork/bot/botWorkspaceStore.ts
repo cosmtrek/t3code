@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BotWorkspaceTab } from "@t3tools/fork-client/bots";
+import type { BotHtmlRenderReference, BotWorkspaceTab } from "@t3tools/fork-client/bots";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -11,6 +11,12 @@ export const BOT_PANEL_WIDTH_STORAGE_KEY = "t3code:bots-panel-widths:v2";
 export interface BotWorkspaceRecentFile {
   readonly relativePath: string;
   readonly revealLine?: number;
+}
+
+export interface BotReportPreview {
+  readonly messageId: string;
+  readonly text: string;
+  readonly renders: ReadonlyArray<BotHtmlRenderReference>;
 }
 
 export type BotWorkspaceDetailEntry =
@@ -39,11 +45,12 @@ export type BotWorkspaceDetailEntry =
   | {
       readonly kind: "preview";
       readonly id: string;
-      readonly previewKind: "routine" | "approval" | "citation";
+      readonly previewKind: "routine" | "approval" | "citation" | "render";
       readonly title: string;
       readonly subtitle?: string;
       readonly body: string;
       readonly markdown?: boolean;
+      readonly reports?: ReadonlyArray<BotReportPreview>;
       readonly meta?: string;
     };
 

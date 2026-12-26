@@ -5,6 +5,7 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ForkEvent } from "@t3tools/fork-client/sse";
 import type { BotChatMessage, BotDetail } from "@t3tools/fork-client/bots";
+import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Atom from "effect/reactivity/Atom";
@@ -40,6 +41,11 @@ import {
 const forkListeners = new Set<(event: ForkEvent) => void>();
 vi.mock("../forkApiAccess", () => ({
   forkRequest: vi.fn(),
+  useForkAccess: () => ({
+    httpBase: `${location.origin}/api/fork`,
+    query: { wsTicket: "reusable-ticket" },
+    credentials: false,
+  }),
   subscribeForkEvents: (_environmentId: EnvironmentId, listener: (event: ForkEvent) => void) => {
     forkListeners.add(listener);
     return () => forkListeners.delete(listener);
@@ -618,6 +624,92 @@ it("opens the shared image preview for an image in a received user message", asy
   await expect.element(page.getByRole("dialog")).toBeVisible();
 });
 
+it("uses a scoped widget document and sends only with confirmation while preserving the draft", async () => {
+  const botId = "interactive-bot";
+  const widgetId = "test/widget";
+  const { messages, send } = setup(botId);
+  send.mockResolvedValue({ messageId: "sent-from-widget" });
+  messages.push({
+    id: "interactive-report",
+    role: "bot",
+    text: "",
+    renders: [
+      {
+        attachmentId: "widget-test",
+        title: "Interactive chart",
+        height: 480,
+        widgetId,
+        sandboxVersion: 2,
+      },
+    ],
+    createdAt,
+    turnRunId: null,
+  });
+  const original = vi.mocked(forkRequest).getMockImplementation()!;
+  vi.mocked(forkRequest).mockImplementation(async (environment, path, options) => {
+    if (path === "/ui/widgets/test%2Fwidget/document-token") return { token: "scoped+token" };
+    return original(environment, path, options);
+  });
+  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  const preview = screen.getByTitle("Interactive chart");
+  await expect.element(preview).toBeVisible();
+  const frame = preview.element() as HTMLIFrameElement;
+  const url = new URL(frame.src);
+  expect(url.searchParams.get("t3ui-doc-token")).toBe("scoped+token");
+  expect(url.searchParams.has("wsTicket")).toBe(false);
+  expect(forkRequest).toHaveBeenCalledWith(
+    environmentId,
+    "/ui/widgets/test%2Fwidget/document-token",
+    {
+      method: "POST",
+      signal: expect.any(AbortSignal),
+    },
+  );
+
+  const draft = botComposerDraftId(environmentId, botId);
+  const readDraft = () => useComposerDraftStore.getState().getComposerDraft(draft)?.prompt;
+  const emit = (method: string, id: number, text: string) =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.contentWindow,
+        data: { jsonrpc: "2.0", id, method, params: { widgetId, text } },
+      }),
+    );
+  using activation = vi.spyOn(navigator, "userActivation", "get");
+  activation.mockReturnValue({ isActive: false, hasBeenActive: true });
+  await act(() => {
+    frame.focus();
+    emit("t3ui/fill-draft", 1, "Inactive text");
+  });
+  expect(readDraft() ?? "").toBe("");
+
+  activation.mockReturnValue({ isActive: true, hasBeenActive: true });
+  await act(() => emit("t3ui/fill-draft", 2, "  Selected notes  "));
+  expect(readDraft()).toBe("Selected notes");
+  await act(() => {
+    frame.focus();
+    emit("t3ui/send-message", 3, "Send this exact message");
+  });
+  const dialog = page.getByRole("alertdialog", { name: `Send message to ${botId}?` });
+  await expect.element(dialog.getByText("Send this exact message")).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(send).not.toHaveBeenCalled();
+
+  await act(() => {
+    frame.focus();
+    emit("t3ui/send-message", 4, "  Send this exact message  ");
+  });
+  await dialog.getByRole("button", { name: "Send" }).click();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(forkRequest).toHaveBeenCalledWith(environmentId, "/bots/send", {
+    method: "POST",
+    body: { botId, text: "Send this exact message" },
+  });
+  expect(readDraft()).toBe("Selected notes");
+  expect(preview.element()).toBe(frame);
+  expect(frame.src).toBe(url.href);
+});
+
 it("keeps the bot draft out of thread environment cleanup", () => {
   const target = botComposerDraftId(environmentId, "key:with:colons");
   const thread = scopeThreadRef(environmentId, ThreadId.make("bot-draft-test-thread"));
@@ -632,6 +724,7 @@ it("keeps the bot draft out of thread environment cleanup", () => {
 });
 
 it("puts stream card metadata in the footer and keeps Resume in the composer banner", async () => {
+  await page.viewport(1440, 900);
   const botId = "cards-bot";
   using _renderUrl = vi.spyOn(longLivedAssetUrls, "useLongLivedAssetUrl").mockReturnValue({
     _tag: "Success",
@@ -725,10 +818,10 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
   const routine = screen.getByRole("article", { name: "Check builds" });
   const report = routine.getByText("All builds passed.");
   await expect.element(report).toBeVisible();
-  const page = routine.element().querySelector(".html-preview-lane");
-  expect(page).not.toBeNull();
+  const reportPreview = routine.element().querySelector(".html-preview-lane");
+  expect(reportPreview).not.toBeNull();
   expect(report.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
-    page!.getBoundingClientRect().top,
+    reportPreview!.getBoundingClientRect().top,
   );
   await expect.element(routine.getByRole("button", { name: "Show more" })).toBeVisible();
   expect(report.element().closest('[data-assistant-citation-source="report"]')).not.toBeNull();
@@ -744,8 +837,8 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
     .element(htmlRoutine.getByRole("button", { name: "Copy report" }))
     .not.toBeInTheDocument();
   await expect
-    .element(htmlRoutine.getByRole("button", { name: "Open in panel" }))
-    .not.toBeInTheDocument();
+    .element(htmlRoutine.getByRole("button", { name: "Open in panel", exact: true }).first())
+    .toBeVisible();
 
   const quiet = screen.getByRole("article", { name: "Check deploys" });
   await expect.element(quiet).toBeVisible();
@@ -800,6 +893,35 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
     method: "POST",
     body: { botId, paused: false },
   });
+
+  await routine.getByRole("button", { name: "Open in panel", exact: true }).first().click();
+  await expect.element(page.getByText("All builds passed.", { exact: true }).last()).toBeVisible();
+  const previews = document.querySelectorAll<HTMLIFrameElement>('iframe[title="Build report"]');
+  expect(previews).toHaveLength(2);
+  const panelFrame = previews[1]!;
+  await act(() => {
+    panelFrame.focus();
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: panelFrame.contentWindow,
+        data: {
+          jsonrpc: "2.0",
+          method: "t3/notifications/selection",
+          params: { text: "A selected report excerpt", left: 12, top: 20, bottom: 36 },
+        },
+      }),
+    );
+  });
+  await page.getByRole("button", { name: "Cite selection in composer" }).click();
+  const prompt =
+    useComposerDraftStore.getState().getComposerDraft(botComposerDraftId(environmentId, botId))
+      ?.prompt ?? "";
+  expect(collectAssistantCitations(prompt).map(({ citation }) => citation)).toMatchObject([
+    { text: "A selected report excerpt", threadId: botId, messageId: "report" },
+  ]);
+
+  await htmlRoutine.getByRole("button", { name: "Open in panel", exact: true }).first().click();
+  expect(document.querySelectorAll('iframe[title="Daily chart"]')).toHaveLength(2);
 });
 
 it("renders Handoff with an Inbox message link and Sent with the confirmed outgoing text", async () => {

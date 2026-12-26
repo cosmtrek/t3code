@@ -8,7 +8,7 @@ import {
   withDeviceHubQuery,
 } from "@t3tools/client-runtime/state/deviceHubAccess";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { ForkApiError, forkApiErrorFrom } from "@t3tools/fork-client/http";
+import { ForkApiError } from "@t3tools/fork-client/http";
 import { createSseParser, type ForkEvent } from "@t3tools/fork-client/sse";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -19,6 +19,8 @@ import { AppState } from "react-native";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../state/atom-registry";
 import { environmentSession } from "../state/session";
+
+import { createForkHttpTransport } from "./forkHttpTransport";
 
 const FORK_API_BASE_PATH = "/api/fork";
 
@@ -49,40 +51,10 @@ function readForkAccess(
   );
 }
 
+export const { forkRequest, forkWidgetDocumentUri } = createForkHttpTransport(readForkAccess);
+
 const forkUrl = (access: DeviceHubAccess, path: string) =>
   withDeviceHubQuery(`${access.httpBase}${path}`, access);
-
-/** `path` is below `/api/fork`, such as `/bots`. Renews the ticket once on 401. */
-export async function forkRequest<T>(
-  environmentId: EnvironmentId,
-  path: string,
-  init: {
-    readonly method?: "GET" | "POST";
-    readonly body?: unknown;
-    readonly signal?: AbortSignal;
-  } = {},
-): Promise<T> {
-  const send = (access: DeviceHubAccess) =>
-    fetch(forkUrl(access, path), {
-      method: init.method ?? "GET",
-      credentials: access.credentials ? "include" : "omit",
-      ...(init.body === undefined
-        ? {}
-        : { headers: { "content-type": "application/json" }, body: JSON.stringify(init.body) }),
-      ...(init.signal ? { signal: init.signal } : {}),
-    });
-  const access = await readForkAccess(environmentId);
-  if (access === null) {
-    throw new ForkApiError(0, "unreachable", "This environment is not connected.");
-  }
-  let response = await send(access);
-  if (response.status === 401) {
-    const renewed = await readForkAccess(environmentId, { renew: true });
-    if (renewed !== null) response = await send(renewed);
-  }
-  if (!response.ok) throw await forkApiErrorFrom(response);
-  return (await response.json()) as T;
-}
 
 export const asForkError = (error: unknown) =>
   error instanceof ForkApiError

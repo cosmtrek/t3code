@@ -64,7 +64,10 @@ import { BotCard } from "./BotCard";
 import { BotThreadLink, type OpenBotThread } from "./BotThreadLink";
 import { MessageCopyButton } from "../../components/chat/MessageCopyButton";
 import { MESSAGE_HEADING_LEVEL } from "../../components/chat/TimelineRowParts";
-import { HtmlRenderFrame } from "../../components/chat/HtmlRenderFrame";
+import { BotHtmlActionsContext, BotHtmlRenderFrame } from "../ui/BotHtmlRenderFrame";
+import { BotSendConfirmDialog } from "../ui/BotSendConfirmDialog";
+import { botWidgetState } from "../ui/botWidgetState";
+import type { BotReportPreview } from "./botWorkspaceStore";
 import { BotWorkspacePanel, useBotWorkspace } from "./BotWorkspacePanel";
 import { toastManager } from "../../components/ui/toast";
 import { Alert, AlertAction, AlertDescription } from "../../components/ui/alert";
@@ -546,6 +549,7 @@ function BotRoutineCard({
     readonly title: string;
     readonly meta: string;
     readonly body: string;
+    readonly reports: ReadonlyArray<BotReportPreview>;
   }) => void;
 }) {
   const hasReports = row.reports.length > 0;
@@ -556,14 +560,20 @@ function BotRoutineCard({
     .map((report) => report.text)
     .filter(Boolean)
     .join("\n\n");
-  const hasReportText = combinedText.trim().length > 0;
+  const hasReportText = combinedText.length > 0;
+  const reports = row.reports.map(({ id, text, renders }) => ({
+    messageId: id,
+    text,
+    renders: renders ?? [],
+  }));
+  const canOpenReport = hasReportText || reports.some((report) => report.renders.length > 0);
   return (
     <BotCard
       icon={<ClockIcon className="size-3.5" />}
       title={row.title}
       meta={meta}
       headerActions={
-        hasReportText ? (
+        canOpenReport ? (
           <>
             <IconAction
               label="Open in panel"
@@ -574,18 +584,21 @@ function BotRoutineCard({
                   title: row.title,
                   meta,
                   body: combinedText,
+                  reports,
                 })
               }
             >
               <PanelRightOpenIcon />
             </IconAction>
-            <MessageCopyButton
-              text={combinedText}
-              label="Copy report"
-              size="icon-xs"
-              variant="ghost"
-              className="-my-1 [&_svg]:size-3.75!"
-            />
+            {hasReportText ? (
+              <MessageCopyButton
+                text={combinedText}
+                label="Copy report"
+                size="icon-xs"
+                variant="ghost"
+                className="-my-1 [&_svg]:size-3.75!"
+              />
+            ) : null}
             {viewThread}
           </>
         ) : (
@@ -792,18 +805,15 @@ export function BotChat({
     files.openFile(path, line);
     setWorkspaceOpen(true);
   };
-  const openPreviewInPanel = (preview: {
-    readonly id: string;
-    readonly previewKind: "routine" | "approval" | "citation";
-    readonly title: string;
-    readonly subtitle?: string;
-    readonly body: string;
-    readonly markdown?: boolean;
-    readonly meta?: string;
-  }) => {
-    if (!wide && !workspaceOpen) setFileOpenedOverlay(true);
-    files.openPreview(preview);
-    setWorkspaceOpen(true);
+  const openPreviewInPanel = (preview: Parameters<typeof files.openPreview>[0]) => {
+    const open = () => {
+      if (!wide && !workspaceOpen) setFileOpenedOverlay(true);
+      files.openPreview(preview);
+      setWorkspaceOpen(true);
+    };
+    if (preview.reports?.some((report) => report.renders.length > 0)) {
+      void botWidgetState.flushAll().then(open);
+    } else open();
   };
   const chat = withPendingMessages(paging.chat, pending);
   // The server starts the bot's turn before it answers, so the message shows before that.
@@ -932,6 +942,7 @@ export function BotChat({
       readonly title: string;
       readonly meta: string;
       readonly body: string;
+      readonly reports: ReadonlyArray<BotReportPreview>;
     }) => {
       openPreviewInPanel({
         id: report.id,
@@ -939,6 +950,7 @@ export function BotChat({
         title: report.title,
         meta: report.meta,
         body: report.body,
+        reports: report.reports,
         markdown: true,
       });
     },
@@ -984,7 +996,29 @@ export function BotChat({
   );
 
   return (
-    <>
+    <BotHtmlActionsContext
+      value={
+        data
+          ? {
+              botId,
+              botName: data.bot.name,
+              wide,
+              cite: (citation) => composerRef.current?.cite(citation) ?? false,
+              fillDraft: (text) => composerRef.current?.fillDraft(text) ?? false,
+              send,
+              openRender: (messageId, render) =>
+                openPreviewInPanel({
+                  id: `render:${messageId}:${render.attachmentId}`,
+                  previewKind: "render",
+                  title: render.title,
+                  body: "",
+                  reports: [{ messageId, text: "", renders: [render] }],
+                }),
+            }
+          : null
+      }
+    >
+      <BotSendConfirmDialog />
       <section className={cn("flex flex-1 flex-col", wide ? "min-w-[420px]" : "min-w-0")}>
         <PaneHeader
           edge="list"
@@ -1265,7 +1299,7 @@ export function BotChat({
           onClose={() => setDeleting(false)}
         />
       ) : null}
-    </>
+    </BotHtmlActionsContext>
   );
 }
 
@@ -1613,7 +1647,7 @@ function BotReply({
 }: BotReplyProps) {
   const pages = message.renders?.map((render) => (
     <div key={render.attachmentId} className="html-preview-lane min-w-0">
-      <HtmlRenderFrame environmentId={environmentId} htmlRender={render} threadRef={undefined} />
+      <BotHtmlRenderFrame environmentId={environmentId} render={render} messageId={message.id} />
     </div>
   ));
   const markdown =
