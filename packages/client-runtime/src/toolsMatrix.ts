@@ -621,6 +621,7 @@ const definitionKey = (transport: McpServerTransport) => {
           transport.url,
           variables(transport.headers),
           transport.oauth?.clientId ?? null,
+          transport.oauth?.callbackPort ?? null,
           transport.oauth?.issuer ?? null,
           transport.oauth?.tokenEndpoint ?? null,
         ],

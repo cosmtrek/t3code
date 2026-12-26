@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
+import { rebaseProviderInstance } from "@t3tools/client-runtime/provider-instance-saves";
 import {
   ProviderDriverKind,
   type ProviderInstanceConfig,
 } from "@t3tools/contracts/providerInstance";
 import { resolveForkLocalAcpIconUrl } from "@t3tools/fork-client/local-acp-icons";
 import { act, render, type Screen } from "../../../test/render";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   configWithLocalAcpIcon,
   LocalAcpIconPicker,
@@ -129,23 +131,55 @@ it("discards out-of-order uploads, keeps later config edits, and cancels on sour
   expect(currentConfig(screen).forkLocalAcpIcon).toEqual(selected);
 });
 
-it("preserves unknown icon settings during edits and merges a completed upload into a queued edit", async () => {
+it("drops failed concurrent edits, rebases completed uploads onto succeeded saves, and strips icons off registry sources", async () => {
   const futureIcon = { kind: "future-icon", version: 2 };
-  const config = { source: "local", commandPath: "dsh", forkLocalAcpIcon: futureIcon };
-  const instance = { driver, config };
-  const save = Promise.withResolvers<boolean>();
-  const onUpdate = vi
+  const initialConfig = { source: "local", commandPath: "dsh", forkLocalAcpIcon: futureIcon };
+  const initialInstance: ProviderInstanceConfig = { driver, config: initialConfig };
+  const failedSave = Promise.withResolvers<boolean>();
+  const succeededSave = Promise.withResolvers<boolean>();
+  const persist = vi
     .fn<(next: ProviderInstanceConfig) => Promise<boolean>>()
-    .mockReturnValueOnce(save.promise)
-    .mockResolvedValueOnce(true);
+    .mockReturnValueOnce(failedSave.promise)
+    .mockResolvedValueOnce(true)
+    .mockReturnValueOnce(succeededSave.promise)
+    .mockResolvedValue(true);
+
   function EditFixture() {
+    const [instance, setInstance] = useState(initialInstance);
+    const readInstance = useStableCallback(() => instance);
+    const lastSave = useRef<Promise<ProviderInstanceConfig | undefined> | null>(null);
+    const onUpdate = async (next: ProviderInstanceConfig) => {
+      const previousSave = lastSave.current;
+      let saved = false;
+      const save = (async () => {
+        const latest = (await previousSave) ?? readInstance();
+        const rebased = rebaseProviderInstance(instance, next, latest);
+        saved = await persist(rebased);
+        if (saved) {
+          setInstance(rebased);
+          return rebased;
+        }
+        return undefined;
+      })();
+      lastSave.current = save;
+      await save;
+      if (lastSave.current === save) lastSave.current = null;
+      return saved;
+    };
     const edits = useLocalAcpInstanceUpdate("one", instance, onUpdate);
+    const currentRecord =
+      instance.config !== null && typeof instance.config === "object"
+        ? (instance.config as Readonly<Record<string, unknown>>)
+        : {};
     return (
       <>
         <button
           type="button"
           onClick={() =>
-            void edits.update({ ...instance, config: { ...config, commandPath: "updated" } })
+            void edits.update({
+              ...instance,
+              config: { ...currentRecord, commandPath: "updated" },
+            })
           }
         >
           Change executable
@@ -156,36 +190,82 @@ it("preserves unknown icon settings during edits and merges a completed upload i
             void edits.updateConfig((latest) => configWithLocalAcpIcon(latest, { kind: "none" }))
           }
         >
-          Finish icon update
+          Choose default icon
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void edits.updateConfig((latest) =>
+              configWithLocalAcpIcon(latest, { kind: "preset", presetId: "deepseek" }),
+            )
+          }
+        >
+          Pin preset icon
         </button>
         <button
           type="button"
           onClick={() =>
             void edits.update({
               ...instance,
-              config: { ...config, source: "registry", agentId: "devin" },
+              config: { ...currentRecord, source: "registry", agentId: "devin" },
             })
           }
         >
           Switch to registry
         </button>
+        <output>{JSON.stringify(instance.config)}</output>
       </>
     );
   }
   await using screen = await render(<EditFixture />);
+
+  // Edit A fails while icon edit B is already queued: B must not carry A's failed commandPath.
   await screen.getByRole("button", { name: "Change executable" }).click();
-  expect(onUpdate).toHaveBeenNthCalledWith(1, {
+  expect(persist).toHaveBeenNthCalledWith(1, {
     driver,
-    config: { ...config, commandPath: "updated" },
+    config: { ...initialConfig, commandPath: "updated" },
   });
-  await screen.getByRole("button", { name: "Finish icon update" }).click();
-  expect(onUpdate).toHaveBeenNthCalledWith(2, {
+  await screen.getByRole("button", { name: "Choose default icon" }).click();
+  expect(persist).toHaveBeenCalledTimes(1);
+  failedSave.resolve(false);
+  await expect
+    .poll(() => currentConfig(screen))
+    .toEqual({ source: "local", commandPath: "dsh", forkLocalAcpIcon: { kind: "none" } });
+  expect(persist).toHaveBeenNthCalledWith(2, {
     driver,
-    config: { ...config, commandPath: "updated", forkLocalAcpIcon: { kind: "none" } },
+    config: { source: "local", commandPath: "dsh", forkLocalAcpIcon: { kind: "none" } },
   });
-  save.resolve(true);
+
+  // Edit C succeeds while icon edit D is queued: D rebases onto C's updated commandPath.
+  await screen.getByRole("button", { name: "Change executable" }).click();
+  expect(persist).toHaveBeenNthCalledWith(3, {
+    driver,
+    config: { source: "local", commandPath: "updated", forkLocalAcpIcon: { kind: "none" } },
+  });
+  await screen.getByRole("button", { name: "Pin preset icon" }).click();
+  succeededSave.resolve(true);
+  await expect
+    .poll(() => currentConfig(screen))
+    .toEqual({
+      source: "local",
+      commandPath: "updated",
+      forkLocalAcpIcon: { kind: "preset", presetId: "deepseek" },
+    });
+  expect(persist).toHaveBeenNthCalledWith(4, {
+    driver,
+    config: {
+      source: "local",
+      commandPath: "updated",
+      forkLocalAcpIcon: { kind: "preset", presetId: "deepseek" },
+    },
+  });
+
+  // Switching away from local source removes forkLocalAcpIcon.
   await screen.getByRole("button", { name: "Switch to registry" }).click();
-  expect(onUpdate).toHaveBeenNthCalledWith(3, {
+  await expect
+    .poll(() => currentConfig(screen))
+    .toEqual({ source: "registry", commandPath: "updated", agentId: "devin" });
+  expect(persist).toHaveBeenNthCalledWith(5, {
     driver,
     config: { source: "registry", commandPath: "updated", agentId: "devin" },
   });

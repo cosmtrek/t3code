@@ -260,6 +260,56 @@ describe("tools matrix", () => {
     expect(targets(back, { ...draft, url: "https://new.example" }).complete).toBe(false);
   });
 
+  it("distinguishes OAuth callback ports in definitions and landed save checks", () => {
+    const slack = (callbackPort?: number): McpServerConfig => ({
+      enabled: true,
+      transport: {
+        type: "http",
+        url: "https://mcp.slack.com/mcp",
+        headers: [],
+        oauth: {
+          clientId: "1601185624273.8899143856786",
+          ...(callbackPort === undefined ? {} : { callbackPort }),
+        },
+      },
+    });
+    const environments = [
+      environment("a", { mcpServers: { slack: slack(3118) } }),
+      environment("b", { mcpServers: { slack: slack(3119) } }),
+      environment("c", { mcpServers: { slack: slack(3118) } }),
+    ];
+    const [row] = buildToolRows(environments, [], null);
+    expect(
+      toolDefinitions(row!).map(({ cells }) => cells.map(({ environment }) => environment.label)),
+    ).toEqual([["a", "c"], ["b"]]);
+
+    const id = EnvironmentId.make("a");
+    const draft = {
+      ...initialDraft({ kind: "copy", name: "slack", transport: slack(3118).transport }, null),
+    };
+    const offline = environment("a", {}, { online: false, settings: null });
+    const choice = settleFormSave<ToolsEnvironment, typeof draft>(
+      environmentFormChoice([id]),
+      draft,
+      new Set(),
+      {
+        saved: [],
+        failed: [{ environment: offline, reason: () => "dropped" }],
+      },
+      sameServerDraft,
+    );
+    const wrongPort = environment("a", { mcpServers: { slack: slack(3119) } });
+    const noPort = environment("a", { mcpServers: { slack: slack() } });
+    const matchingPort = environment("a", { mcpServers: { slack: slack(3118) } });
+    expect(toolFormTargets({ kind: "add" }, [wrongPort], [id], draft, choice).complete).toBe(false);
+    expect(toolFormTargets({ kind: "add" }, [noPort], [id], draft, choice).complete).toBe(false);
+    expect(toolFormTargets({ kind: "add" }, [matchingPort], [id], draft, choice)).toMatchObject({
+      complete: true,
+      landed: true,
+      failure: null,
+    });
+  });
+
   it("turns off every spelling of a name on a server that takes the whole list", async () => {
     const legacy = environment(
       "a",
