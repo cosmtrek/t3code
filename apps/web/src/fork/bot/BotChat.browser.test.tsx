@@ -650,10 +650,30 @@ it("uses a scoped widget document and sends only with confirmation while preserv
     if (path === "/ui/widgets/test%2Fwidget/document-token") return { token: "scoped+token" };
     return original(environment, path, options);
   });
-  await using screen = await render(<BotChat environmentId={environmentId} botId={botId} />);
+  await page.viewport(1440, 900);
+  await using screen = await render(
+    <div className="relative flex h-dvh">
+      <BotChat environmentId={environmentId} botId={botId} />
+    </div>,
+  );
   const preview = screen.getByTitle("Interactive chart");
   await expect.element(preview).toBeVisible();
   const frame = preview.element() as HTMLIFrameElement;
+  const openInPanelButton = screen.getByRole("button", { name: "Open in panel", exact: true });
+  const fullscreenButton = screen.getByRole("button", { name: "Open full screen", exact: true });
+  await expect.element(openInPanelButton).toBeVisible();
+  await expect.element(fullscreenButton).toBeVisible();
+  const frameRect = frame.getBoundingClientRect();
+  const openInPanelRect = openInPanelButton.element().getBoundingClientRect();
+  const fullscreenRect = fullscreenButton.element().getBoundingClientRect();
+  expect(openInPanelRect.width).toBeGreaterThan(0);
+  expect(openInPanelRect.height).toBeGreaterThan(0);
+  expect(fullscreenRect.width).toBeGreaterThan(0);
+  expect(fullscreenRect.height).toBeGreaterThan(0);
+  expect(openInPanelRect.bottom).toBeLessThanOrEqual(frameRect.top);
+  expect(fullscreenRect.bottom).toBeLessThanOrEqual(frameRect.top);
+  expect(Math.abs(openInPanelRect.top - fullscreenRect.top)).toBeLessThanOrEqual(1);
+  expect(Math.abs(openInPanelRect.height - fullscreenRect.height)).toBeLessThanOrEqual(1);
   const url = new URL(frame.src);
   expect(url.searchParams.get("t3ui-doc-token")).toBe("scoped+token");
   expect(url.searchParams.has("wsTicket")).toBe(false);
@@ -708,6 +728,16 @@ it("uses a scoped widget document and sends only with confirmation while preserv
   expect(readDraft()).toBe("Selected notes");
   expect(preview.element()).toBe(frame);
   expect(frame.src).toBe(url.href);
+
+  await openInPanelButton.click();
+  const panel = screen.getByRole("complementary");
+  await expect.element(panel.getByTitle("Interactive chart")).toBeVisible();
+  const panelFullscreen = panel.getByRole("button", { name: "Open full screen", exact: true });
+  await expect.element(panelFullscreen).toBeVisible();
+  expect(panelFullscreen.element().closest("header")).not.toBeNull();
+  expect(
+    panel.element().querySelector('.html-preview-lane button[aria-label="Open full screen"]'),
+  ).toBeNull();
 });
 
 it("keeps the bot draft out of thread environment cleanup", () => {
@@ -832,12 +862,26 @@ it("puts stream card metadata in the footer and keeps Resume in the composer ban
 
   const htmlRoutine = screen.getByRole("article", { name: "Publish chart" });
   await expect.element(htmlRoutine.getByRole("button", { name: "Open thread" })).toBeVisible();
-  expect(htmlRoutine.element().querySelector('iframe[title="Daily chart"]')).toBeVisible();
+  const chartFrame = htmlRoutine
+    .element()
+    .querySelector<HTMLIFrameElement>('iframe[title="Daily chart"]')!;
+  expect(chartFrame).toBeVisible();
+  const chartLane = chartFrame.closest(".html-preview-lane")!;
+  expect(chartLane.querySelector('button[aria-label="Open in panel"]')).toBeNull();
+  const chartFullscreenButton = chartLane.querySelector<HTMLButtonElement>(
+    'button[aria-label="Open full screen"]',
+  )!;
+  await expect.element(chartFullscreenButton).toBeVisible();
+  const chartFrameRect = chartFrame.getBoundingClientRect();
+  const chartFullscreenRect = chartFullscreenButton.getBoundingClientRect();
+  expect(chartFullscreenRect.width).toBeGreaterThan(0);
+  expect(chartFullscreenRect.height).toBeGreaterThan(0);
+  expect(chartFullscreenRect.bottom).toBeLessThanOrEqual(chartFrameRect.top);
   await expect
     .element(htmlRoutine.getByRole("button", { name: "Copy report" }))
     .not.toBeInTheDocument();
   await expect
-    .element(htmlRoutine.getByRole("button", { name: "Open in panel", exact: true }).first())
+    .element(htmlRoutine.getByRole("button", { name: "Open in panel", exact: true }))
     .toBeVisible();
 
   const quiet = screen.getByRole("article", { name: "Check deploys" });

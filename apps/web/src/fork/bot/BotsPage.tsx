@@ -610,7 +610,13 @@ function BotRoutineCard({
         <Collapsed>
           <div className="flex min-w-0 flex-col gap-3">
             {row.reports.map((report) => (
-              <BotReply key={report.id} {...replyProps} message={report} textFirst />
+              <BotReply
+                key={report.id}
+                {...replyProps}
+                message={report}
+                textFirst
+                hideRenderOpenInPanel
+              />
             ))}
           </div>
         </Collapsed>
@@ -1541,6 +1547,7 @@ function WorkingRow({
 
 type BotReplyProps = {
   readonly textFirst?: boolean;
+  readonly hideRenderOpenInPanel?: boolean;
   readonly message: ShownBotMessage;
   readonly environmentId: EnvironmentId;
   readonly botId: string;
@@ -1644,10 +1651,16 @@ function BotReply({
   onOpenFileInPanel,
   showMeta,
   textFirst,
+  hideRenderOpenInPanel,
 }: BotReplyProps) {
   const pages = message.renders?.map((render) => (
     <div key={render.attachmentId} className="html-preview-lane min-w-0">
-      <BotHtmlRenderFrame environmentId={environmentId} render={render} messageId={message.id} />
+      <BotHtmlRenderFrame
+        environmentId={environmentId}
+        render={render}
+        messageId={message.id}
+        {...(hideRenderOpenInPanel ? { hideOpenInPanel: true } : {})}
+      />
     </div>
   ));
   const markdown =

@@ -19,6 +19,7 @@ import {
   useState,
   type ComponentProps,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { HtmlRenderDialog } from "~/components/chat/HtmlRenderDialog";
 import { HtmlRenderFrame } from "~/components/chat/HtmlRenderFrame";
@@ -176,9 +177,18 @@ type CardProps = {
   readonly render: BotHtmlRenderReference;
   readonly messageId: string;
   readonly inPanel?: boolean;
+  readonly hideOpenInPanel?: boolean;
+  readonly actionsContainer?: Element | null | undefined;
 };
 
-export function BotHtmlRenderFrame({ environmentId, render, messageId, inPanel }: CardProps) {
+export function BotHtmlRenderFrame({
+  environmentId,
+  render,
+  messageId,
+  inPanel,
+  hideOpenInPanel,
+  actionsContainer,
+}: CardProps) {
   const actions = use(BotHtmlActionsContext);
   const cite = actions
     ? (text: string) =>
@@ -191,7 +201,7 @@ export function BotHtmlRenderFrame({ environmentId, render, messageId, inPanel }
         )
     : undefined;
   const openInPanel =
-    !inPanel && actions?.wide ? (
+    !inPanel && !hideOpenInPanel && actions?.wide ? (
       <SharedTooltipTrigger
         label="Open in panel"
         render={
@@ -218,6 +228,7 @@ export function BotHtmlRenderFrame({ environmentId, render, messageId, inPanel }
       widgetId={render.widgetId}
       onCite={cite}
       extraActions={openInPanel}
+      actionsContainer={actionsContainer}
     />
   ) : (
     <HtmlRenderFrame
@@ -226,6 +237,7 @@ export function BotHtmlRenderFrame({ environmentId, render, messageId, inPanel }
       threadRef={undefined}
       onCite={cite}
       extraActions={openInPanel}
+      actionsContainer={actionsContainer}
     />
   );
 }
@@ -236,7 +248,8 @@ function SandboxCard({
   widgetId,
   onCite,
   extraActions,
-}: Pick<CardProps, "environmentId" | "render"> & {
+  actionsContainer,
+}: Pick<CardProps, "environmentId" | "render" | "actionsContainer"> & {
   readonly widgetId: string;
   readonly onCite: ((text: string) => boolean) | undefined;
   readonly extraActions: React.ReactNode;
@@ -307,89 +320,102 @@ function SandboxCard({
       if (entry) setWidth(entry.contentRect.width);
     });
   };
-  return (
-    <div ref={observe} className="group/html-render relative" style={{ height }}>
-      {inline ? (
-        <>
-          <WidgetDocument
-            key={inline}
-            environmentId={environmentId}
-            widgetId={widgetId}
-            document={{
-              src: inline,
-              title: render.title,
-              className: "block size-full",
-              containScroll: true,
-              loading: "eager",
-              awaitingHeight: measured === undefined,
-              onContentHeight: setMeasured,
-              onCite,
+  const actions = inline ? (
+    <>
+      {extraActions}
+      <SharedTooltipTrigger
+        label="Open full screen"
+        render={
+          <Button
+            variant="ghost-muted"
+            size="icon-xs"
+            aria-label="Open full screen"
+            onClick={async () => {
+              await botWidgetState.flush(environmentId, widgetId);
+              const grant = origin
+                ? await forkRequest<{ token: string }>(
+                    environmentId,
+                    `${widgetPath(widgetId)}/document-token`,
+                    { method: "POST" },
+                  ).catch(() => null)
+                : null;
+              if (grant && origin) {
+                setExpanded(
+                  (current) =>
+                    current ?? widgetDocumentUrl(origin, widgetId, grant.token, selection, true),
+                );
+              } else {
+                toastManager.add({
+                  type: "error",
+                  title: "Unable to open full screen",
+                  description: "Try opening the preview again.",
+                });
+              }
             }}
           />
-          <div className="absolute end-2 top-2 flex gap-1 opacity-0 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
-            {extraActions}
-            <SharedTooltipTrigger
-              label="Open full screen"
-              render={
-                <Button
-                  variant="glass"
-                  size="icon-xs"
-                  aria-label="Open full screen"
-                  onClick={async () => {
-                    await botWidgetState.flush(environmentId, widgetId);
-                    const grant = origin
-                      ? await forkRequest<{ token: string }>(
-                          environmentId,
-                          `${widgetPath(widgetId)}/document-token`,
-                          { method: "POST" },
-                        ).catch(() => null)
-                      : null;
-                    if (grant && origin) {
-                      setExpanded(
-                        (current) =>
-                          current ??
-                          widgetDocumentUrl(origin, widgetId, grant.token, selection, true),
-                      );
-                    } else {
-                      toastManager.add({
-                        type: "error",
-                        title: "Unable to open full screen",
-                        description: "Try opening the preview again.",
-                      });
-                    }
-                  }}
-                />
-              }
-            >
-              <Maximize2Icon />
-            </SharedTooltipTrigger>
-          </div>
-          {expanded ? (
-            <HtmlRenderDialog
-              src={expanded}
-              htmlRender={render}
-              threadRef={undefined}
-              onCite={onCite}
-              onClose={() => setExpanded(null)}
-              renderDocument={(document) => (
-                <WidgetDocument
-                  key={document.src}
-                  environmentId={environmentId}
-                  widgetId={widgetId}
-                  document={document}
-                />
-              )}
-            />
-          ) : null}
-        </>
-      ) : failed ? (
-        <div className="flex size-full items-center justify-center gap-2 text-xs text-muted-foreground">
-          <p>Unable to load {render.title}</p>
-          <Button variant="ghost-muted" size="xs" onClick={() => setFailed(false)}>
-            Retry
-          </Button>
+        }
+      >
+        <Maximize2Icon />
+      </SharedTooltipTrigger>
+    </>
+  ) : null;
+
+  return (
+    <div className="group/html-render flex flex-col">
+      {actionsContainer !== undefined ? (
+        actionsContainer !== null && actions !== null ? (
+          createPortal(actions, actionsContainer)
+        ) : null
+      ) : (
+        <div className="flex h-7 items-center justify-end gap-1 pe-2 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100 sm:h-6">
+          {actions}
         </div>
-      ) : null}
+      )}
+      <div ref={observe} className="relative" style={{ height }}>
+        {inline ? (
+          <>
+            <WidgetDocument
+              key={inline}
+              environmentId={environmentId}
+              widgetId={widgetId}
+              document={{
+                src: inline,
+                title: render.title,
+                className: "block size-full",
+                containScroll: true,
+                loading: "eager",
+                awaitingHeight: measured === undefined,
+                onContentHeight: setMeasured,
+                onCite,
+              }}
+            />
+            {expanded ? (
+              <HtmlRenderDialog
+                src={expanded}
+                htmlRender={render}
+                threadRef={undefined}
+                onCite={onCite}
+                onClose={() => setExpanded(null)}
+                renderDocument={(document) => (
+                  <WidgetDocument
+                    key={document.src}
+                    environmentId={environmentId}
+                    widgetId={widgetId}
+                    document={document}
+                  />
+                )}
+              />
+            ) : null}
+          </>
+        ) : failed ? (
+          <div className="flex size-full items-center justify-center gap-2 text-xs text-muted-foreground">
+            <p>Unable to load {render.title}</p>
+            <Button variant="ghost-muted" size="xs" onClick={() => setFailed(false)}>
+              Retry
+            </Button>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

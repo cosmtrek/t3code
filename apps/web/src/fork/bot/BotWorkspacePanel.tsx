@@ -288,6 +288,7 @@ interface DetailViewContext {
   readonly navigate: ReturnType<typeof useNavigate>;
   readonly keybindings: ComponentProps<typeof FilePreviewPanel>["keybindings"];
   readonly availableEditors: ComponentProps<typeof FilePreviewPanel>["availableEditors"];
+  readonly detailHeaderSlot: HTMLSpanElement | null;
 }
 
 interface DetailViewSpec<K extends BotWorkspaceDetailEntry["kind"]> {
@@ -422,12 +423,18 @@ function BotWorkspacePreviewDetail({
   environmentId,
   cwd,
   onOpenFile,
+  headerActionsSlot,
 }: {
   readonly entry: Extract<BotWorkspaceDetailEntry, { kind: "preview" }>;
   readonly environmentId: EnvironmentId;
   readonly cwd: string | undefined;
   readonly onOpenFile: (path: string, line?: number) => void;
+  readonly headerActionsSlot: HTMLSpanElement | null;
 }) {
+  const singleRenderInHeader =
+    entry.previewKind === "render" &&
+    entry.reports?.length === 1 &&
+    entry.reports[0]?.renders.length === 1;
   return (
     <div className="flex min-h-0 flex-1 scrollbar-gutter-stable flex-col gap-3 overflow-y-auto py-4 ps-3 pe-1.5">
       {entry.subtitle || entry.meta ? (
@@ -459,6 +466,7 @@ function BotWorkspacePreviewDetail({
                   render={render}
                   messageId={report.messageId}
                   inPanel
+                  {...(singleRenderInHeader ? { actionsContainer: headerActionsSlot } : {})}
                 />
               </div>
             ))}
@@ -628,6 +636,7 @@ export const DETAIL_VIEWS: {
         environmentId={ctx.files.environmentId}
         cwd={ctx.cwd}
         onOpenFile={ctx.files.openFile}
+        headerActionsSlot={ctx.detailHeaderSlot}
       />
     ),
   },
@@ -679,6 +688,7 @@ export function BotWorkspacePanel(props: {
   const navigate = useNavigate();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const config = useAtomValue(serverEnvironment.configValueAtom(props.files.ref.environmentId));
+  const [detailHeaderSlot, setDetailHeaderSlot] = useState<HTMLSpanElement | null>(null);
 
   const detailContext: DetailViewContext = {
     files: props.files,
@@ -689,6 +699,7 @@ export function BotWorkspacePanel(props: {
     navigate,
     keybindings,
     availableEditors: config?.availableEditors ?? [],
+    detailHeaderSlot,
   };
 
   const renderedDetail = topDetail ? renderDetailView(topDetail, detailContext) : null;
@@ -785,6 +796,7 @@ export function BotWorkspacePanel(props: {
                 )}
               </span>
               {renderedDetail.headerActions}
+              <span ref={setDetailHeaderSlot} className="contents" />
               <IconAction
                 label="Close detail"
                 onClick={() => {
