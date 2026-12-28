@@ -541,6 +541,52 @@ describe("ConversationPane ergonomics, errors, touch actions, and on-demand repl
     }
   });
 
+  it("shows a timeline quote only once after expanding its root's thread", async () => {
+    const rootMessage: InboxMessage = {
+      ...message,
+      id: "root-1",
+      text: "Who owns the retry budget?",
+      replyCount: 1,
+    };
+    const timelineQuote: InboxMessage = {
+      ...message,
+      id: "q-1",
+      rootId: rootMessage.id,
+      inThread: false,
+      replyTo: { id: rootMessage.id, authorName: "Ada", preview: rootMessage.text },
+      createdAt: "2026-11-30T10:01:00.000Z",
+      text: "The budget came up at standup.",
+    };
+    const threadReply: InboxMessage = {
+      ...message,
+      id: "rep-1",
+      rootId: rootMessage.id,
+      inThread: true,
+      createdAt: "2026-11-30T10:02:00.000Z",
+      author: { id: "u2", name: "Sam", isSelf: false },
+      text: "I own it this quarter.",
+    };
+    pages.current = { ...page, messages: [rootMessage, timelineQuote] };
+    threadPages.set(rootMessage.id, {
+      ...page,
+      messages: [rootMessage, timelineQuote, threadReply],
+    });
+    try {
+      await using screen = await render(pane(conversation));
+      const quoteText = screen.getByText(timelineQuote.text, { exact: true });
+      await expect.element(quoteText).toBeVisible();
+      await screen.getByRole("button", { name: "1 reply", exact: true }).click();
+
+      const thread = screen.getByRole("list").getByRole("list");
+      await expect.element(thread.getByText(threadReply.text, { exact: true })).toBeVisible();
+      await expect.element(quoteText).toHaveLength(1);
+      await expect.element(quoteText).toBeVisible();
+    } finally {
+      pages.current = page;
+      threadPages.delete(rootMessage.id);
+    }
+  });
+
   it("toggles inline touch actions on tap when pointer is coarse", async () => {
     const originalMatchMedia = window.matchMedia.bind(window);
     const matchMediaSpy = vi.spyOn(window, "matchMedia").mockImplementation((query) => {

@@ -128,8 +128,8 @@ The rest are optional, and T3 falls back to what it showed before when one is mi
   `conversation.updated`.
 - `editedAt`: when the message was last edited; `null` or absent when it never was. `text` is the
   edited text.
-- `replyCount`: for the root of a reply thread or topic, how many replies the chat app counts. A
-  page may hold only some of them.
+- `replyCount`: for the root of a reply thread or topic, how many replies stay inside it
+  (`inThread: true`), excluding quoted replies shown on the timeline. A page may hold only some of them.
 - `format`: `"markdown"` when `text` is Markdown converted from the chat app's rich text (bold,
   lists, code blocks, links as `[text](url)`); `"text"` or absent for plain text. Mentions stay
   `@name` in either.

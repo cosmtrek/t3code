@@ -102,6 +102,42 @@ describe("mergeThreadReplies", () => {
       ["r2", "Fresh reply"],
     ]);
   });
+
+  it("keeps fetched timeline quotes out of the thread but uses them for quote previews", () => {
+    const root = baseMessage("r0", 0, "Root");
+    const timelineQuote: InboxMessage = {
+      ...baseMessage("q1", 1, "Timeline quote with a chart"),
+      rootId: root.id,
+      inThread: false,
+      replyTo: { id: root.id, authorName: "Ada", preview: root.text },
+      attachments: [{ key: "chart", kind: "image", name: "chart.png" }],
+    };
+    const unmarkedQuote: InboxMessage = {
+      ...baseMessage("q2", 2, "Another timeline quote"),
+      rootId: root.id,
+      replyTo: { id: root.id, authorName: "Ada", preview: root.text },
+    };
+    const reply: InboxMessage = {
+      ...baseMessage("r1", 3, "Thread reply"),
+      rootId: root.id,
+      inThread: true,
+      replyTo: { id: timelineQuote.id, authorName: null, preview: null },
+    };
+
+    const merged = mergeThreadReplies(
+      root.id,
+      [],
+      [root, timelineQuote, unmarkedQuote, reply],
+      [],
+      [root],
+    );
+
+    expect(merged.map((row) => row.message.id)).toEqual([reply.id]);
+    expect(merged[0]).toMatchObject({
+      quote: "Ada: Timeline quote with a chart",
+      quoteImage: { messageId: timelineQuote.id, key: "chart", name: "chart.png" },
+    });
+  });
 });
 
 describe("followUpMarkerState", () => {

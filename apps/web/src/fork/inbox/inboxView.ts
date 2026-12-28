@@ -259,8 +259,8 @@ export function conversationRows(
 }
 
 /**
- * Merges thread replies loaded on demand with any replies already on the conversation timeline,
- * dropping the root message itself and keeping each reply once in chronological order.
+ * Merges on-demand thread replies with existing thread rows, keeping each reply once in
+ * chronological order. Fetched roots and timeline messages are available for quote lookup.
  */
 export function mergeThreadReplies(
   rootId: string,
@@ -275,7 +275,7 @@ export function mergeThreadReplies(
   const repliesById = new Map<string, InboxMessage>();
   for (const message of fetched) {
     byId.set(message.id, message);
-    if (message.id !== rootId) repliesById.set(message.id, message);
+    if (message.id !== rootId && message.inThread === true) repliesById.set(message.id, message);
   }
   for (const row of loaded) {
     byId.set(row.message.id, row.message);
