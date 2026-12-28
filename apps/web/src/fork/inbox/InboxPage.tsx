@@ -557,18 +557,33 @@ function EnvironmentInboxView({
             </div>
           </PaneHeader>
           {channel.access.read ? (
-            <div className="shrink-0 px-2 pt-2 pb-1">
-              <InputGroup>
+            <div className="shrink-0 border-b border-border/60 px-2 py-1.5">
+              <InputGroup variant="ghost">
                 <InputGroupAddon align="inline-start">
-                  <SearchIcon />
+                  <SearchIcon aria-hidden className="text-muted-foreground" />
                 </InputGroupAddon>
+                {/* Native search inputs clear on Escape even during IME composition. */}
                 <InputGroupInput
-                  type="search"
+                  type="text"
+                  role="searchbox"
                   size="compact"
                   aria-label="Search conversations"
                   placeholder="Search conversations…"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key !== "Escape" ||
+                      event.nativeEvent.isComposing ||
+                      event.keyCode === 229 ||
+                      query.length === 0
+                    ) {
+                      return;
+                    }
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setQuery("");
+                  }}
                 />
                 {query.length > 0 ? (
                   <InputGroupAddon align="inline-end">
@@ -587,12 +602,12 @@ function EnvironmentInboxView({
             </div>
           ) : null}
           {listing.data?.truncatedAtPages ? (
-            <p className="shrink-0 px-3 pb-1.5 text-xs text-muted-foreground">
+            <p className="shrink-0 px-3 py-1.5 text-xs text-muted-foreground">
               Showing the first {listing.data.truncatedAtPages} pages.
             </p>
           ) : null}
           {listing.data && skippedNotice(listing.data.skipped) ? (
-            <p className="shrink-0 px-3 pb-1.5 text-xs text-warning">
+            <p className="shrink-0 px-3 py-1.5 text-xs text-warning">
               {skippedNotice(listing.data.skipped)}
             </p>
           ) : null}
