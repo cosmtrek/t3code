@@ -34,5 +34,6 @@ export function formatThreadOriginLabel(
   const trimmedContext = context?.trim();
   const trimmedCurrent = currentThreadTitle?.trim();
   if (!trimmedContext || (trimmedCurrent && trimmedContext === trimmedCurrent)) return label;
-  return `${label} · ${trimmedContext}`;
+  // Isolate each dynamic segment so mixed LTR/RTL names never reorder across the separator.
+  return `\u2068${label}\u2069 · \u2068${trimmedContext}\u2069`;
 }

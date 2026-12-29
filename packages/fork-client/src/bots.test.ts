@@ -7,6 +7,9 @@ import {
   hasExpandableText,
   botFailureTime,
   botWorkspaceThreadState,
+  isBotWorkspaceThreadDimmed,
+  resolveRoutineWorkerStatus,
+  routineWorkerState,
   botMemoryEntryName,
   botMemoryIndexBody,
   botWorkspaceFilePath,
@@ -1236,6 +1239,41 @@ describe("Workspace", () => {
     ]) {
       expect(botMemoryEntryName(path)).toBeNull();
     }
+  });
+
+  it("normalizes routine worker states consistently across clients", () => {
+    expect(routineWorkerState("running")).toBe("active");
+    expect(routineWorkerState("completed")).toBe("ready");
+    expect(routineWorkerState("failed")).toBe("stopped");
+    expect(routineWorkerState("rolled_back")).toBe("stopped");
+    expect(botWorkspaceThreadState("rolled_back")).toBe("stopped");
+    expect(
+      resolveRoutineWorkerStatus("completed", {
+        status: "failed",
+        startedAt: null,
+        updatedAt: nowMs.toString(),
+      }),
+    ).toBe("failed");
+    expect(resolveRoutineWorkerStatus("completed", null)).toBe("ready");
+    expect(
+      resolveRoutineWorkerStatus("failed", {
+        status: "ready",
+        startedAt: null,
+        updatedAt: nowMs.toString(),
+      }),
+    ).toBe("stopped");
+    expect(
+      resolveRoutineWorkerStatus("rolled_back", {
+        status: "working",
+        startedAt: nowMs.toString(),
+        updatedAt: nowMs.toString(),
+      }),
+    ).toBe("working");
+    expect(isBotWorkspaceThreadDimmed("ready")).toBe(true);
+    expect(isBotWorkspaceThreadDimmed("finished")).toBe(true);
+    expect(isBotWorkspaceThreadDimmed("stopped")).toBe(false);
+    expect(isBotWorkspaceThreadDimmed("failed")).toBe(false);
+    expect(isBotWorkspaceThreadDimmed("approval")).toBe(false);
   });
 
   it("drops only the memory index's leading heading", () => {

@@ -1,11 +1,15 @@
-import { useState, type ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { useId, useState, type ReactNode } from "react";
+import { View } from "react-native";
+import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
-import { AppText as Text } from "../../components/ui/AppText";
+import { useResolveClassNames } from "uniwind";
+import { ShowMoreButton } from "./BotCard";
 
 const ROUTINE_REPORT_CLAMP_HEIGHT = 176;
 
 export function ClampedRoutineReports({ children }: { readonly children: ReactNode }) {
+  const gradientId = `routine-report-fade-${useId().replaceAll(":", "")}`;
+  const surfaceColor = String(useResolveClassNames("bg-grouped-card").backgroundColor);
   const [expanded, setExpanded] = useState(false);
   const [height, setHeight] = useState(0);
   const canCollapse = height > ROUTINE_REPORT_CLAMP_HEIGHT;
@@ -25,18 +29,30 @@ export function ClampedRoutineReports({ children }: { readonly children: ReactNo
         >
           {children}
         </View>
+        {collapsed ? (
+          <View
+            pointerEvents="none"
+            className="absolute inset-x-0 bottom-0"
+            style={{ height: ROUTINE_REPORT_CLAMP_HEIGHT / 2 }}
+          >
+            <Svg width="100%" height="100%">
+              <Defs>
+                <LinearGradient id={gradientId} x1="0%" x2="0%" y1="0%" y2="100%">
+                  <Stop offset={0} stopColor={surfaceColor} stopOpacity={0} />
+                  <Stop offset={1} stopColor={surfaceColor} stopOpacity={1} />
+                </LinearGradient>
+              </Defs>
+              <Rect width="100%" height="100%" fill={`url(#${gradientId})`} />
+            </Svg>
+          </View>
+        ) : null}
       </View>
       {canCollapse ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
+        <ShowMoreButton
+          expanded={expanded}
           onPress={() => setExpanded(!expanded)}
-          className="min-h-8 items-center justify-center self-center active:opacity-70"
-        >
-          <Text className="text-xs text-foreground-muted">
-            {expanded ? "Show less" : "Show more"}
-          </Text>
-        </Pressable>
+          className="self-center"
+        />
       ) : null}
     </View>
   );

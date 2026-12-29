@@ -24,7 +24,7 @@ export function ThreadOriginBar(props: OriginProps) {
   return <ForkThreadOriginBar key={`${props.environmentId}:${props.threadId}`} {...props} />;
 }
 
-const ORIGIN_ROW = "flex-row items-center gap-1.5 border-b border-border/50 px-4 py-1.5";
+const ORIGIN_ROW = "flex-row items-center gap-1.5 px-4 py-1.5";
 
 function ForkThreadOriginBar({ environmentId, threadId, threadTitle, inFlow }: OriginProps) {
   const selectDetail = useSelectWorkspaceDetail();
@@ -55,7 +55,7 @@ function ForkThreadOriginBar({ environmentId, threadId, threadTitle, inFlow }: O
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`Open Bot: ${label}`}
-      className={`${rowClass} active:bg-row-hover`}
+      className={`${rowClass} min-h-[44px] active:bg-row-hover`}
       style={style}
       onPress={() => selectDetail({ name: "Bot", params: { environmentId, botId: origin.botId } })}
     >

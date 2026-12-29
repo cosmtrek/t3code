@@ -1,5 +1,7 @@
+import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { ProjectId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   ContinueInThreadOptions,
@@ -9,17 +11,21 @@ import type {
   ContinueInThreadScope,
 } from "@t3tools/fork-client/bots";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Pressable, View } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { ScreenContent } from "../../components/ui/ScreenContent";
+import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { SheetHeader } from "../../components/ui/SheetHeader";
+import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { buildModelOptions, serverConfigForCwd } from "../../lib/modelOptions";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { asForkError, forkRequest } from "../forkApi";
-import { GROUP_RADIUS } from "./BotCard";
+import { GROUP_RADIUS, ShowMoreButton } from "./BotCard";
 
 export type ContinueInThreadTarget = {
   readonly messageId: string;
@@ -29,25 +35,18 @@ export type ContinueInThreadTarget = {
 
 type Picker = "Where" | "Project" | "Model";
 
-type SheetProps = {
+type ContinueInThreadParams = ContinueInThreadTarget & {
   readonly environmentId: EnvironmentId;
   readonly botId: string;
   readonly botName: string;
-  readonly target: ContinueInThreadTarget;
-  readonly onClose: () => void;
-  readonly onStarted: (threadId: string, ownership: ContinueInThreadOwnership) => void;
 };
 
-export function ContinueInThreadSheet({
-  environmentId,
-  botId,
-  botName,
-  target,
-  onClose,
-  onStarted,
-}: SheetProps) {
-  const { messageId } = target;
-  const { bottom, top } = useSafeAreaInsets();
+export function BotContinueInThreadRouteScreen({
+  route,
+}: StaticScreenProps<ContinueInThreadParams>) {
+  const { environmentId, botId, botName, messageId, contextLabel, preview } = route.params;
+  const navigation = useNavigation();
+  const openThread = useOpenThreadLink(environmentId);
   const config = useEnvironmentServerConfig(environmentId);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const [read, setRead] = useState<{ options: ContinueInThreadOptions } | { error: string } | null>(
@@ -125,7 +124,7 @@ export function ContinueInThreadSheet({
   const scopeLabel = scope === "message" ? "This message" : "Recent messages";
 
   const close = () => {
-    if (!submitPending.current) onClose();
+    if (!submitPending.current) navigation.goBack();
   };
 
   const start = async () => {
@@ -168,77 +167,74 @@ export function ContinueInThreadSheet({
       setSubmitError(asForkError(cause).message);
       return;
     }
-    if (mounted.current) onStarted(result.threadId, ownership);
+    if (mounted.current && navigation.isFocused()) {
+      navigation.goBack();
+      openThread(scopeThreadRef(environmentId, ThreadId.make(result.threadId)));
+    } else if (mounted.current) {
+      submitPending.current = false;
+      setSubmitting(false);
+    }
   };
 
   return (
-    <Modal transparent animationType="slide" onRequestClose={close}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        className="flex-1 justify-end bg-backdrop"
-        style={{ paddingTop: top }}
-      >
-        <View
-          accessibilityViewIsModal
-          className="w-full max-w-xl shrink self-center rounded-t-3xl bg-sheet-solid"
-          style={{ paddingBottom: Math.max(bottom, 12) }}
+    <KeyboardAvoidingView
+      automaticOffset
+      behavior="padding"
+      collapsable={false}
+      className="shrink grow flex-col-reverse bg-sheet"
+    >
+      <ScreenContent fitToContents>
+        <ScreenScrollView
+          nestedScrollEnabled
+          automaticallyAdjustKeyboardInsets={false}
+          keyboardShouldPersistTaps="handled"
+          contentInsetAdjustmentBehavior="automatic"
+          className="shrink grow"
+          contentContainerClassName="gap-3 px-4 pt-2 pb-4"
         >
-          <View className="flex-row items-center justify-between gap-3 px-4 pt-2">
-            <Text className="shrink font-t3-semibold text-lg text-foreground">
-              Continue in thread
+          <View className="items-start gap-1 border-s-2 border-border ps-3">
+            <Text numberOfLines={1} className="max-w-full font-t3-medium text-xs text-foreground">
+              {botName} · {contextLabel}
+            </Text>
+            <Text numberOfLines={1} className="max-w-full text-sm text-foreground-muted">
+              {preview || "Bot message"}
             </Text>
             <Pressable
               accessibilityRole="button"
-              onPress={close}
+              accessibilityLabel={`Scope: ${scopeLabel}`}
+              accessibilityHint={
+                scope === "message" ? "Include recent messages" : "Use only this message"
+              }
               disabled={submitting}
-              className="min-h-11 justify-center px-2 active:opacity-70 disabled:opacity-50"
+              hitSlop={4}
+              onPress={() => setScope(scope === "message" ? "recent" : "message")}
+              className="min-h-11 flex-row items-center gap-1.5 rounded-full bg-foreground/8 px-3 active:bg-foreground/12"
             >
-              <Text className="text-sm text-foreground-muted">Cancel</Text>
+              <Text className="text-xs text-foreground">{scopeLabel}</Text>
+              <SymbolView name="chevron.down" size={11} tintColorClassName="accent-icon-muted" />
             </Pressable>
           </View>
-          <ScrollView
-            keyboardShouldPersistTaps="handled"
-            className="shrink"
-            contentContainerClassName="gap-3 px-4 pb-3"
-          >
-            <View className="items-start gap-1 border-l-2 border-border pl-3">
-              <Text numberOfLines={1} className="max-w-full font-t3-medium text-xs text-foreground">
-                {botName} · {target.contextLabel}
-              </Text>
-              <Text numberOfLines={1} className="max-w-full text-sm text-foreground-muted">
-                {target.preview || "Bot message"}
+          {read === null ? (
+            <AppActivityIndicator colorClassName="accent-icon" />
+          ) : "error" in read ? (
+            <View className="gap-1">
+              <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
+                {read.error}
               </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Scope: ${scopeLabel}`}
-                accessibilityHint={
-                  scope === "message" ? "Include recent messages" : "Use only this message"
-                }
-                disabled={submitting}
-                onPress={() => setScope(scope === "message" ? "recent" : "message")}
-                className="min-h-9 justify-center active:opacity-70"
+                onPress={() => setRead(null)}
+                className="min-h-[44px] justify-center self-start active:opacity-70"
               >
-                <Text className="rounded-full bg-foreground/8 px-2.5 py-1 text-xs text-foreground">
-                  {scopeLabel}
-                </Text>
+                <Text className="text-sm text-foreground">Retry</Text>
               </Pressable>
             </View>
-            {read === null ? (
-              <AppActivityIndicator colorClassName="accent-icon" />
-            ) : "error" in read ? (
-              <View className="gap-1">
-                <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
-                  {read.error}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setRead(null)}
-                  className="min-h-9 justify-center self-start active:opacity-70"
-                >
-                  <Text className="text-sm text-foreground">Retry</Text>
-                </Pressable>
-              </View>
-            ) : (
+          ) : read.options.projects.length === 0 ? (
+            <Text className="text-sm text-foreground-muted">
+              Add a project in this environment first.
+            </Text>
+          ) : (
+            <>
               <View className="gap-0.5 bg-grouped-card" style={{ borderRadius: GROUP_RADIUS }}>
                 <ChoiceRow
                   label="Where"
@@ -249,8 +245,16 @@ export function ContinueInThreadSheet({
                   selected={ownership}
                   disabled={submitting}
                   choices={[
-                    { id: "bot", title: botThreadLabel },
-                    { id: "standalone", title: "Standalone thread" },
+                    {
+                      id: "bot",
+                      title: botThreadLabel,
+                      subtitle: `Stays under ${botName} · notifies only if needed`,
+                    },
+                    {
+                      id: "standalone",
+                      title: "Standalone thread",
+                      subtitle: `Regular thread outside ${botName}`,
+                    },
                   ]}
                   onChange={(id) => setOwnership(id === "standalone" ? "standalone" : "bot")}
                 />
@@ -299,41 +303,44 @@ export function ContinueInThreadSheet({
                   }}
                 />
               </View>
-            )}
-            <AppTextInput
-              accessibilityLabel="Optional note"
-              placeholder="Optional note, or leave blank to break down next steps."
-              placeholderTextColorClassName="accent-foreground-muted"
-              className="min-h-16 rounded-xl border border-border px-3 py-2 text-sm text-foreground"
-              textAlignVertical="top"
-              multiline
-              autoFocus
-              editable={!submitting}
-              maxLength={4000}
-              value={note}
-              onChangeText={setNote}
-            />
-            {submitError ? (
-              <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
-                {submitError}
-              </Text>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ disabled: !canStart || submitting, busy: submitting }}
-              disabled={!canStart || submitting}
-              onPress={() => void start()}
-              className="min-h-11 flex-row items-center justify-center gap-2 rounded-full bg-prominent-action px-5 active:opacity-70 disabled:opacity-50"
-            >
-              {submitting ? (
-                <AppActivityIndicator colorClassName="accent-prominent-action-foreground" />
+              <AppTextInput
+                accessibilityLabel="Optional note"
+                placeholder="Optional note, or leave blank to break down next steps."
+                placeholderTextColorClassName="accent-foreground-muted"
+                className="min-h-16 rounded-xl border border-border px-3 py-2 text-sm text-foreground"
+                textAlignVertical="top"
+                multiline
+                autoFocus
+                editable={!submitting}
+                maxLength={4000}
+                value={note}
+                onChangeText={setNote}
+              />
+              {submitError ? (
+                <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
+                  {submitError}
+                </Text>
               ) : null}
-              <Text className="font-t3-medium text-sm text-prominent-action-foreground">Start</Text>
-            </Pressable>
-          </ScrollView>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ disabled: !canStart || submitting, busy: submitting }}
+                disabled={!canStart || submitting}
+                onPress={() => void start()}
+                className="min-h-[44px] flex-row items-center justify-center gap-2 rounded-full bg-prominent-action px-5 active:opacity-70 disabled:opacity-50 android:min-h-[48px]"
+              >
+                {submitting ? (
+                  <AppActivityIndicator colorClassName="accent-prominent-action-foreground" />
+                ) : null}
+                <Text className="font-t3-medium text-sm text-prominent-action-foreground">
+                  Start
+                </Text>
+              </Pressable>
+            </>
+          )}
+        </ScreenScrollView>
+      </ScreenContent>
+      <SheetHeader title="Continue in thread" onClose={close} dismissDisabled={submitting} />
+    </KeyboardAvoidingView>
   );
 }
 
@@ -370,7 +377,7 @@ function ChoiceRow(props: {
       ) : null}
     </>
   );
-  const rowClass = "min-h-11 flex-row items-center gap-2 rounded-lg px-3";
+  const rowClass = "min-h-[44px] flex-row items-center gap-2 rounded-lg px-3";
   if (disabled) return <View className={rowClass}>{content}</View>;
   return (
     <View>
@@ -383,35 +390,47 @@ function ChoiceRow(props: {
       >
         {content}
       </Pressable>
-      {expanded ? (
-        <View className="gap-0.5 px-3 pb-1">
-          {props.choices.map((choice) => {
-            const selected = choice.id === props.selected;
-            return (
-              <Pressable
-                key={choice.id}
-                accessibilityRole="button"
-                accessibilityState={{ selected, disabled: choice.disabled === true }}
-                disabled={choice.disabled}
-                onPress={() => {
-                  props.onChange(choice.id);
-                  props.onCollapse();
-                }}
-                className="min-h-11 flex-row items-center gap-2 rounded-lg px-3 py-1.5 active:bg-row-hover disabled:opacity-50"
-              >
-                <View className="min-w-0 flex-1">
-                  <Text className="text-sm text-foreground">{choice.title}</Text>
-                  {choice.subtitle ? (
-                    <Text className="text-xs text-foreground-muted">{choice.subtitle}</Text>
-                  ) : null}
-                </View>
-                {selected ? (
-                  <SymbolView name="checkmark" size={13} tintColorClassName="accent-icon" />
-                ) : null}
-              </Pressable>
-            );
-          })}
-        </View>
+      {expanded ? <ChoiceOptions {...props} /> : null}
+    </View>
+  );
+}
+
+function ChoiceOptions(props: Parameters<typeof ChoiceRow>[0]) {
+  const [showAll, setShowAll] = useState(false);
+  const limit = 6;
+  const visible = showAll
+    ? props.choices
+    : props.choices.filter((choice, index) => index < limit || choice.id === props.selected);
+  return (
+    <View className="gap-0.5 px-3 pb-1">
+      {visible.map((choice) => {
+        const selected = choice.id === props.selected;
+        return (
+          <Pressable
+            key={choice.id}
+            accessibilityRole="button"
+            accessibilityState={{ selected, disabled: choice.disabled === true }}
+            disabled={choice.disabled}
+            onPress={() => {
+              props.onChange(choice.id);
+              props.onCollapse();
+            }}
+            className={`min-h-[44px] flex-row items-center gap-2 rounded-lg px-3 py-1.5 active:bg-row-hover disabled:opacity-50 ${selected ? "bg-row-hover" : ""}`}
+          >
+            <View className="min-w-0 flex-1">
+              <Text className="text-sm text-foreground">{choice.title}</Text>
+              {choice.subtitle ? (
+                <Text className="text-xs text-foreground-muted">{choice.subtitle}</Text>
+              ) : null}
+            </View>
+            {selected ? (
+              <SymbolView name="checkmark" size={13} tintColorClassName="accent-icon" />
+            ) : null}
+          </Pressable>
+        );
+      })}
+      {visible.length < props.choices.length || showAll ? (
+        <ShowMoreButton expanded={showAll} onPress={() => setShowAll(!showAll)} />
       ) : null}
     </View>
   );

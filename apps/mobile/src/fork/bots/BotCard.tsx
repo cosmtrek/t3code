@@ -3,6 +3,7 @@ import { Platform, Pressable, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
 import { MOBILE_SHAPE } from "../../lib/designTokens";
 
 export const GROUP_RADIUS = MOBILE_SHAPE.group[Platform.OS === "android" ? "android" : "ios"];
@@ -38,7 +39,7 @@ export function BotCard({
           {title}
         </Text>
         {headerActions ? (
-          <View className="shrink-0 flex-row items-center gap-3">{headerActions}</View>
+          <View className="shrink-0 flex-row items-center">{headerActions}</View>
         ) : null}
       </View>
       {children ? <View className="gap-2">{children}</View> : null}
@@ -61,7 +62,6 @@ export function BotCard({
   );
 }
 
-/** Sized to the title line; the hit slop keeps a comfortable tap target. */
 export function BotCardAction(props: {
   readonly icon: AppSymbolName;
   readonly accessibilityLabel: string;
@@ -73,11 +73,33 @@ export function BotCardAction(props: {
       accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
       accessibilityState={props.expanded === undefined ? undefined : { expanded: props.expanded }}
-      hitSlop={{ top: 14, bottom: 14, left: 6, right: 6 }}
+      hitSlop={{ top: 14, bottom: 14, left: 12, right: 12 }}
       onPress={props.onPress}
-      className="size-5 items-center justify-center rounded-md active:opacity-50"
+      className="size-11 items-center justify-center rounded-md active:opacity-50"
     >
       <SymbolView name={props.icon} size={15} tintColorClassName="accent-icon-muted" />
+    </Pressable>
+  );
+}
+
+export function ShowMoreButton({
+  expanded,
+  onPress,
+  className,
+}: {
+  readonly expanded: boolean;
+  readonly onPress: () => void;
+  readonly className?: string;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded }}
+      hitSlop={4}
+      onPress={onPress}
+      className={cn("min-h-11 items-center justify-center px-3 active:opacity-70", className)}
+    >
+      <Text className="text-xs text-foreground-muted">{expanded ? "Show less" : "Show more"}</Text>
     </Pressable>
   );
 }

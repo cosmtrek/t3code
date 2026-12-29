@@ -379,10 +379,33 @@ export function mergeBotChat(
 type WorkspaceThread = BotWorkspace["threads"][number];
 
 const ACTIVE_RUN = new Set(["preparing", "queued", "starting", "running", "waiting"]);
-const STOPPED_RUN = new Set(["failed", "interrupted", "cancelled"]);
+const STOPPED_RUN = new Set(["failed", "interrupted", "cancelled", "rolled_back"]);
 
 export function botWorkspaceThreadState(status: string) {
   return ACTIVE_RUN.has(status) ? "active" : STOPPED_RUN.has(status) ? "stopped" : "finished";
+}
+
+/** Routine worker status normalization shared across Web and Mobile rows and menus. */
+export function routineWorkerState(status: string): "active" | "stopped" | "ready" {
+  return ACTIVE_RUN.has(status) ? "active" : STOPPED_RUN.has(status) ? "stopped" : "ready";
+}
+
+export function resolveRoutineWorkerStatus(
+  workerStatus: string,
+  liveState?: BotWorkspaceThreadLiveState | null,
+): BotWorkspaceThreadStatus {
+  const recorded = routineWorkerState(workerStatus);
+  if (liveState !== undefined && liveState !== null) {
+    // Thread list status folds read failures into "ready"; keep a stopped run stopped unless live state overrides it.
+    if (recorded === "stopped" && liveState.status === "ready") return "stopped";
+    return liveState.status;
+  }
+  return recorded;
+}
+
+/** Only completed/settled rows dim their title; active, failed, and attention rows stay readable. */
+export function isBotWorkspaceThreadDimmed(status: BotWorkspaceThreadStatus): boolean {
+  return status === "finished" || status === "ready";
 }
 
 export interface BotWorkspaceThreadLiveState {

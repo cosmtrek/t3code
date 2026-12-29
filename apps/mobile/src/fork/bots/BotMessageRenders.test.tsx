@@ -33,6 +33,7 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   Pressable: (props: { children?: ReactNode; onPress: () => void; accessibilityLabel: string }) => (
     <button aria-label={props.accessibilityLabel} onClick={props.onPress}>
       {props.children}
@@ -54,8 +55,19 @@ vi.mock("react-native", () => ({
     </div>
   ),
 }));
+vi.mock("react-native-svg", () => ({
+  default: ({ children }: { children: ReactNode }) => <svg>{children}</svg>,
+  Defs: ({ children }: { children: ReactNode }) => <defs>{children}</defs>,
+  LinearGradient: ({ children }: { children: ReactNode }) => (
+    <linearGradient>{children}</linearGradient>
+  ),
+  Rect: () => <rect />,
+  Stop: ({ stopColor, stopOpacity }: { stopColor: string; stopOpacity: number }) => (
+    <stop stopColor={stopColor} stopOpacity={stopOpacity} />
+  ),
+}));
 vi.mock("uniwind", () => ({
-  useResolveClassNames: () => ({ color: "#888" }),
+  useResolveClassNames: () => ({ color: "#888", backgroundColor: "#f7f7f7" }),
 }));
 vi.mock("../../features/threads/HtmlRenderWebView", () => ({
   ThreadHtmlRender: (props: {
@@ -210,9 +222,13 @@ it("updates the routine disclosure when a render resizes while the report is col
   measure(480);
   expect(clip.style.overflow).toBe("scroll");
   expect(container.querySelector("button")?.textContent).toBe("Show more");
+  expect(container.querySelector("stop[stop-opacity='1']")?.getAttribute("stop-color")).toBe(
+    "#f7f7f7",
+  );
 
   measure(80);
   expect(container.querySelector("button")).toBeNull();
+  expect(container.querySelector("svg")).toBeNull();
   expect(clip.style.maxHeight).toBe("");
 
   measure(260);

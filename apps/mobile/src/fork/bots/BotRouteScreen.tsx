@@ -26,11 +26,17 @@ import {
   botFailureTime,
   botRoutineNote,
   groupBotChat,
+  resolveRoutineWorkerStatus,
   withPendingMessages,
 } from "@t3tools/fork-client/bots";
 import { invalidatesBot } from "@t3tools/fork-client/sse";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
-import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  StackActions,
+  useIsFocused,
+  useNavigation,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import type * as React from "react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
@@ -79,7 +85,11 @@ import { useEnvironments } from "../../state/environments";
 import { asForkError, forkRequest, subscribeToForkEvents } from "../forkApi";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useForkResource } from "../useForkResource";
-import { BotWorkspaceInspector } from "./BotWorkspaceRouteScreen";
+import {
+  BotWorkspaceInspector,
+  botWorkspaceThreadLabel,
+  useBotWorkspaceThreadStates,
+} from "./BotWorkspaceRouteScreen";
 import { useOpenBotWorkspace } from "./botWorkspaceNavigation";
 import { BotUserMarkdown } from "./BotUserMarkdown";
 import { BotAssistantMarkdown } from "./BotAssistantMarkdown";
@@ -94,7 +104,7 @@ import { BotMessageAttachments } from "./BotMessageAttachments";
 import { activateBotRender, emptyBotRenderPool, updateBotRenderPool } from "./botRenderPool";
 import { BotMessageRenders } from "./BotMessageRenders";
 import { ClampedRoutineReports } from "./ClampedRoutineReports";
-import { ContinueInThreadSheet, type ContinueInThreadTarget } from "./ContinueInThreadSheet";
+import type { ContinueInThreadTarget } from "./ContinueInThreadSheet";
 import { useBotThreadLinkStatus } from "./useBotThreadLinkStatus";
 import { botStep } from "./botStep";
 import { BotStepIcon } from "./BotStepIcon";
@@ -164,8 +174,6 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
-  const [continueTarget, setContinueTarget] = useState<ContinueInThreadTarget | null>(null);
-  const onContinue = connected && canOperate ? setContinueTarget : undefined;
   const listRef = useRef<LegendListRef>(null);
 
   const detail = useForkResource<BotChatView>(
@@ -174,6 +182,19 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
     (event) => invalidatesBot(event, botId, "chat"),
   );
   const data = detail.data;
+  const openContinue = useStableCallback((target: ContinueInThreadTarget) => {
+    if (!data || !connected || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+      return;
+    navigation.dispatch(
+      StackActions.push("BotContinueInThread", {
+        environmentId,
+        botId,
+        botName: data.bot.name,
+        ...target,
+      }),
+    );
+  });
+  const onContinue = connected && canOperate && data ? openContinue : undefined;
   const paging = useBotChatPaging(environmentId, botId, data, forkRequest);
   const persistedChat = paging.chat;
   const [renderPool, setRenderPool] = useState(() =>
@@ -414,7 +435,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                   {paging.loadingOlder ? (
                     <AppActivityIndicator colorClassName="accent-icon" />
                   ) : (
-                    <Button label="Retry" tone="text" size="compact" onPress={paging.loadOlder} />
+                    <Button label="Retry" tone="text" onPress={paging.loadOlder} />
                   )}
                 </View>
               ) : null
@@ -469,7 +490,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                   detail={detail.error.message}
                   variant="plain"
                 />
-                <Button label="Retry" tone="text" size="compact" onPress={detail.refresh} />
+                <Button label="Retry" tone="text" onPress={detail.refresh} />
               </View>
             ) : (
               <AppActivityIndicator className="my-12" colorClassName="accent-icon" />
@@ -541,21 +562,6 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
         </KeyboardStickyView>
       </ScreenContent>
       <FilePreviewModal source={preview} onRequestClose={() => setPreview(null)} />
-      {continueTarget && data ? (
-        <ContinueInThreadSheet
-          key={continueTarget.messageId}
-          environmentId={environmentId}
-          botId={botId}
-          botName={data.bot.name}
-          target={continueTarget}
-          onClose={() => setContinueTarget(null)}
-          onStarted={(threadId, ownership) => {
-            setContinueTarget(null);
-            if (ownership === "bot") detail.refresh();
-            openThread(threadId);
-          }}
-        />
-      ) : null}
     </View>
   );
 }
@@ -664,6 +670,68 @@ type ChatLineProps = BotReplyProps & {
   readonly onCancel: ((message: ShownBotMessage) => void) | undefined;
 };
 
+function RoutineWorkersMenu({
+  environmentId,
+  workers,
+  workThreadId,
+  hasReports,
+  hasReportText,
+  combinedText,
+  openThread,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly workers: NonNullable<Extract<BotChatRow, { kind: "routine" }>["workers"]>;
+  readonly workThreadId: string | null;
+  readonly hasReports: boolean;
+  readonly hasReportText: boolean;
+  readonly combinedText: string;
+  readonly openThread: (threadId: string) => void;
+}) {
+  const liveStates = useBotWorkspaceThreadStates(
+    environmentId,
+    workers.map((worker) => worker.threadId),
+  );
+  const actions = [
+    ...(hasReportText ? [{ id: "copy-report", title: "Copy report" }] : []),
+    ...workers.map((entry) => {
+      const state = resolveRoutineWorkerStatus(entry.status, liveStates.get(entry.threadId));
+      return {
+        id: entry.threadId,
+        title: entry.title || "Worker",
+        subtitle: `${botWorkspaceThreadLabel(state, entry.status)} · ${formatCompactRelativeTime(entry.updatedAt, mSource)}`,
+      };
+    }),
+    ...(workThreadId === null ? [] : [{ id: "bot-work-thread", title: "Bot work thread" }]),
+  ];
+  return (
+    <Menu
+      actions={actions}
+      onPressAction={({ nativeEvent }) => {
+        if (nativeEvent.event === "copy-report") {
+          copyTextWithHaptic(combinedText);
+        } else if (nativeEvent.event === "bot-work-thread" && workThreadId !== null) {
+          openThread(workThreadId);
+        } else {
+          openThread(nativeEvent.event);
+        }
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={hasReports ? "Routine actions" : "Open thread"}
+        hitSlop={12}
+        className="size-11 items-center justify-center rounded-md active:opacity-50"
+      >
+        <SymbolView
+          name={hasReports ? "ellipsis" : "arrow.up.right.square"}
+          size={15}
+          tintColorClassName="accent-icon-muted"
+        />
+      </Pressable>
+    </Menu>
+  );
+}
+
 function ChatRow({
   row,
   openThread,
@@ -697,45 +765,59 @@ function ChatRow({
   if (row.kind === "routine") {
     const lastReport = row.reports.at(-1);
     const workers = row.workers ?? [];
-    const worker = workers.length === 1 ? workers[0] : undefined;
-    const openAction = worker ? (
-      <BotCardAction
-        accessibilityLabel="Open thread"
-        icon="arrow.up.right.square"
-        onPress={() => openThread(worker.threadId)}
-      />
-    ) : workers.length > 1 ? (
-      <Menu
-        actions={[
-          ...workers.map((entry) => ({
-            id: entry.threadId,
-            title: `${entry.title || "Worker"} · ${formatCompactRelativeTime(entry.updatedAt, mSource)}`,
-          })),
-          ...(workThreadId === null ? [] : [{ id: workThreadId, title: "Bot work thread" }]),
-        ]}
-        onPressAction={({ nativeEvent }) => openThread(nativeEvent.event)}
-      >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Open thread"
-          hitSlop={14}
-          className="size-5 items-center justify-center rounded-md active:opacity-50"
-        >
-          <SymbolView
-            name="arrow.up.right.square"
-            size={15}
-            tintColorClassName="accent-icon-muted"
-          />
-        </Pressable>
-      </Menu>
-    ) : (
-      viewThread
-    );
+    const hasReports = lastReport !== undefined;
     const combinedText = row.reports
       .map((report) => report.text)
       .filter(Boolean)
       .join("\n\n");
     const hasReportText = combinedText.trim().length > 0;
+    const singleThreadId = workers[0]?.threadId ?? workThreadId;
+    const singleActions = [
+      ...(hasReportText ? [{ id: "copy-report", title: "Copy report" }] : []),
+      ...(singleThreadId === null ? [] : [{ id: singleThreadId, title: "Open thread" }]),
+    ];
+    const openAction =
+      workers.length > 1 ? (
+        <RoutineWorkersMenu
+          environmentId={lineProps.environmentId}
+          workers={workers}
+          workThreadId={workThreadId}
+          hasReports={hasReports}
+          hasReportText={hasReportText}
+          combinedText={combinedText}
+          openThread={openThread}
+        />
+      ) : singleActions.length === 0 ? null : !hasReports && singleThreadId !== null ? (
+        <BotCardAction
+          accessibilityLabel="Open thread"
+          icon="arrow.up.right.square"
+          onPress={() => openThread(singleThreadId)}
+        />
+      ) : (
+        <Menu
+          actions={singleActions}
+          onPressAction={({ nativeEvent }) => {
+            if (nativeEvent.event === "copy-report") {
+              copyTextWithHaptic(combinedText);
+            } else {
+              openThread(nativeEvent.event);
+            }
+          }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={hasReports ? "Routine actions" : "Open thread"}
+            hitSlop={12}
+            className="size-11 items-center justify-center rounded-md active:opacity-50"
+          >
+            <SymbolView
+              name={hasReports ? "ellipsis" : "arrow.up.right.square"}
+              size={15}
+              tintColorClassName="accent-icon-muted"
+            />
+          </Pressable>
+        </Menu>
+      );
     const note = botRoutineNote(row);
     const time = botFailureTime(row.start, row.end, chatTime, minuteTime);
     return (
@@ -745,16 +827,9 @@ function ChatRow({
         meta={note ? `${time} · ${note}` : time}
         headerActions={
           <>
-            {hasReportText ? (
-              <BotCardAction
-                icon="doc.on.doc"
-                accessibilityLabel="Copy report"
-                onPress={() => copyTextWithHaptic(combinedText)}
-              />
-            ) : null}
             {lastReport && onContinue ? (
               <BotCardAction
-                icon="bubble.left.and.bubble.right"
+                icon="arrow.uturn.forward"
                 accessibilityLabel="Continue in thread"
                 onPress={() =>
                   onContinue({
@@ -905,7 +980,8 @@ function UserChatLine(props: ChatLineProps) {
 function BotReply(props: BotReplyProps) {
   const { message, onContinue } = props;
   const renders = message.renders ?? [];
-  if (message.text === "" && renders.length === 0) return null;
+  const attachments = message.attachments ?? [];
+  if (message.text === "" && renders.length === 0 && attachments.length === 0) return null;
   const pages =
     renders.length > 0 ? (
       <BotMessageRenders
@@ -937,8 +1013,17 @@ function BotReply(props: BotReplyProps) {
     <View className="gap-3">
       {props.textFirst ? markdown : pages}
       {props.textFirst ? pages : markdown}
+      {attachments.length > 0 ? (
+        <BotMessageAttachments
+          messageId={message.id}
+          environmentId={props.environmentId}
+          attachments={attachments}
+          pending={message.pending !== undefined}
+          onPressPreview={props.onPressPreview}
+        />
+      ) : null}
       {!props.textFirst && message.pending === undefined ? (
-        <View className="min-h-11 flex-row items-center gap-5">
+        <View className="min-h-11 flex-row items-center gap-1">
           {message.text.trim() ? (
             <BotCardAction
               icon="doc.on.doc"
@@ -948,12 +1033,12 @@ function BotReply(props: BotReplyProps) {
           ) : null}
           {onContinue ? (
             <BotCardAction
-              icon="bubble.left.and.bubble.right"
+              icon="arrow.uturn.forward"
               accessibilityLabel="Continue in thread"
               onPress={() =>
                 onContinue({
                   messageId: message.id,
-                  contextLabel: "Reply",
+                  contextLabel: "Bot reply",
                   preview: plainPreview(message.text).replace(/\s+/g, " "),
                 })
               }

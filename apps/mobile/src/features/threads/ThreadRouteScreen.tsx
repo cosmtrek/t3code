@@ -1631,7 +1631,7 @@ function ThreadRouteContent(
         activityMenu={activityMenu}
         {...props.inspectorPresentation}
       />
-      {environmentId && threadId ? (
+      {!headerOriginLabel && environmentId && threadId ? (
         <ThreadOriginBar
           environmentId={environmentId}
           threadId={threadId}
@@ -1695,11 +1695,13 @@ function ThreadRouteContent(
                 onOpenFilesInspector={handleOpenFilesInspector}
                 onReturnToThread={props.onReturnToThread}
               />
-              <ThreadOriginBar
-                environmentId={environmentId}
-                threadId={threadId}
-                threadTitle={selectedThread.title}
-              />
+              {!headerOriginLabel ? (
+                <ThreadOriginBar
+                  environmentId={environmentId}
+                  threadId={threadId}
+                  threadTitle={selectedThread.title}
+                />
+              ) : null}
             </>
           )
         }

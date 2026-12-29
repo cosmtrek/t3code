@@ -16,7 +16,7 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../../components/ui/menu";
-import { MiddleTruncate } from "../../components/ui/middle-truncate";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorktreeBaseBranchPicker } from "../../components/WorktreeBaseBranchPicker";
 import { useEnvironmentQuery } from "../../state/query";
 import { vcsEnvironment } from "../../state/vcs";
@@ -120,10 +120,14 @@ export function useThreadLaunchPlace(
             {chosenMode === "root" ? null : (
               <span className="text-muted-foreground">
                 {" · "}
-                {chosenMode === "worktree"
-                  ? "New worktree"
-                  : (worktrees.find((entry) => entry.path === chosenWorktreePath)?.branch ??
-                    "Worktree")}
+                {chosenMode === "worktree" ? (
+                  "New worktree"
+                ) : (
+                  <span dir="ltr">
+                    {worktrees.find((entry) => entry.path === chosenWorktreePath)?.branch ??
+                      "Worktree"}
+                  </span>
+                )}
               </span>
             )}
           </ComposerContextLabel>
@@ -179,7 +183,12 @@ export function useThreadLaunchPlace(
                 <MenuRadioItem key={entry.path} value={entry.path} closeOnClick>
                   <span className="flex min-w-0 items-center gap-1.5">
                     <FolderGitIcon className="size-3" />
-                    <MiddleTruncate value={entry.branch ?? entry.path} />
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="min-w-0 truncate" dir="ltr" />}>
+                        {entry.branch ?? entry.path}
+                      </TooltipTrigger>
+                      <TooltipPopup dir="ltr">{entry.branch ?? entry.path}</TooltipPopup>
+                    </Tooltip>
                   </span>
                 </MenuRadioItem>
               ))}

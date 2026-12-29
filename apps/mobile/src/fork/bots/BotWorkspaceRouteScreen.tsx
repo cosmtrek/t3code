@@ -19,6 +19,8 @@ import {
   formatBotWorkspaceRunDuration,
   groupBotWorkspaceDone,
   isBotWorkspaceThreadWorking,
+  isBotWorkspaceThreadDimmed,
+  resolveRoutineWorkerStatus,
   mergeRoutineWorkers,
   type BotWorkspaceCard,
   type BotWorkspaceThreadLiveState,
@@ -59,6 +61,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { environmentThreadShells } from "../../state/threads";
 import { forkRequest } from "../forkApi";
 import { useForkResource } from "../useForkResource";
+import { ShowMoreButton } from "./BotCard";
 import { ClampedRoutineReports } from "./ClampedRoutineReports";
 import { useListedBotName } from "./botListings";
 import {
@@ -265,7 +268,7 @@ function WorkspaceLoadError(props: { readonly message: string; readonly onRetry:
   return (
     <View className="gap-1 px-2">
       <WorkspaceError message={props.message} />
-      <Button label="Retry" tone="text" size="compact" onPress={props.onRetry} />
+      <Button label="Retry" tone="text" onPress={props.onRetry} />
     </View>
   );
 }
@@ -280,27 +283,6 @@ function WorkspaceError({ message }: { readonly message: string }) {
 
 function WorkspaceRow({ children }: { readonly children: ReactNode }) {
   return <View className="gap-1 px-4 py-3">{children}</View>;
-}
-
-function ShowMoreButton({
-  expanded,
-  onPress,
-  className,
-}: {
-  readonly expanded: boolean;
-  readonly onPress: () => void;
-  readonly className?: string;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ expanded }}
-      onPress={onPress}
-      className={cn("min-h-9 items-center justify-center active:opacity-70", className)}
-    >
-      <Text className="text-xs text-foreground-muted">{expanded ? "Show less" : "Show more"}</Text>
-    </Pressable>
-  );
 }
 
 function useShownRows<Row>(rows: ReadonlyArray<Row>, limit: number) {
@@ -400,6 +382,26 @@ const workspaceThreadStates = Atom.family((key: string) => {
   });
 });
 
+export function useBotWorkspaceThreadStates(
+  environmentId: EnvironmentId,
+  threadIds: ReadonlyArray<string>,
+): ReadonlyMap<string, BotWorkspaceThreadLiveState> {
+  return useAtomValue(
+    threadIds.length > 0
+      ? workspaceThreadStates(JSON.stringify([environmentId, threadIds]))
+      : emptyWorkspaceThreadStates,
+  );
+}
+
+export function botWorkspaceThreadLabel(
+  state: BotWorkspaceThreadStatus,
+  recordedStatus?: string,
+): string {
+  if (state === "stopped" && recordedStatus === "failed") return "Failed";
+  const label = threadPresentation(state).label;
+  return `${label.slice(0, 1).toUpperCase()}${label.slice(1)}`;
+}
+
 function WorkspaceSections({
   environmentId,
   profile,
@@ -421,13 +423,18 @@ function WorkspaceSections({
 }) {
   const [tab, setTab] = useState<BotWorkspaceTab>("work");
   const [doneExpanded, setDoneExpanded] = useState(false);
-  const liveStates = useAtomValue(
-    tab === "work" && profile.threads.length > 0
-      ? workspaceThreadStates(
-          JSON.stringify([environmentId, profile.threads.map((thread) => thread.threadId)]),
-        )
-      : emptyWorkspaceThreadStates,
-  );
+  const threadIds =
+    tab === "work"
+      ? [
+          ...new Set([
+            ...profile.threads.map(({ threadId }) => threadId),
+            ...profile.routines.flatMap((routine) =>
+              (routine.recentWorkers ?? []).map(({ threadId }) => threadId),
+            ),
+          ]),
+        ]
+      : [];
+  const liveStates = useBotWorkspaceThreadStates(environmentId, threadIds);
   const view = botWorkspaceView(profile, liveStates);
   const errorInSection = error !== null && botWorkspaceErrorInSection(view, tab, error.type);
   const sectionError = (type: BotWorkspaceAction["type"]) =>
@@ -666,18 +673,37 @@ function RoutineRow({
   const [expanded, setExpanded] = useState(false);
   const next = routine.nextDueAt ? botWorkspaceNextTime(routine.nextDueAt) : "";
   const runs = new Map(threads.map((thread) => [thread.threadId, thread] as const));
-  const shownThreads: ReadonlyArray<ThreadRowThread> = expanded
-    ? [
-        ...runs.values(),
-        ...mergeRoutineWorkers(routine.recentWorkers ?? [])
-          .filter(({ threadId }) => !runs.has(threadId))
-          .map((worker) => ({
-            ...worker,
-            title: worker.title || "Worker",
-            createdAt: worker.updatedAt,
-          })),
-      ].slice(0, 5)
-    : threads;
+  const recent = expanded
+    ? mergeRoutineWorkers(routine.recentWorkers ?? []).filter(({ threadId }) => !runs.has(threadId))
+    : [];
+  const workerRows = useShownRows(recent, Math.max(5, threads.length) - runs.size);
+  const threadRows = (
+    <>
+      {[...runs.values()].map((thread) => (
+        <ThreadRow
+          key={thread.threadId}
+          thread={thread}
+          environmentId={environmentId}
+          liveState={liveStates.get(thread.threadId)}
+          state={resolveRoutineWorkerStatus(thread.status, liveStates.get(thread.threadId))}
+          onOpen={onOpenThread}
+        />
+      ))}
+      {workerRows.shown.map((worker) => (
+        <ThreadRow
+          key={worker.threadId}
+          thread={{ ...worker, title: worker.title || "Worker", createdAt: worker.updatedAt }}
+          environmentId={environmentId}
+          liveState={liveStates.get(worker.threadId)}
+          state={resolveRoutineWorkerStatus(worker.status, liveStates.get(worker.threadId))}
+          onOpen={onOpenThread}
+        />
+      ))}
+      {workerRows.canExpand ? (
+        <ShowMoreButton expanded={workerRows.expanded} onPress={workerRows.toggle} />
+      ) : null}
+    </>
+  );
   return (
     <WorkspaceRow>
       <View className="flex-row items-center gap-1">
@@ -685,7 +711,7 @@ function RoutineRow({
           accessibilityRole="button"
           accessibilityState={{ expanded }}
           onPress={() => setExpanded(!expanded)}
-          className="min-h-11 min-w-0 flex-1 flex-row items-center gap-2 rounded-lg active:bg-row-hover"
+          className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 rounded-lg active:bg-row-hover"
         >
           <SymbolView
             name={expanded ? "chevron.down" : "chevron.right"}
@@ -693,7 +719,7 @@ function RoutineRow({
             tintColorClassName="accent-icon-muted"
           />
           <View className="min-w-0 flex-1 gap-1">
-            <Text numberOfLines={1} className="text-base text-foreground">
+            <Text numberOfLines={1} className="font-t3-medium text-sm text-foreground">
               {routine.title}
             </Text>
             <Text numberOfLines={2} className="text-sm text-foreground-muted">
@@ -715,34 +741,30 @@ function RoutineRow({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`Actions for ${routine.title}`}
-            className="h-11 w-11 items-center justify-center"
+            className="h-[44px] w-[44px] items-center justify-center"
           >
             <SymbolView name="ellipsis" size={18} tintColorClassName="accent-icon" />
           </Pressable>
         </Menu>
       </View>
       {expanded ? <RoutinePrompt key={routine.prompt} prompt={routine.prompt} /> : null}
-      {expanded && shownThreads.length > 0 ? (
-        <Text textRole="footnote" className="pt-2 font-t3-medium text-foreground-muted">
-          Recent runs
-        </Text>
+      {runs.size > 0 || recent.length > 0 ? (
+        <View className={expanded ? "gap-2 pt-2" : undefined}>
+          {expanded ? (
+            <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+              Recent runs
+            </Text>
+          ) : null}
+          <View>{threadRows}</View>
+        </View>
       ) : null}
-      {shownThreads.map((thread) => (
-        <ThreadRow
-          key={thread.threadId}
-          thread={thread}
-          environmentId={environmentId}
-          liveState={liveStates.get(thread.threadId)}
-          onOpen={onOpenThread}
-        />
-      ))}
     </WorkspaceRow>
   );
 }
 
 function RoutinePrompt({ prompt }: { readonly prompt: string }) {
   return (
-    <View className="gap-1">
+    <View className="gap-2">
       <View className="flex-row items-center justify-between">
         <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
           Prompt
@@ -751,9 +773,9 @@ function RoutinePrompt({ prompt }: { readonly prompt: string }) {
           accessibilityRole="button"
           accessibilityLabel="Copy routine prompt"
           onPress={() => copyTextWithHaptic(prompt)}
-          className="min-h-11 justify-center px-2 active:opacity-70"
+          className="h-[44px] w-[44px] items-center justify-center active:opacity-70"
         >
-          <Text className="text-xs text-foreground-muted">Copy</Text>
+          <SymbolView name="doc.on.doc" size={15} tintColorClassName="accent-icon-muted" />
         </Pressable>
       </View>
       <ClampedRoutineReports>
@@ -1120,13 +1142,14 @@ function ThreadRow({
   environmentId,
   liveState,
   onOpen,
+  state = liveState?.status ?? botWorkspaceThreadState(thread.status),
 }: {
   readonly thread: ThreadRowThread;
   readonly environmentId: EnvironmentId;
   readonly liveState: BotWorkspaceThreadLiveState | undefined;
+  readonly state?: BotWorkspaceThreadStatus;
   readonly onOpen: (threadId: string) => void;
 }) {
-  const state = liveState?.status ?? botWorkspaceThreadState(thread.status);
   const working = isBotWorkspaceThreadWorking(state);
   const status = threadPresentation(state);
   const startedAt = working ? liveState?.startedAt : null;
@@ -1136,14 +1159,14 @@ function ThreadRow({
       accessibilityRole="button"
       accessibilityLabel={`${title}, ${status.label}`}
       onPress={() => onOpen(thread.threadId)}
-      className="min-h-9 min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
+      className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 rounded-lg active:bg-row-hover"
     >
       <SymbolView name={status.symbol} size={14} tintColorClassName={status.tint} />
       <Text
         numberOfLines={1}
         className={cn(
           "min-w-0 flex-1 text-sm",
-          working ? "text-foreground" : "text-foreground-muted",
+          isBotWorkspaceThreadDimmed(state) ? "text-foreground-muted" : "text-foreground",
         )}
       >
         {title}

@@ -6,12 +6,14 @@ import type {
   ContinueInThreadResponse,
   ContinueInThreadScope,
 } from "@t3tools/fork-client/bots";
+import { textDirection } from "@t3tools/shared/textDirection";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronDownIcon, MessageSquareTextIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { ComposerControl, ComposerSelectControl } from "../../components/chat/ComposerControl";
 import { ComposerContextLabel } from "../../components/ComposerContextLabel";
+import { Button } from "../../components/ui/button";
 import {
   Dialog,
   DialogHeader,
@@ -134,9 +136,9 @@ export function ContinueInThreadDialog({
   );
   const botAvatar = <BotAvatar name={botName} size="sm" />;
   const botThread = (
-    <>
-      <bdi>{botName}</bdi> thread
-    </>
+    <span dir="auto">
+      <bdi dir={textDirection(botName)}>{botName}</bdi> thread
+    </span>
   );
 
   return (
@@ -160,15 +162,17 @@ export function ContinueInThreadDialog({
           <DialogPanel>
             <div className="flex flex-col gap-3">
               <div className="min-w-0 border-s-2 border-border ps-3 text-sm">
-                <p className="truncate">
-                  <bdi className="font-medium">{botName}</bdi>
+                <p className="truncate" dir="auto">
+                  <bdi className="font-medium" dir={textDirection(botName)}>
+                    {botName}
+                  </bdi>
                   <span className="text-muted-foreground">
                     {" "}
-                    · <bdi>{target.contextLabel}</bdi>
+                    · <bdi dir={textDirection(target.contextLabel)}>{target.contextLabel}</bdi>
                   </span>
                 </p>
                 <p className="truncate" dir="auto">
-                  {target.preview}
+                  <bdi dir={textDirection(target.preview)}>{target.preview}</bdi>
                 </p>
                 <div className="-ms-1.75 mt-1 flex min-w-0 items-center">
                   <Select
@@ -214,7 +218,8 @@ export function ContinueInThreadDialog({
                       <span className="min-w-0">
                         <span className="block truncate">{botThread}</span>
                         <span className="block text-xs text-muted-foreground">
-                          Stays under <bdi>{botName}</bdi> · quiet (follow=attention)
+                          Stays under <bdi dir={textDirection(botName)}>{botName}</bdi> · notifies
+                          only if needed
                         </span>
                       </span>
                     </MenuRadioItem>
@@ -223,7 +228,7 @@ export function ContinueInThreadDialog({
                       <span className="min-w-0">
                         <span className="block truncate">Standalone thread</span>
                         <span className="block text-xs text-muted-foreground">
-                          Regular thread outside <bdi>{botName}</bdi>
+                          Regular thread outside <bdi dir={textDirection(botName)}>{botName}</bdi>
                         </span>
                       </span>
                     </MenuRadioItem>
@@ -232,7 +237,17 @@ export function ContinueInThreadDialog({
               </Menu>
               {options.data === null ? (
                 options.error ? (
-                  <p className="text-sm text-error-foreground">{options.error.message}</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm text-error-foreground">{options.error.message}</p>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      type="button"
+                      onClick={() => void options.refresh()}
+                    >
+                      Retry
+                    </Button>
+                  </div>
                 ) : (
                   <p className="text-sm text-muted-foreground">Loading…</p>
                 )

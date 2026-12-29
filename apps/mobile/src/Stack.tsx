@@ -187,6 +187,7 @@ import {
   BotWorkspaceRouteScreen,
 } from "./fork/bots/BotWorkspaceRouteScreen";
 import { BotRouteScreen } from "./fork/bots/BotRouteScreen";
+import { BotContinueInThreadRouteScreen } from "./fork/bots/ContinueInThreadSheet";
 import { BotModelRouteScreen, BotSettingsRouteScreen } from "./fork/bots/BotSettingsRouteScreen";
 import { immersiveRoute, modalRoute, pageRoute, sheetRoute } from "./features/layout/route-options";
 import { deriveLayout } from "./lib/layout";
@@ -770,6 +771,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     BotModel: createNativeStackScreen({
       screen: BotModelRouteScreen,
       options: THREAD_SETTINGS_ROUTE,
+    }),
+    BotContinueInThread: createNativeStackScreen({
+      screen: BotContinueInThreadRouteScreen,
+      options: sheetRoute({ detent: 0.75, androidFit: true }),
     }),
     Issue: createNativeStackScreen({
       screen: IssueRouteScreen,
