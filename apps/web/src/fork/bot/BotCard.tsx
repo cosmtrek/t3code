@@ -1,3 +1,4 @@
+import { textDirection } from "@t3tools/shared/textDirection";
 import type { ReactNode } from "react";
 
 import { SURFACE } from "../ui/styles";
@@ -26,6 +27,7 @@ export function BotCard({
           {icon}
         </span>
         <span
+          dir={textDirection(title)}
           className={
             wrapTitle
               ? "min-w-0 flex-1 font-medium whitespace-pre-wrap break-words"

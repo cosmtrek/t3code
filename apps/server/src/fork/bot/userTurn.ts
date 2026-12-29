@@ -2,15 +2,24 @@ import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2RunStatus,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 
+import {
+  backgroundWorkHoldsCompletion,
+  monitorHoldsWakeCompletion,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type { ProjectionRecordFilter } from "../../orchestration-v2/ProjectionStore.ts";
 
 export const BOT_USER_TURN_BUSY =
   "The user has an active or queued turn in this thread. Wait for it to finish, then use `thread read` before deciding what to do next.";
+
+export const holdsCompletion = (shell: OrchestrationV2ThreadShell) =>
+  backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
+  monitorHoldsWakeCompletion(shell);
 
 const USER_TURN_PENDING_STATUSES: ReadonlyArray<OrchestrationV2RunStatus> = [
   "preparing",

@@ -167,7 +167,9 @@ const seedLegacy = (file: string) => {
   }
 };
 
-const removeV25ThroughV27 = `
+const removeV25ThroughV28 = `
+  ALTER TABLE queue DROP COLUMN passive_routine_id;
+  ALTER TABLE queue DROP COLUMN for_routine;
   ALTER TABLE bots DROP COLUMN stale_noticed_day;
   DROP TABLE bot_renders;
   DROP TABLE thread_user_messages;
@@ -294,7 +296,7 @@ describe("BotStore", () => {
       );
       {
         using db = new NodeSqlite.DatabaseSync(file);
-        db.exec(`${removeV25ThroughV27}
+        db.exec(`${removeV25ThroughV28}
           DROP INDEX thread_routine_runs_by_message;
           DROP TABLE thread_routine_runs;
           DROP INDEX queue_routine_message;
@@ -734,7 +736,7 @@ describe("BotStore", () => {
         expect((yield* reopened.recentConversation("old", 10)).at(-1)?.id).toBe("reply");
         const raw = new NodeSqlite.DatabaseSync(file);
         try {
-          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(27);
+          expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(28);
           expect(
             raw
               .prepare("SELECT attachments, routine_message_id FROM chat WHERE id = 'reply'")
@@ -777,7 +779,7 @@ describe("BotStore", () => {
       // Simulate a v23 database with a queued routine trigger and a waking item event.
       {
         using db = new NodeSqlite.DatabaseSync(file);
-        db.exec(`${removeV25ThroughV27}
+        db.exec(`${removeV25ThroughV28}
           DROP INDEX thread_routine_runs_by_message;
             DROP TABLE thread_routine_runs;
             DROP INDEX queue_routine_message;
@@ -873,7 +875,7 @@ describe("BotStore", () => {
         );
         {
           using db = new NodeSqlite.DatabaseSync(file);
-          db.exec(`${removeV25ThroughV27} PRAGMA user_version = 24;`);
+          db.exec(`${removeV25ThroughV28} PRAGMA user_version = 24;`);
         }
         const store = yield* BotStore.make(file);
         const failed = (yield* store.getThread("known"))!;
@@ -1051,3 +1053,273 @@ describe("BotStore", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
+
+it.effect("advances a scheduled routine only with a committed firing", () =>
+  Effect.gen(function* () {
+    const store = yield* BotStore.make(":memory:");
+    const botId = "bot";
+    yield* store.createBot(
+      { id: botId, name: "Bot", modelSelection: MODEL, createdAt: AT },
+      "auto",
+    );
+    const routineId = yield* store.addRoutine(botId, {
+      title: "Check",
+      prompt: "Run checks",
+      schedule: { type: "cron", expression: "0 9 * * *" },
+      nextDueAt: AT,
+    });
+    const firing = {
+      routineId,
+      chat: {
+        id: "firing",
+        botId,
+        role: "event",
+        text: "Check triggered",
+        createdAt: AT,
+        event: { kind: "routine" },
+      },
+    } as const;
+    const next = "2026-11-02T00:00:00.000Z";
+    const later = "2026-11-03T00:00:00.000Z";
+
+    const results = yield* Effect.forEach(
+      [1, 2],
+      () => store.enqueueDueRoutine(botId, "Run", AT, firing, AT, next),
+      { concurrency: "unbounded" },
+    );
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(yield* store.queued(botId)).toMatchObject([{ routineId, routineMessageId: "firing" }]);
+    expect(yield* store.recentChat(botId, 10)).toMatchObject([
+      { event: { kind: "routine", routineId } },
+    ]);
+    yield* Effect.flip(
+      store.enqueueDueRoutine(botId, "Duplicate chat id", AT, firing, next, later),
+    );
+    expect((yield* store.listRoutines(botId))[0]?.nextDueAt).toBe(next);
+    expect(yield* store.queued(botId)).toHaveLength(1);
+    yield* store.enqueue(botId, "Run by hand", true, AT, {
+      ...firing,
+      chat: { ...firing.chat, id: "manual" },
+    });
+    expect((yield* store.listRoutines(botId))[0]?.nextDueAt).toBe(next);
+    expect((yield* store.recentChat(botId, 10)).at(-1)?.event).toEqual({
+      kind: "routine",
+      routineId,
+    });
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "exposes accepted workers around the firing and persists terminal attribution with the claim",
+  () =>
+    Effect.gen(function* () {
+      const file = yield* filePath;
+      const store = yield* BotStore.make(file);
+      const botId = "bot";
+      yield* store.createBot(
+        { id: botId, name: "Bot", modelSelection: MODEL, createdAt: AT },
+        "auto",
+      );
+      const routineId = yield* store.addRoutine(botId, {
+        title: "Check",
+        prompt: "Run checks",
+        schedule: { type: "cron", expression: "0 9 * * *" },
+        nextDueAt: null,
+      });
+      for (const id of ["firing", "later-firing"]) {
+        yield* store.enqueue(botId, "Run", true, AT, {
+          routineId,
+          chat: {
+            id,
+            botId,
+            role: "event",
+            text: "Triggered",
+            createdAt: AT,
+            event: { kind: "routine" },
+          },
+        });
+      }
+      yield* store.addThread({
+        threadId: "thread",
+        botId,
+        routineId,
+        routineMessageId: "firing",
+        projectId: "project",
+        itemId: null,
+        follow: "routine",
+        createdAt: AT,
+      });
+      yield* store.recordRoutineSend("thread", "first", "firing", "started", AT);
+      const inFlight = { threadId: "thread", runId: "first", status: "queued" };
+      const around = yield* store.chatPageAroundMessage(botId, "firing", 20, 1);
+      expect(around.targetMessage?.event).toMatchObject({ workers: [inFlight] });
+      const page = yield* store.chatPage(botId, 20);
+      expect(page.chat[0]?.event).toMatchObject({ workers: [inFlight] });
+      expect(page.chat[1]?.event).toEqual({ kind: "routine", routineId });
+
+      const terminal = (runId: string, title: string, updatedAt: string) => ({
+        threadId: "thread",
+        runId,
+        status: "completed",
+        title,
+        updatedAt,
+      });
+      const latest = terminal("second", "Latest title", "2026-11-02T00:00:00.000Z");
+      const firing = page.chat[0]!.seq;
+      const firstClaim = store.markWorkerRunReported("thread", "first", null, {
+        botId,
+        firing,
+        worker: terminal("first", "Original title", AT),
+      });
+      using db = new NodeSqlite.DatabaseSync(file);
+      db.exec(`
+        CREATE TRIGGER fail_firing_update BEFORE UPDATE OF event ON chat
+        BEGIN
+          SELECT RAISE(ABORT, 'firing update failed');
+        END;
+      `);
+      yield* Effect.flip(firstClaim);
+      expect(yield* store.workerRunWasReported("thread", "first")).toBe(false);
+      db.exec("DROP TRIGGER fail_firing_update");
+      expect(yield* firstClaim).toBe(true);
+      expect(
+        yield* store.markWorkerRunReported("thread", "second", null, {
+          botId,
+          firing,
+          worker: latest,
+        }),
+      ).toBe(true);
+      expect(
+        yield* store.markWorkerRunReported("thread", "stale", null, {
+          botId,
+          firing,
+          worker: terminal("stale", "Stale title", AT),
+        }),
+      ).toBe(true);
+      expect(
+        yield* store.markWorkerRunReported("thread", "second", null, {
+          botId,
+          firing: page.chat[1]!.seq,
+          worker: latest,
+        }),
+      ).toBe(false);
+      expect((yield* store.recentChat(botId, 10)).map((row) => row.event)).toEqual([
+        { kind: "routine", routineId, workers: [latest] },
+        { kind: "routine", routineId },
+      ]);
+      yield* store.updateThread("thread", { lastRunKey: "live:running", status: "running" }, AT);
+      expect(yield* store.listRoutineWorkerCandidates(botId)).toMatchObject([
+        { routineId, worker: latest, current: { runId: "live", status: "running" } },
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("keeps held firing workers on reuse and excludes a direct user's later run", () =>
+  Effect.gen(function* () {
+    const store = yield* BotStore.make(":memory:");
+    const botId = "bot";
+    const threadId = "worker";
+    yield* store.createBot(
+      { id: botId, name: "Bot", modelSelection: MODEL, createdAt: AT },
+      "auto",
+    );
+    const routineId = yield* store.addRoutine(botId, {
+      title: "Check",
+      prompt: "Run checks",
+      schedule: { type: "cron", expression: "0 9 * * *" },
+      nextDueAt: null,
+    });
+    for (const id of ["first-firing", "second-firing"]) {
+      yield* store.enqueue(botId, "Run", true, AT, {
+        routineId,
+        chat: {
+          id,
+          botId,
+          role: "event",
+          text: "Triggered",
+          createdAt: AT,
+          event: { kind: "routine" },
+        },
+      });
+    }
+    yield* store.addThread({
+      threadId,
+      botId,
+      routineId,
+      routineMessageId: "first-firing",
+      projectId: "project",
+      itemId: null,
+      follow: "routine",
+      createdAt: AT,
+    });
+    const [first, second] = (yield* store.chatPage(botId, 20)).chat;
+    yield* store.recordRoutineWorkerMessage(threadId, "first-message", "first-firing");
+    expect((yield* store.chatPage(botId, 20)).chat[0]?.event).toMatchObject({
+      workers: [{ threadId, runId: null, status: "running" }],
+    });
+    yield* store.holdWorkerRun(threadId, "held-run", "first-message", null, first!.seq, AT);
+    yield* store.recordRoutineSend(threadId, "next-run", "second-firing", "started", AT);
+    yield* store.updateThread(threadId, { lastRunKey: "next-run:running" }, AT);
+    const active = (yield* store.chatPage(botId, 20)).chat;
+    expect(active[0]?.event).toMatchObject({
+      workers: [{ threadId, runId: "held-run", status: "running" }],
+    });
+    expect(active[1]?.event).toMatchObject({
+      workers: [{ threadId, runId: "next-run", status: "running" }],
+    });
+
+    const completed = {
+      threadId,
+      runId: "next-run",
+      title: "Done",
+      status: "completed",
+      updatedAt: AT,
+    };
+    yield* store.markWorkerRunReported(threadId, "next-run", null, {
+      botId,
+      firing: second!.seq,
+      worker: completed,
+    });
+    expect((yield* store.chatPage(botId, 20)).chat[1]?.event).toMatchObject({
+      workers: [completed],
+    });
+    yield* store.resolveThreadRunRoutine(threadId, "next-run", true);
+    yield* store.updateThread(
+      threadId,
+      { lastRunKey: "direct-user-run:running", status: "running" },
+      AT,
+    );
+    const around = yield* store.chatPageAroundMessage(botId, "second-firing", 20);
+    expect(around.targetMessage?.event).toMatchObject({ workers: [completed] });
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("rejects ownership registration after its bot was deleted", () =>
+  Effect.gen(function* () {
+    const store = yield* BotStore.make(":memory:");
+    const botId = "bot";
+    yield* store.createBot(
+      { id: botId, name: "Bot", modelSelection: MODEL, createdAt: AT },
+      "auto",
+    );
+    yield* store.deleteBot(botId);
+
+    const rejected = yield* Effect.flip(
+      store.addThread(
+        {
+          botId,
+          threadId: "worker",
+          projectId: "project",
+          itemId: null,
+          follow: "attention",
+          createdAt: AT,
+        },
+        undefined,
+        "Continue",
+      ),
+    );
+    expect(rejected).toMatchObject({ _tag: "BotRejection", code: "not_found" });
+    expect(yield* store.listItems(botId)).toEqual([]);
+    expect(yield* store.listThreads(botId)).toEqual([]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

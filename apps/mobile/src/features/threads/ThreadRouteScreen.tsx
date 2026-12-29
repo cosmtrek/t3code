@@ -166,6 +166,7 @@ import {
   useAndroidWorkspaceBack,
   useWorkspaceBackNavigation,
 } from "../layout/workspace/useAndroidWorkspaceNavigation";
+import { ThreadOriginBar } from "../../fork/ThreadOriginBar";
 import { ThreadInspectorHeader, type ThreadInspectorPresentation } from "./thread-inspector-header";
 import { InspectorContentScope, ThreadInspectorPreview } from "./thread-inspector-preview";
 import { useStartSideChat } from "./useStartSideChat";
@@ -1623,12 +1624,22 @@ function ThreadRouteContent(
     ? { title: gt`More actions`, icon: "ellipsis", items: activityItems }
     : null;
   const inspectorHeader = props.inspectorPresentation ? (
-    <ThreadInspectorHeader
-      title={selectedThread?.title ?? gt`Thread`}
-      subtitle={threadStatusLabel ?? undefined}
-      activityMenu={activityMenu}
-      {...props.inspectorPresentation}
-    />
+    <>
+      <ThreadInspectorHeader
+        title={selectedThread?.title ?? gt`Thread`}
+        subtitle={threadStatusLabel ?? undefined}
+        activityMenu={activityMenu}
+        {...props.inspectorPresentation}
+      />
+      {environmentId && threadId ? (
+        <ThreadOriginBar
+          environmentId={environmentId}
+          threadId={threadId}
+          threadTitle={selectedThread?.title}
+          inFlow
+        />
+      ) : null}
+    </>
   ) : null;
   if (!environmentId || !threadId || !selectedThread) {
     return (
@@ -1667,22 +1678,29 @@ function ThreadRouteContent(
       <ThreadScreenBinding
         header={
           props.inspectorPresentation ? null : (
-            <ThreadRouteHeader
-              {...(selectedThreadListed ? { thread: selectedThread } : {})}
-              title={selectedThread.title}
-              project={selectedThreadProject}
-              statusLabel={threadStatusLabel}
-              statusAccent={syncingMessages}
-              environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
-              originLabel={headerOriginLabel}
-              gitControls={threadGitControlProps}
-              activityMenu={activityMenu}
-              hasThreadCwd={selectedThreadCwd !== null}
-              cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
-              inspectorMode={inspectorMode}
-              onOpenFilesInspector={handleOpenFilesInspector}
-              onReturnToThread={props.onReturnToThread}
-            />
+            <>
+              <ThreadRouteHeader
+                {...(selectedThreadListed ? { thread: selectedThread } : {})}
+                title={selectedThread.title}
+                project={selectedThreadProject}
+                statusLabel={threadStatusLabel}
+                statusAccent={syncingMessages}
+                environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
+                originLabel={headerOriginLabel}
+                gitControls={threadGitControlProps}
+                activityMenu={activityMenu}
+                hasThreadCwd={selectedThreadCwd !== null}
+                cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
+                inspectorMode={inspectorMode}
+                onOpenFilesInspector={handleOpenFilesInspector}
+                onReturnToThread={props.onReturnToThread}
+              />
+              <ThreadOriginBar
+                environmentId={environmentId}
+                threadId={threadId}
+                threadTitle={selectedThread.title}
+              />
+            </>
           )
         }
         canOperateThread={canOperateThread}

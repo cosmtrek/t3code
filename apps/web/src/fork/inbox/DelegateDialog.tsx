@@ -3,13 +3,7 @@ import { ProjectId, ThreadId, type EnvironmentId } from "@t3tools/contracts/base
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { createModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
-import {
-  ChevronDownIcon,
-  FolderGit2Icon,
-  FolderGitIcon,
-  FolderIcon,
-  MessageSquareTextIcon,
-} from "lucide-react";
+import { ChevronDownIcon, MessageSquareTextIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { ComposerControl, ComposerSelectControl } from "../../components/chat/ComposerControl";
@@ -39,36 +33,19 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../../components/ui/menu";
-import { MiddleTruncate } from "../../components/ui/middle-truncate";
 import { Select, SelectItem, SelectPopup } from "../../components/ui/select";
-import { WorktreeBaseBranchPicker } from "../../components/WorktreeBaseBranchPicker";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
-import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
-import { vcsEnvironment } from "../../state/vcs";
 import { ForkApiError } from "@t3tools/fork-client/http";
 import { BotAvatar } from "../bot/BotAvatar";
 import { forkRequest } from "../forkApiAccess";
-import type {
-  ConversationKind,
-  DelegateOptions,
-  DelegationScope,
-  InboxMessage,
-  WorkspaceStrategy,
-} from "../types";
+import type { ConversationKind, DelegateOptions, DelegationScope, InboxMessage } from "../types";
 import { useForkResource } from "../useForkResource";
 import { anchorOf, defaultScope, gistOf, nameOrUnknown, quoteOfMessage } from "./inboxView";
 import { ReplyBox, useSendKey } from "./ReplyBox";
-
-type WorkspaceMode = WorkspaceStrategy["type"];
-
-const WORKSPACE_MODE_LABELS: Readonly<Record<WorkspaceMode, string>> = {
-  root: "Project checkout",
-  worktree: "New worktree",
-  existing_worktree: "Existing worktree",
-};
+import { useThreadLaunchPlace } from "./useThreadLaunchPlace";
 
 const SCOPE_LABELS: Readonly<Record<DelegationScope, string>> = {
   chain: "This message and its replies",
@@ -159,14 +136,7 @@ export function DelegateDialog({
     () => false,
   );
   const [forceNew, setForceNew] = useState(false);
-  const [projectId, setProjectId] = useState<string | null>(null);
-  const [model, setModel] = useState<ModelSelection | null>(null);
   const [note, setNote] = useState("");
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode | null>(null);
-  const [baseRef, setBaseRef] = useState<string | null>(null);
-  const [placeOpen, setPlaceOpen] = useState(false);
-  const [startFromOrigin, setStartFromOrigin] = useState(false);
-  const [worktreePath, setWorktreePath] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -182,52 +152,15 @@ export function DelegateDialog({
       : target.later.length === 0
         ? "From here on"
         : `${(untilMessage === null ? target.later.length : target.later.indexOf(untilMessage) + 1) + 1} messages from here`;
-  const chosenProject = projectId ?? data?.defaultProjectId ?? data?.projects[0]?.id ?? null;
-  const project = data?.projects.find((candidate) => candidate.id === chosenProject) ?? null;
+  const {
+    projectId: chosenProject,
+    project,
+    workspaceStrategy,
+    picker,
+    model,
+    setModel,
+  } = useThreadLaunchPlace(environmentId, data);
   const chosenModel = model ?? project?.defaultModel ?? null;
-  // The last thread's checkout belongs to its project; another project starts in its own.
-  const defaultWorkspace: WorkspaceStrategy =
-    data && chosenProject === data.defaultProjectId
-      ? data.defaultWorkspaceStrategy
-      : { type: "root" };
-  const chosenMode = workspaceMode ?? defaultWorkspace.type;
-  const refs = useEnvironmentQuery(
-    // Existing worktrees are listed in the workspace menu; read them once it opens.
-    project && (chosenMode !== "root" || placeOpen)
-      ? vcsEnvironment.listRefs({
-          environmentId,
-          input: { cwd: project.workspaceRoot, refKind: "local", limit: 200 },
-        })
-      : null,
-  ).data?.refs;
-  const worktrees = [
-    ...(defaultWorkspace.type === "existing_worktree"
-      ? [{ path: defaultWorkspace.worktreePath, branch: null as string | null }]
-      : []),
-    ...(refs ?? []).flatMap((ref) =>
-      ref.worktreePath && ref.worktreePath !== project?.workspaceRoot
-        ? [{ path: ref.worktreePath, branch: ref.name }]
-        : [],
-    ),
-  ].filter((entry, index, all) => all.findIndex((other) => other.path === entry.path) === index);
-  const chosenWorktreePath =
-    worktreePath ??
-    (defaultWorkspace.type === "existing_worktree"
-      ? defaultWorkspace.worktreePath
-      : (worktrees[0]?.path ?? null));
-  const chosenBaseRef = baseRef ?? refs?.find((ref) => ref.current)?.name ?? "main";
-  const workspaceStrategy: WorkspaceStrategy | null =
-    chosenMode === "root"
-      ? { type: "root" }
-      : chosenMode === "worktree"
-        ? {
-            type: "worktree",
-            baseRef: chosenBaseRef,
-            startFromOrigin,
-          }
-        : chosenWorktreePath === null
-          ? null
-          : { type: "existing_worktree", worktreePath: chosenWorktreePath };
 
   const openThread = (threadId: string) => {
     onClose();
@@ -469,89 +402,6 @@ export function DelegateDialog({
       <p className="text-sm text-muted-foreground">Add a project in this environment first.</p>
     );
   } else {
-    const place = (
-      <Menu open={placeOpen} onOpenChange={setPlaceOpen}>
-        <MenuTrigger
-          render={<ComposerControl size="xs" className="min-w-0 shrink" />}
-          aria-label="Project and workspace"
-        >
-          {chosenMode === "root" ? (
-            <FolderIcon className="size-3" />
-          ) : (
-            <FolderGit2Icon className="size-3" />
-          )}
-          <ComposerContextLabel>
-            {project?.title}
-            {chosenMode === "root" ? null : (
-              <span className="text-muted-foreground">
-                {" · "}
-                {chosenMode === "worktree"
-                  ? "New worktree"
-                  : (worktrees.find((entry) => entry.path === chosenWorktreePath)?.branch ??
-                    "Worktree")}
-              </span>
-            )}
-          </ComposerContextLabel>
-          <ChevronDownIcon data-composer-control-chevron className="opacity-60" />
-        </MenuTrigger>
-        <MenuPopup align="start" side="bottom" className="w-[min(21rem,calc(100vw-2rem))]">
-          <MenuGroup>
-            <MenuGroupLabel>Project</MenuGroupLabel>
-            <MenuRadioGroup
-              value={chosenProject ?? ""}
-              onValueChange={(value) => {
-                setProjectId(value as string);
-                setWorkspaceMode(null);
-                setBaseRef(null);
-                setWorktreePath(null);
-              }}
-            >
-              {data.projects.map((candidate) => (
-                <MenuRadioItem key={candidate.id} value={candidate.id} closeOnClick>
-                  <span className="min-w-0 truncate">{candidate.title}</span>
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
-          </MenuGroup>
-          <MenuSeparator />
-          <MenuGroup>
-            <MenuGroupLabel>Workspace</MenuGroupLabel>
-            <MenuRadioGroup
-              value={chosenMode === "existing_worktree" ? (chosenWorktreePath ?? "") : chosenMode}
-              onValueChange={(value) => {
-                if (value === "root" || value === "worktree") {
-                  setWorkspaceMode(value);
-                  return;
-                }
-                setWorkspaceMode("existing_worktree");
-                setWorktreePath(value as string);
-              }}
-            >
-              <MenuRadioItem value="root" closeOnClick>
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <FolderIcon className="size-3" />
-                  {WORKSPACE_MODE_LABELS.root}
-                </span>
-              </MenuRadioItem>
-              <MenuRadioItem value="worktree" closeOnClick>
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <FolderGit2Icon className="size-3" />
-                  {WORKSPACE_MODE_LABELS.worktree}
-                </span>
-              </MenuRadioItem>
-              {worktrees.map((entry) => (
-                <MenuRadioItem key={entry.path} value={entry.path} closeOnClick>
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <FolderGitIcon className="size-3" />
-                    <MiddleTruncate value={entry.branch ?? entry.path} />
-                  </span>
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
-          </MenuGroup>
-        </MenuPopup>
-      </Menu>
-    );
     body = (
       <div className="flex flex-col gap-1.5">
         {replyBox(
@@ -562,21 +412,7 @@ export function DelegateDialog({
             onChange={setModel}
           />,
         )}
-        <div className="flex min-w-0 items-center gap-0.5 px-1.5">
-          {place}
-          {chosenMode === "worktree" && project ? (
-            <WorktreeBaseBranchPicker
-              key={project.id}
-              environmentId={environmentId}
-              cwd={project.workspaceRoot}
-              value={chosenBaseRef}
-              onValueChange={setBaseRef}
-              startFromOrigin={startFromOrigin}
-              onStartFromOriginChange={setStartFromOrigin}
-              compact
-            />
-          ) : null}
-        </div>
+        {picker}
       </div>
     );
   }
@@ -629,12 +465,14 @@ export function DelegateModelPicker({
   projectId,
   selection,
   triggerClassName,
+  disabled = false,
   onChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: string | null;
   readonly selection: ModelSelection | null;
   readonly triggerClassName?: string;
+  readonly disabled?: boolean;
   readonly onChange: (selection: ModelSelection) => void;
 }) {
   const settings = useEnvironmentSettings(environmentId);
@@ -660,8 +498,9 @@ export function DelegateModelPicker({
         model,
         modelOptions: selection?.options ?? [],
         allowPromptInjectedEffort: false,
-        onModelOptionsChange: (options) =>
-          onChange(createModelSelection(instanceId, model, options)),
+        onModelOptionsChange: (options) => {
+          if (!disabled) onChange(createModelSelection(instanceId, model, options));
+        },
       }
     : null;
   const effort = describeComposerEffort(traits, effortDisplay, "sm");
@@ -679,14 +518,16 @@ export function DelegateModelPicker({
         model,
       )}
       isComposerOwned={false}
+      disabled={disabled}
+      {...(disabled ? { open: false } : {})}
       popupAlign="end"
       {...(triggerClassName === undefined ? {} : { triggerClassName })}
       triggerSuffix={effort.suffix}
       triggerDetail={effort.detail}
       effortColumn={<ComposerEffortColumn traits={traits} />}
-      onInstanceModelChange={(nextInstanceId, nextModel) =>
-        onChange(createModelSelection(nextInstanceId, nextModel))
-      }
+      onInstanceModelChange={(nextInstanceId, nextModel) => {
+        if (!disabled) onChange(createModelSelection(nextInstanceId, nextModel));
+      }}
     />
   );
 }

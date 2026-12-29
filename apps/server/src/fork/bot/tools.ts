@@ -13,9 +13,6 @@ import {
 } from "@t3tools/fork-client/bots";
 import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  ChatAttachmentId,
-  ChatFileAttachment,
-  ChatImageAttachment,
   getProviderAttachmentLimitError,
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -32,15 +29,10 @@ import * as Mime from "effect/http/Mime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import {
-  attachmentFileExtension,
-  createPendingAttachmentId,
-  resolveAttachmentPath,
-} from "../../attachmentStore.ts";
+import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import type * as HtmlRender from "../../htmlRender/HtmlRender.ts";
 import { publishBotRender, workerRenderHints } from "./render.ts";
 import * as ServerConfig from "../../config.ts";
-import * as DocumentText from "../../provider/DocumentText.ts";
 
 import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
@@ -50,6 +42,7 @@ import { InboxRuntime } from "../inbox/InboxRuntime.ts";
 import { describeInboxError, settleFromDelegate } from "../inbox/operations.ts";
 import { BotOperationError, BotRejection, describeBotError } from "./errors.ts";
 import { requestMemory, writeMemoryInstructions } from "./memoryRuns.ts";
+import { isWorkerAttachment, stageAttachments, type AttachmentFile } from "./attachments.ts";
 import { BotRuntime } from "./BotRuntime.ts";
 import { enabledFor, helpFor, listInstances, RESERVED_COMMANDS } from "./connectors/registry.ts";
 import { textOf, toolError, type FlagSpec } from "./connectors/types.ts";
@@ -344,13 +337,6 @@ const threadText = (
   return Effect.succeed(textOf([flags.get(named[0]!)!], stdin));
 };
 
-type AttachmentFile = { readonly path: string } & (
-  | Omit<ChatImageAttachment, "id">
-  | Omit<ChatFileAttachment, "id">
-);
-
-const isWorkerAttachment = Schema.is(Schema.Union([ChatImageAttachment, ChatFileAttachment]));
-
 /** Checks the files `--attach` names before anything is sent or asked. */
 const attachmentFiles = Effect.fn("ForkBot.attachmentFiles")(function* (
   paths: ReadonlyArray<string>,
@@ -380,44 +366,6 @@ const attachmentFiles = Effect.fn("ForkBot.attachmentFiles")(function* (
   const limit = getProviderAttachmentLimitError(files);
   if (limit !== undefined) return yield* fail(limit);
   return files;
-});
-
-/**
- * Copies each file in as a pending upload, as a client upload leaves it, so the thread's own
- * send claims it like any composer attachment.
- */
-const stageAttachments = Effect.fn("ForkBot.stageAttachments")(function* (
-  files: ReadonlyArray<AttachmentFile>,
-) {
-  if (files.length === 0) return [];
-  const fileSystem = yield* FileSystem.FileSystem;
-  const documents = yield* DocumentText.DocumentText;
-  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
-  const staged: string[] = [];
-  return yield* Effect.forEach(files, ({ path, ...file }) =>
-    Effect.gen(function* () {
-      const attachment = {
-        ...file,
-        id: ChatAttachmentId.make(
-          createPendingAttachmentId(
-            file.type === "file" ? attachmentFileExtension(file.name) : undefined,
-          ),
-        ),
-      };
-      const target = resolveAttachmentPath({ attachmentsDir, attachment });
-      if (target === null) return yield* fail(`${file.name} cannot be attached.`);
-      yield* fileSystem.makeDirectory(NodePath.dirname(target), { recursive: true });
-      staged.push(target);
-      yield* fileSystem.copyFile(path, target);
-      yield* documents.ensure(target);
-      return attachment;
-    }).pipe(
-      Effect.catchTags({
-        PlatformError: (cause) =>
-          Effect.fail(new BotOperationError({ stage: "stage-attachment", cause })),
-      }),
-    ),
-  ).pipe(Effect.onError(() => AttachmentClaims.releaseClaimedAttachments(staged)));
 });
 
 const workerMessage = (...args: Parameters<typeof buildWorkerMessage>) => {
@@ -1372,7 +1320,10 @@ export const makeToolOperations = (
               yield* nowIso,
             );
           }
-          runtime.publish(botId, follow === "now" ? undefined : "profile");
+          runtime.publish(
+            botId,
+            follow === "now" || routineMessageId !== null ? undefined : "profile",
+          );
           return `Thread ${threadId} started in ${project.title}.${newItem === null ? "" : ` Opened item #${newItem.id}: ${newItem.title}.`} ${
             follow === "now"
               ? "It will wake you when it stops; meanwhile the chat shows the user its progress. End your turn now, with NO_REPLY unless you have more to tell them."
@@ -1569,6 +1520,7 @@ export const makeToolOperations = (
           sent.delivery,
           yield* nowIso,
         );
+        if (nextRoutineMessageId !== null) runtime.publish(botId);
       }
       if (fresh) return `Sent (${sent.delivery}), on a clean context.${forwarded.notice}`;
       const fill = yield* threadContext(owned.projectId, threadId);

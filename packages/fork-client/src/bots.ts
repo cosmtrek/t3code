@@ -1,5 +1,6 @@
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "@t3tools/contracts/orchestrationV2";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { ThreadLink } from "@t3tools/shared/threadLinks";
@@ -116,6 +117,45 @@ interface BotChatSource {
   readonly messageId: string;
 }
 
+export interface RoutineWorkerRef {
+  readonly threadId: string;
+  readonly runId: string | null;
+  readonly status: string;
+  readonly title: string | null;
+  readonly updatedAt: string;
+}
+
+export type ContinueInThreadScope = "message" | "recent";
+export type ContinueInThreadOwnership = "bot" | "standalone";
+
+export interface ContinueInThreadOptions {
+  readonly projects: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly workspaceRoot: string;
+    readonly defaultModel: ModelSelection | null;
+    readonly runtimeMode: RuntimeMode;
+  }>;
+  readonly defaultProjectId: string | null;
+  readonly defaultWorkspaceStrategy: { readonly type: "root" };
+}
+
+export interface ContinueInThreadRequest {
+  readonly botId: string;
+  readonly messageId: string;
+  readonly projectId: string;
+  readonly modelSelection?: ModelSelection | null;
+  readonly workspaceStrategy?: OrchestrationV2ThreadLaunchWorkspaceStrategy | null;
+  readonly scope?: ContinueInThreadScope;
+  readonly ownership?: ContinueInThreadOwnership;
+  readonly note?: string;
+}
+
+export interface ContinueInThreadResponse {
+  readonly threadId: string;
+  readonly projectId: string;
+}
+
 export type BotChatEvent =
   | {
       readonly kind: "turn-ended";
@@ -124,7 +164,11 @@ export type BotChatEvent =
       readonly detail?: string;
       readonly replied?: boolean;
     }
-  | { readonly kind: "routine" }
+  | {
+      readonly kind: "routine";
+      readonly routineId?: number;
+      readonly workers?: ReadonlyArray<RoutineWorkerRef>;
+    }
   | { readonly kind: "routine-quiet" }
   | (BotChatSource & {
       readonly kind: "handoff";
@@ -195,6 +239,18 @@ export interface BotChatView extends BotChatTail {
   readonly questions: ReadonlyArray<BotQuestion>;
 }
 
+export interface BotWorkspaceRoutine {
+  readonly id: number;
+  readonly title: string;
+  readonly prompt: string;
+  readonly schedule:
+    | { readonly type: "daily"; readonly time: string; readonly weekdays?: ReadonlyArray<number> }
+    | { readonly type: "every"; readonly minutes: number }
+    | { readonly type: "cron"; readonly expression: string };
+  readonly nextDueAt: string | null;
+  readonly recentWorkers?: ReadonlyArray<RoutineWorkerRef>;
+}
+
 export interface BotWorkspace {
   readonly bot: {
     readonly settings: BotSettings;
@@ -228,16 +284,7 @@ export interface BotWorkspace {
     /** Compatibility field for clients connected to servers with handback. */
     readonly takenOver: boolean;
   }>;
-  readonly routines: ReadonlyArray<{
-    readonly id: number;
-    readonly title: string;
-    readonly prompt: string;
-    readonly schedule:
-      | { readonly type: "daily"; readonly time: string; readonly weekdays?: ReadonlyArray<number> }
-      | { readonly type: "every"; readonly minutes: number }
-      | { readonly type: "cron"; readonly expression: string };
-    readonly nextDueAt: string | null;
-  }>;
+  readonly routines: ReadonlyArray<BotWorkspaceRoutine>;
   readonly memory: {
     readonly path: string;
     readonly fileCount: number;
@@ -966,6 +1013,8 @@ export type BotChatRow =
       readonly end: string;
       readonly count: number;
       readonly reports: ReadonlyArray<BotChatMessage>;
+      readonly routineId?: number;
+      readonly workers?: ReadonlyArray<RoutineWorkerRef>;
     }
   | {
       readonly kind: "failure";
@@ -1029,6 +1078,17 @@ function botTurnEnding(
           : message.text,
     ...(event?.detail === undefined ? {} : { detail: event.detail }),
   };
+}
+
+export function mergeRoutineWorkers(workers: ReadonlyArray<RoutineWorkerRef>) {
+  const latest = new Map<string, RoutineWorkerRef>();
+  for (const worker of workers) {
+    const existing = latest.get(worker.threadId);
+    if (existing === undefined || worker.updatedAt >= existing.updatedAt) {
+      latest.set(worker.threadId, worker);
+    }
+  }
+  return [...latest.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 }
 
 export function groupBotChat(
@@ -1171,6 +1231,8 @@ export function groupBotChat(
         }
       }
       const title = routine[1]!;
+      const routineId = event?.kind === "routine" ? event.routineId : undefined;
+      const workers = event?.kind === "routine" ? event.workers : undefined;
       const manual = routine[2] === "run by hand";
       const previous = rows.at(-1);
       if (
@@ -1178,6 +1240,7 @@ export function groupBotChat(
         previous?.kind === "routine" &&
         previous.quiet &&
         previous.title === title &&
+        previous.routineId === routineId &&
         previous.manual === manual
       ) {
         rows[rows.length - 1] = {
@@ -1185,6 +1248,9 @@ export function groupBotChat(
           id: groupKey === "last" ? message.id : previous.id,
           end: message.createdAt,
           count: previous.count + 1,
+          ...(workers === undefined
+            ? {}
+            : { workers: mergeRoutineWorkers([...(previous.workers ?? []), ...workers]) }),
         };
       } else {
         rows.push({
@@ -1197,6 +1263,8 @@ export function groupBotChat(
           end: message.createdAt,
           count: 1,
           reports,
+          ...(routineId === undefined ? {} : { routineId }),
+          ...(workers === undefined ? {} : { workers }),
         });
       }
       continue;

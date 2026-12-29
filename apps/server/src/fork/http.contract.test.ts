@@ -32,6 +32,7 @@ import * as Hub from "./channels/hub.ts";
 import * as Config from "./channels/config.ts";
 import * as Artifacts from "./inbox/artifacts.ts";
 import * as InboxRuntime from "./inbox/InboxRuntime.ts";
+import * as InboxStore from "./inbox/store.ts";
 import * as BotFiles from "./bot/BotFiles.ts";
 import * as BotRuntime from "./bot/BotRuntime.ts";
 import * as BotStore from "./bot/store.ts";
@@ -60,6 +61,7 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
   allowed: ReadonlyArray<AuthEnvironmentScope> = scopes,
   seedBot = false,
   forgeLayer?: Layer.Layer<ForgeHub>,
+  answered = false,
 ) {
   const inboxListeners = new Set<(event: Hub.HubEvent) => void>();
   const botListeners = new Set<(event: BotRuntime.BotEvent) => void>();
@@ -83,7 +85,7 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
       const hub = yield* Hub.ChannelHub;
       return {
         hub,
-        store: {} as InboxRuntime.InboxRuntime["Service"]["store"],
+        store: yield* InboxStore.make(":memory:").pipe(Effect.orDie),
         channelsDir: "/fixture",
         itemsDir: "/fixture/items",
         subscribe: (listener: (event: Hub.HubEvent) => void) =>
@@ -95,7 +97,7 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
           }),
       };
     }),
-  ).pipe(Layer.provide(hubLayer));
+  ).pipe(Layer.provide(Layer.merge(hubLayer, NodeServices.layer)));
   const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "t3-fork-http-contract-" });
   const dependencies = Layer.mergeAll(
     inboxLayer,
@@ -125,6 +127,7 @@ const fixture = Effect.fn("Test.forkHttp")(function* (
             botId: "bot",
             role: "user",
             text: "Hello",
+            ...(answered ? { turnRunId: "answered" } : {}),
             createdAt: "2026-11-29T00:00:00.000Z",
           });
         }
@@ -574,12 +577,43 @@ describe("fork HTTP contract", () => {
         ["/bots/reorder", "POST"],
         ["/bots/bot?botId=bot&view=chat", "GET"],
         ["/bots/profile?botId=bot", "GET"],
+        ["/bots/continue-options?botId=bot&messageId=message", "GET"],
+        ["/bots/continue-in-thread", "POST"],
+        ["/thread-origin?threadId=unknown", "GET"],
         ["/inbox/events", "GET"],
       ] as const) {
         const response = yield* h.request(path, { method });
         expect(response.status).toBe(403);
       }
     }).pipe(Effect.scoped),
+  );
+  it.effect(
+    "exposes continuation options and provenance to readers and requires operate to launch",
+    () =>
+      Effect.gen(function* () {
+        const reader = yield* fixture([AuthOrchestrationReadScope], true, undefined, true);
+        const options = yield* reader.request("/bots/continue-options?botId=bot&messageId=message");
+        expect(options.status).toBe(200);
+        expect(yield* Effect.promise(() => options.json())).toMatchObject({ projects: [] });
+        const launch = yield* reader.json("/bots/continue-in-thread", {
+          botId: "bot",
+          messageId: "message",
+          projectId: "project",
+        });
+        expect(launch.status).toBe(403);
+        const origin = yield* reader.request("/thread-origin?threadId=unknown");
+        expect(origin.status).toBe(200);
+        expect(yield* Effect.promise(() => origin.json())).toEqual({ origin: null });
+        expect((yield* reader.request("/thread-origin?threadId=")).status).toBe(400);
+
+        const operator = yield* fixture(scopes, true);
+        const invalid = yield* operator.json("/bots/continue-in-thread", {
+          botId: "bot",
+          messageId: "missing",
+          projectId: "project",
+        });
+        expect(invalid.status).toBe(404);
+      }).pipe(Effect.scoped),
   );
   it.effect("gates Forge administration separately from its client descriptors", () =>
     Effect.gen(function* () {

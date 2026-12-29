@@ -7,8 +7,13 @@ import * as NodeSqlite from "node:sqlite";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import type { BotChatEvent, ReorderBotsInput } from "@t3tools/fork-client/bots";
-import type { BotHtmlRenderReference } from "@t3tools/fork-client/bots";
+import type {
+  BotChatEvent,
+  BotHtmlRenderReference,
+  ReorderBotsInput,
+  RoutineWorkerRef,
+} from "@t3tools/fork-client/bots";
+import type { ThreadOrigin } from "@t3tools/fork-client/thread-origin";
 
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -17,7 +22,10 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { BotRejection } from "./errors.ts";
 import type { PacketSections } from "./packet.ts";
+
+const isBotRejection = Schema.is(BotRejection);
 
 export interface Bot {
   readonly id: string;
@@ -318,7 +326,14 @@ export interface QueuedEvent {
   /** Starts a turn on its own; otherwise it waits for one that something else starts. */
   readonly wakes: boolean;
   readonly routineMessageId: string | null;
+  readonly routineId: number | null;
+  readonly passiveRoutineId?: number | null;
   readonly createdAt: string;
+}
+
+interface RoutineFiring {
+  readonly chat: NewChatMessage;
+  readonly routineId: number;
 }
 
 /** Forward-only; each entry moves `user_version` up by one. */
@@ -598,6 +613,8 @@ const MIGRATIONS: ReadonlyArray<string> = [
   CREATE INDEX bot_renders_bot ON bot_renders (bot_id);`,
   `ALTER TABLE bots ADD COLUMN stale_noticed_day TEXT;
    UPDATE bots SET stale_noticed_day = last_turn_day;`,
+  `ALTER TABLE queue ADD COLUMN for_routine INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE queue ADD COLUMN passive_routine_id INTEGER;`,
 ];
 
 /** Turns that may fail holding one event before it is dropped, so a poison event cannot loop. */
@@ -785,8 +802,27 @@ const toQueued = (row: Row): QueuedEvent => ({
   text: text(row, "text"),
   wakes: Number(row.wakes) === 1,
   routineMessageId: nullableText(row, "routine_message_id"),
+  routineId: row.routine_id === null ? null : Number(row.routine_id),
+  ...(row.for_routine === 1
+    ? { passiveRoutineId: row.passive_routine_id === null ? null : Number(row.passive_routine_id) }
+    : {}),
   createdAt: text(row, "created_at"),
 });
+
+const currentWorkerRef = (
+  thread: OwnedThread,
+  acceptedRunId: string | null = null,
+): RoutineWorkerRef => {
+  const key = thread.lastRunKey;
+  const latestRunId = key === null ? null : key.slice(0, key.lastIndexOf(":"));
+  return {
+    threadId: thread.threadId,
+    runId: acceptedRunId ?? latestRunId,
+    status: acceptedRunId !== null && acceptedRunId !== latestRunId ? "queued" : thread.status,
+    title: null,
+    updatedAt: thread.createdAt,
+  };
+};
 
 /** Per conversation: mentions of the user already given to a bot, and one waiting its delay. */
 export interface MentionMark {
@@ -921,6 +957,12 @@ export class BotStore extends Context.Service<
       botId: string,
       messageId: string,
     ) => Effect.Effect<boolean, BotStoreError>;
+    readonly conversationThroughMessage: (
+      ...args: Parameters<BotDatabase["conversationThroughMessage"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["conversationThroughMessage"]>, BotStoreError>;
+    readonly routineReports: (
+      ...args: Parameters<BotDatabase["routineReports"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["routineReports"]>, BotStoreError>;
     readonly recentConversation: (
       ...args: Parameters<BotDatabase["recentConversation"]>
     ) => Effect.Effect<ReturnType<BotDatabase["recentConversation"]>, BotStoreError>;
@@ -1029,6 +1071,9 @@ export class BotStore extends Context.Service<
     readonly clearLegacyMemory: (
       ...args: Parameters<BotDatabase["clearLegacyMemory"]>
     ) => Effect.Effect<ReturnType<BotDatabase["clearLegacyMemory"]>, BotStoreError>;
+    readonly listRoutineWorkerCandidates: (
+      ...args: Parameters<BotDatabase["listRoutineWorkerCandidates"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["listRoutineWorkerCandidates"]>, BotStoreError>;
     readonly listRoutines: (
       ...args: Parameters<BotDatabase["listRoutines"]>
     ) => Effect.Effect<ReturnType<BotDatabase["listRoutines"]>, BotStoreError>;
@@ -1044,6 +1089,9 @@ export class BotStore extends Context.Service<
     readonly listThreads: (
       ...args: Parameters<BotDatabase["listThreads"]>
     ) => Effect.Effect<ReturnType<BotDatabase["listThreads"]>, BotStoreError>;
+    readonly findOriginByThreadId: (
+      ...args: Parameters<BotDatabase["findOriginByThreadId"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["findOriginByThreadId"]>, BotStoreError>;
     readonly getThread: (
       ...args: Parameters<BotDatabase["getThread"]>
     ) => Effect.Effect<ReturnType<BotDatabase["getThread"]>, BotStoreError>;
@@ -1067,10 +1115,13 @@ export class BotStore extends Context.Service<
     ) => Effect.Effect<ReturnType<BotDatabase["recordForwardedUserWords"]>, BotStoreError>;
     readonly addThread: (
       ...args: Parameters<BotDatabase["addThread"]>
-    ) => Effect.Effect<ReturnType<BotDatabase["addThread"]>, BotStoreError>;
+    ) => Effect.Effect<ReturnType<BotDatabase["addThread"]>, BotStoreError | BotRejection>;
     readonly removeThread: (
       ...args: Parameters<BotDatabase["removeThread"]>
     ) => Effect.Effect<ReturnType<BotDatabase["removeThread"]>, BotStoreError>;
+    readonly enqueueDueRoutine: (
+      ...args: Parameters<BotDatabase["enqueueDueRoutine"]>
+    ) => Effect.Effect<ReturnType<BotDatabase["enqueueDueRoutine"]>, BotStoreError>;
     readonly enqueue: (
       ...args: Parameters<BotDatabase["enqueue"]>
     ) => Effect.Effect<ReturnType<BotDatabase["enqueue"]>, BotStoreError>;
@@ -1656,6 +1707,62 @@ class BotDatabase {
       .toReversed();
   }
 
+  private projectChatRow(row: Row) {
+    const message = { ...toChat(row), seq: Number(row.seq) };
+    if (message.event?.kind !== "routine") return message;
+
+    const accepted = this.db
+      .prepare(
+        `SELECT w.*, r.run_id AS accepted_run_id
+         FROM thread_routine_runs r JOIN threads w ON w.thread_id = r.thread_id
+         WHERE r.routine_message_id = ? AND w.bot_id = ? AND w.routine_id IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM thread_reported_runs reported
+             WHERE reported.thread_id = r.thread_id AND reported.run_id = r.run_id
+           )
+         ORDER BY r.rowid`,
+      )
+      .all(message.id, message.botId);
+    const current = this.db
+      .prepare(
+        `SELECT w.* FROM threads w WHERE w.bot_id = ? AND w.routine_message_id = ?
+           AND w.routine_id IS NOT NULL AND w.status NOT IN (${ENDED_SQL})
+           AND EXISTS (
+             SELECT 1 FROM thread_routine_messages m WHERE m.thread_id = w.thread_id AND m.firing = ?
+           )`,
+      )
+      .all(message.botId, message.id, message.seq);
+    const held = this.db
+      .prepare(
+        `SELECT * FROM threads WHERE bot_id = ? AND held_routine_firing = ?
+           AND held_source_run_id IS NOT NULL`,
+      )
+      .all(message.botId, message.seq);
+    const workers = new Map(message.event.workers?.map((worker) => [worker.threadId, worker]));
+    for (const row of current) {
+      const worker = currentWorkerRef(toThread(row));
+      if (!workers.has(worker.threadId)) workers.set(worker.threadId, worker);
+    }
+    for (const row of held) {
+      const worker = {
+        ...currentWorkerRef(toThread(row), text(row, "held_source_run_id")),
+        status: "running",
+      };
+      if (workers.get(worker.threadId)?.runId !== worker.runId) {
+        workers.set(worker.threadId, worker);
+      }
+    }
+    for (const row of accepted) {
+      const worker = currentWorkerRef(toThread(row), text(row, "accepted_run_id"));
+      if (workers.get(worker.threadId)?.runId !== worker.runId) {
+        workers.set(worker.threadId, worker);
+      }
+    }
+    return workers.size === 0
+      ? message
+      : { ...message, event: { ...message.event, workers: [...workers.values()] } };
+  }
+
   chatPage(botId: string, limit: number, beforeSeq?: number) {
     const at = beforeSeq === undefined ? "" : "AND c.seq < ?";
     const rows = this.db
@@ -1669,7 +1776,7 @@ class BotDatabase {
     const hasOlder = rows.length > limit;
     const chat = rows
       .slice(0, limit)
-      .map((row) => ({ ...toChat(row), seq: Number(row.seq) }))
+      .map((row) => this.projectChatRow(row))
       .reverse();
     return { chat, hasOlder, beforeSeq: hasOlder ? (chat[0]?.seq ?? null) : null };
   }
@@ -1687,7 +1794,7 @@ class BotDatabase {
       return { chat: [], hasOlder: false, beforeSeq: null, targetMessage: null };
     }
     const targetSeq = Number(target.seq);
-    const targetMessage = { ...toChat(target), seq: targetSeq };
+    const targetMessage = this.projectChatRow(target);
     const startSeq = Math.max(1, targetSeq - 5);
     const upperBound = beforeSeq ?? Number.MAX_SAFE_INTEGER;
     const rows = this.db
@@ -1698,7 +1805,7 @@ class BotDatabase {
          FROM chat c WHERE c.bot_id = ? AND c.seq >= ? AND c.seq < ? ORDER BY c.seq ASC LIMIT ?`,
       )
       .all(botId, startSeq, upperBound, limit) as Row[];
-    const chat = rows.map((row) => ({ ...toChat(row), seq: Number(row.seq) }));
+    const chat = rows.map((row) => this.projectChatRow(row));
     const firstSeq = chat[0]?.seq ?? targetSeq;
     const olderRow = this.db
       .prepare("SELECT 1 FROM chat WHERE bot_id = ? AND seq < ? LIMIT 1")
@@ -1710,6 +1817,36 @@ class BotDatabase {
       beforeSeq: hasOlder ? firstSeq : null,
       targetMessage,
     };
+  }
+
+  conversationThroughMessage(botId: string, messageId: string, limit: number) {
+    const anchor = this.db
+      .prepare("SELECT * FROM chat WHERE bot_id = ? AND id = ?")
+      .get(botId, messageId);
+    if (anchor === undefined) return null;
+    const previous =
+      limit === 0
+        ? []
+        : this.db
+            .prepare(
+              `SELECT * FROM chat WHERE bot_id = ? AND seq < ?
+               AND (role = 'bot' OR (role = 'user' AND turn_run_id IS NOT NULL))
+               ORDER BY seq DESC LIMIT ?`,
+            )
+            .all(botId, Number(anchor.seq), limit)
+            .map(toChat)
+            .reverse();
+    return { target: toChat(anchor), previous };
+  }
+
+  routineReports(botId: string, routineMessageId: string): ReadonlyArray<ChatMessage> {
+    return this.db
+      .prepare(
+        `SELECT * FROM chat WHERE bot_id = ? AND routine_message_id = ? AND routine_message_id != '' AND role = 'bot'
+         ORDER BY seq`,
+      )
+      .all(botId, routineMessageId)
+      .map(toChat);
   }
 
   cancelWaitingMessage(botId: string, messageId: string): boolean {
@@ -2277,7 +2414,80 @@ class BotDatabase {
     );
   }
 
+  listRoutineWorkerCandidates(botId: string) {
+    const recorded = this.db
+      .prepare(
+        `WITH deduped AS (
+           SELECT json_extract(c.event, '$.routineId') AS routine_id, w.value AS worker,
+             json_extract(w.value, '$.updatedAt') AS updated_at, c.seq,
+             row_number() OVER (
+               PARTITION BY json_extract(c.event, '$.routineId'), json_extract(w.value, '$.threadId')
+               ORDER BY json_extract(w.value, '$.updatedAt') DESC, c.seq DESC
+             ) AS recency
+           FROM chat c JOIN json_each(c.event, '$.workers') w
+           WHERE c.bot_id = ? AND json_extract(c.event, '$.kind') = 'routine'
+             AND json_extract(c.event, '$.routineId') IS NOT NULL
+         ),
+         bounded AS (
+           SELECT routine_id, worker,
+             row_number() OVER (
+               PARTITION BY routine_id
+               ORDER BY updated_at DESC, seq DESC
+             ) AS routine_rank
+           FROM deduped WHERE recency = 1
+         )
+         SELECT routine_id, worker FROM bounded WHERE routine_rank <= 20`,
+      )
+      .all(botId);
+    const candidates = new Map<
+      string,
+      { routineId: number; worker: RoutineWorkerRef; current: RoutineWorkerRef | null }
+    >();
+    for (const row of recorded) {
+      const routineId = Number(row.routine_id);
+      const worker = JSON.parse(text(row, "worker")) as RoutineWorkerRef;
+      candidates.set(`${routineId}:${worker.threadId}`, { routineId, worker, current: null });
+    }
+    for (const thread of this.listThreads(botId)) {
+      if (thread.routineId === null) continue;
+      const key = `${thread.routineId}:${thread.threadId}`;
+      const current = currentWorkerRef(thread);
+      candidates.set(key, {
+        routineId: thread.routineId,
+        worker: candidates.get(key)?.worker ?? current,
+        current,
+      });
+    }
+    return [...candidates.values()].sort((left, right) =>
+      right.worker.updatedAt.localeCompare(left.worker.updatedAt),
+    );
+  }
+
   // Threads a bot owns
+
+  findOriginByThreadId(threadId: string): Extract<ThreadOrigin, { kind: "bot" }> | null {
+    const row = this.db
+      .prepare(
+        `SELECT b.id AS bot_id, b.name AS bot_name, w.routine_id, r.title AS routine_title,
+           w.item_id, i.title AS item_title
+         FROM threads w
+         JOIN bots b ON b.id = w.bot_id
+         LEFT JOIN routines r ON r.id = w.routine_id AND r.bot_id = b.id
+         LEFT JOIN items i ON i.id = w.item_id AND i.bot_id = b.id
+         WHERE w.thread_id = ? AND w.thread_id IS NOT b.work_thread_id AND w.thread_id IS NOT b.memory_thread_id`,
+      )
+      .get(threadId);
+    if (row === undefined) return null;
+    return {
+      kind: "bot",
+      botId: text(row, "bot_id"),
+      botName: text(row, "bot_name"),
+      routineId: row.routine_id === null ? null : Number(row.routine_id),
+      routineTitle: nullableText(row, "routine_title"),
+      itemId: row.item_id === null ? null : Number(row.item_id),
+      itemTitle: nullableText(row, "item_title"),
+    };
+  }
 
   listThreads(botId?: string): ReadonlyArray<OwnedThread> {
     return (
@@ -2453,13 +2663,21 @@ class BotDatabase {
     threadId: string,
     runId: string,
     releasedHeldRunId: string | null,
+    attribution?: {
+      readonly botId: string;
+      readonly firing: number;
+      readonly worker: RoutineWorkerRef;
+    },
   ): boolean {
     return this.transaction(() => {
       const insert = this.db.prepare(
         "INSERT OR IGNORE INTO thread_reported_runs (thread_id, run_id) VALUES (?, ?)",
       );
-      const changed = Number(insert.run(threadId, runId).changes) !== 0;
-      if (changed && releasedHeldRunId !== null) {
+      if (Number(insert.run(threadId, runId).changes) === 0) return false;
+      if (attribution !== undefined) {
+        this.recordFiringWorker(attribution.botId, attribution.firing, attribution.worker);
+      }
+      if (releasedHeldRunId !== null) {
         insert.run(threadId, releasedHeldRunId);
         this.db
           .prepare(
@@ -2468,8 +2686,27 @@ class BotDatabase {
           )
           .run(threadId, releasedHeldRunId);
       }
-      return changed;
+      return true;
     });
+  }
+
+  private recordFiringWorker(botId: string, seq: number, worker: RoutineWorkerRef) {
+    const row = this.db
+      .prepare(
+        `SELECT event FROM chat WHERE bot_id = ? AND seq = ? AND json_extract(event, '$.kind') = 'routine'`,
+      )
+      .get(botId, seq);
+    if (row === undefined) return;
+    const event = JSON.parse(text(row, "event")) as Extract<BotChatEvent, { kind: "routine" }>;
+    const workers = new Map(event.workers?.map((entry) => [entry.threadId, entry]));
+    const existing = workers.get(worker.threadId);
+    if (existing !== undefined && existing.updatedAt > worker.updatedAt) return;
+    workers.set(worker.threadId, worker);
+    this.db
+      .prepare(
+        `UPDATE chat SET event = ? WHERE bot_id = ? AND seq = ? AND json_extract(event, '$.kind') = 'routine'`,
+      )
+      .run(JSON.stringify({ ...event, workers: [...workers.values()] }), botId, seq);
   }
 
   workerRunWasReported(threadId: string, runId: string): boolean {
@@ -2622,6 +2859,9 @@ class BotDatabase {
     newItemTitle?: string,
   ) {
     return this.transaction(() => {
+      if (this.db.prepare("SELECT 1 FROM bots WHERE id = ?").get(thread.botId) === undefined) {
+        throw new BotRejection({ code: "not_found", message: "That bot does not exist." });
+      }
       const newItem =
         newItemTitle === undefined
           ? null
@@ -2675,44 +2915,75 @@ class BotDatabase {
 
   // Queue
 
+  private insertQueuedEvent(
+    botId: string,
+    value: string,
+    wakes: boolean,
+    at: string,
+    routine?: RoutineFiring | { readonly messageId: string; readonly routineId: number },
+    passiveRoutineId?: number | null,
+  ) {
+    const firing = routine !== undefined && "chat" in routine;
+    if (firing) {
+      const event = routine.chat.event;
+      this.addChat({
+        ...routine.chat,
+        botId,
+        ...(event?.kind === "routine" ? { event: { ...event, routineId: routine.routineId } } : {}),
+      });
+    }
+    this.db
+      .prepare(
+        `INSERT INTO queue (
+           bot_id, text, wakes, originally_wakes, is_routine_trigger, created_at,
+           routine_message_id, routine_id, for_routine, passive_routine_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        botId,
+        value,
+        wakes ? 1 : 0,
+        wakes ? 1 : 0,
+        firing ? 1 : 0,
+        at,
+        routine === undefined ? null : firing ? routine.chat.id : routine.messageId,
+        routine?.routineId ?? null,
+        passiveRoutineId === undefined ? 0 : 1,
+        passiveRoutineId ?? null,
+      );
+  }
+
   enqueue(
     botId: string,
     value: string,
     wakes: boolean,
     at: string,
-    routine?:
-      | { readonly chat: NewChatMessage; readonly routineId: number }
-      | { readonly messageId: string; readonly routineId: number },
+    routine?: RoutineFiring | { readonly messageId: string; readonly routineId: number },
+    passiveRoutineId?: number | null,
   ) {
-    const insert = (
-      routineMessageId: string | null,
-      routineId: number | null,
-      isRoutineTrigger: boolean,
-    ) =>
-      this.db
+    const insert = () => this.insertQueuedEvent(botId, value, wakes, at, routine, passiveRoutineId);
+    if (routine !== undefined && "chat" in routine) this.transaction(insert);
+    else insert();
+  }
+
+  enqueueDueRoutine(
+    botId: string,
+    value: string,
+    at: string,
+    firing: RoutineFiring,
+    expectedNextDueAt: string,
+    nextDueAt: string | null,
+  ): boolean {
+    return this.transaction(() => {
+      const updated = this.db
         .prepare(
-          "INSERT INTO queue (bot_id, text, wakes, originally_wakes, is_routine_trigger, created_at, routine_message_id, routine_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "UPDATE routines SET next_due_at = ? WHERE bot_id = ? AND id = ? AND next_due_at = ?",
         )
-        .run(
-          botId,
-          value,
-          wakes ? 1 : 0,
-          wakes ? 1 : 0,
-          isRoutineTrigger ? 1 : 0,
-          at,
-          routineMessageId,
-          routineId,
-        );
-    if (routine !== undefined && "chat" in routine) {
-      this.transaction(() => {
-        this.addChat(routine.chat);
-        insert(routine.chat.id, routine.routineId, true);
-      });
-    } else if (routine !== undefined) {
-      insert(routine.messageId, routine.routineId, false);
-    } else {
-      insert(null, null, false);
-    }
+        .run(nextDueAt, botId, firing.routineId, expectedNextDueAt);
+      if (Number(updated.changes) !== 1) return false;
+      this.insertQueuedEvent(botId, value, true, at, firing);
+      return true;
+    });
   }
 
   queued(botId: string): ReadonlyArray<QueuedEvent> {
@@ -3128,6 +3399,22 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
             new BotStoreError({ operation: "cancelWaitingMessage", path: filePath, cause }),
         }),
     ),
+    conversationThroughMessage: Effect.fn("BotStore.conversationThroughMessage")(
+      (...args: Parameters<BotDatabase["conversationThroughMessage"]>) =>
+        Effect.try({
+          try: () => database.conversationThroughMessage(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "conversationThroughMessage", path: filePath, cause }),
+        }),
+    ),
+    routineReports: Effect.fn("BotStore.routineReports")(
+      (...args: Parameters<BotDatabase["routineReports"]>) =>
+        Effect.try({
+          try: () => database.routineReports(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "routineReports", path: filePath, cause }),
+        }),
+    ),
     recentConversation: Effect.fn("BotStore.recentConversation")(
       (...args: Parameters<BotDatabase["recentConversation"]>) =>
         Effect.try({
@@ -3389,6 +3676,14 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
             new BotStoreError({ operation: "clearLegacyMemory", path: filePath, cause }),
         }),
     ),
+    listRoutineWorkerCandidates: Effect.fn("BotStore.listRoutineWorkerCandidates")(
+      (...args: Parameters<BotDatabase["listRoutineWorkerCandidates"]>) =>
+        Effect.try({
+          try: () => database.listRoutineWorkerCandidates(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "listRoutineWorkerCandidates", path: filePath, cause }),
+        }),
+    ),
     listRoutines: Effect.fn("BotStore.listRoutines")(
       (...args: Parameters<BotDatabase["listRoutines"]>) =>
         Effect.try({
@@ -3423,6 +3718,14 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
         Effect.try({
           try: () => database.listThreads(...args),
           catch: (cause) => new BotStoreError({ operation: "listThreads", path: filePath, cause }),
+        }),
+    ),
+    findOriginByThreadId: Effect.fn("BotStore.findOriginByThreadId")(
+      (...args: Parameters<BotDatabase["findOriginByThreadId"]>) =>
+        Effect.try({
+          try: () => database.findOriginByThreadId(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "findOriginByThreadId", path: filePath, cause }),
         }),
     ),
     getThread: Effect.fn("BotStore.getThread")((...args: Parameters<BotDatabase["getThread"]>) =>
@@ -3481,7 +3784,10 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
     addThread: Effect.fn("BotStore.addThread")((...args: Parameters<BotDatabase["addThread"]>) =>
       Effect.try({
         try: () => database.addThread(...args),
-        catch: (cause) => new BotStoreError({ operation: "addThread", path: filePath, cause }),
+        catch: (cause) =>
+          isBotRejection(cause)
+            ? cause
+            : new BotStoreError({ operation: "addThread", path: filePath, cause }),
       }),
     ),
     removeThread: Effect.fn("BotStore.removeThread")(
@@ -3489,6 +3795,14 @@ export const make = Effect.fn("BotStore.make")(function* (filePath: string) {
         Effect.try({
           try: () => database.removeThread(...args),
           catch: (cause) => new BotStoreError({ operation: "removeThread", path: filePath, cause }),
+        }),
+    ),
+    enqueueDueRoutine: Effect.fn("BotStore.enqueueDueRoutine")(
+      (...args: Parameters<BotDatabase["enqueueDueRoutine"]>) =>
+        Effect.try({
+          try: () => database.enqueueDueRoutine(...args),
+          catch: (cause) =>
+            new BotStoreError({ operation: "enqueueDueRoutine", path: filePath, cause }),
         }),
     ),
     enqueue: Effect.fn("BotStore.enqueue")((...args: Parameters<BotDatabase["enqueue"]>) =>

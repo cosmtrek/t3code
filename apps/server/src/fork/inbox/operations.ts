@@ -5,20 +5,16 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
-import {
+import type {
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  type OrchestrationV2ThreadShell,
+  OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
-import { isProviderAvailable } from "@t3tools/contracts/server";
 import {
   agentDraftReply,
   mentionablePeople,
   mentionsIn as replyMentions,
 } from "@t3tools/fork-client/inbox-draft";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -31,12 +27,9 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-import { resolveRuntimeMode } from "../../mcp/delegatedTaskModes.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake.ts";
-import * as Project from "../../project/ProjectService.ts";
-import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
-import * as ServerSettings from "../../serverSettings.ts";
+import { activeProjects, projectDefaults, resolveLaunchChoices } from "../threadLaunchDefaults.ts";
 import { BotRuntime } from "../bot/BotRuntime.ts";
 import type { BotStoreError, ItemStatus } from "../bot/store.ts";
 import type { ChannelConfigEntry } from "../channels/config.ts";
@@ -189,10 +182,6 @@ const idsIn = (answer: unknown, key: string): ReadonlySet<string> => {
     typeof answer === "object" && answer !== null ? Reflect.get(answer, key) : undefined;
   return new Set(Array.isArray(value) ? value.filter((id) => typeof id === "string") : []);
 };
-const decodeModelSelection = Schema.decodeUnknownEffect(ModelSelection);
-const decodeWorkspaceStrategy = Schema.decodeUnknownEffect(
-  OrchestrationV2ThreadLaunchWorkspaceStrategy,
-);
 type WorkspaceStrategy = OrchestrationV2ThreadLaunchWorkspaceStrategy;
 
 const enc = encodeURIComponent;
@@ -230,19 +219,13 @@ function matchProjectPaths(
   });
 }
 
-const activeProjects = Effect.gen(function* () {
-  const projects = yield* Project.ProjectService;
-  const shells = yield* projects.listShells().pipe(Effect.orElseSucceed(() => []));
-  return shells.filter((shell) => !shell.archivedAt);
-});
-
 export interface ChannelListEntry extends ChannelView {
   readonly projectMatches: ReadonlyArray<ProjectPathMatch>;
 }
 
 /** The one shape the settings page gets a channel in, from the list and from a test alike. */
 const channelEntry = Effect.fn("ForkChannels.entry")(function* (view: ChannelView) {
-  const projects = yield* activeProjects;
+  const projects = yield* activeProjects();
   return {
     ...view,
     projectMatches: matchProjectPaths(view.config?.defaultProjectPaths ?? [], projects),
@@ -1337,47 +1320,6 @@ const markAllRead = Effect.fn("ForkInbox.markAllRead")(function* (body: unknown)
   return { ok: true };
 });
 
-type Providers = Effect.Success<ProviderRegistry.ProviderRegistry["Service"]["getProviders"]>;
-
-/** With no default set, a new thread takes the first ready provider's default model. */
-export function firstProviderDefault(providers: Providers): ModelSelection | null {
-  const provider = providers.find(
-    (candidate) =>
-      candidate.enabled &&
-      candidate.installed &&
-      isProviderAvailable(candidate) &&
-      candidate.models.length > 0,
-  );
-  if (!provider) return null;
-  const model =
-    provider.models.find((candidate) => candidate.isDefault && !candidate.isCustom) ??
-    provider.models.find((candidate) => !candidate.isCustom) ??
-    provider.models[0]!;
-  return { instanceId: provider.instanceId, model: model.slug };
-}
-
-const projectDefaults = Effect.fn("ForkInbox.projectDefaults")(function* (
-  project: OrchestrationProjectShell,
-) {
-  const settings = yield* ServerSettings.ServerSettingsService.pipe(
-    Effect.flatMap((service) => service.getSettings),
-  );
-  const providers = yield* ProviderRegistry.ProviderRegistry.pipe(
-    Effect.flatMap((registry) => registry.getProviders),
-  );
-  const resolved = resolveProjectSettings(settings, project.id, project).settings;
-  const selection =
-    resolveNewThreadModelSelection({
-      defaultSelection: resolved.defaultModelSelection,
-      fallbackSelection: resolved.fallbackModelSelection,
-      providers,
-      settings: resolved,
-      projectId: project.id,
-      now: DateTime.toEpochMillis(yield* DateTime.now),
-    }).selection ?? firstProviderDefault(providers);
-  return { selection, runtimeMode: resolved.defaultRuntimeMode, providers };
-});
-
 const AnchorInput = Schema.Struct({
   channelId: Schema.String,
   conversationId: Schema.String,
@@ -1394,7 +1336,7 @@ const delegateOptions = Effect.fn("ForkInbox.delegateOptions")(function* (query:
   const runtime = yield* InboxRuntime;
   const channel = yield* channelOrMissing(key.channelId);
   const delegationId = delegationIdFor(key);
-  const projects = yield* activeProjects;
+  const projects = yield* activeProjects();
   const matches = matchProjectPaths(channel.config?.defaultProjectPaths ?? [], projects);
   const defaults = yield* Effect.forEach(projects, (project) =>
     projectDefaults(project).pipe(
@@ -1781,7 +1723,7 @@ const delegate = Effect.fn("ForkInbox.delegate")(function* (body: unknown) {
         message: "The channel has none of these messages any more.",
       });
     }
-    const projects = yield* activeProjects;
+    const projects = yield* activeProjects();
     const project = projects.find((candidate) => candidate.id === input.projectId);
     if (!project) return yield* badRequest("Choose a project in this environment.", "projectId");
     const defaults = yield* projectDefaults(project).pipe(
@@ -1789,40 +1731,12 @@ const delegate = Effect.fn("ForkInbox.delegate")(function* (body: unknown) {
         (cause) => new InboxOperationError({ stage: "resolve-project-defaults", cause }),
       ),
     );
-    const modelSelection =
-      input.modelSelection === undefined || input.modelSelection === null
-        ? defaults.selection
-        : yield* decodeModelSelection(input.modelSelection).pipe(
-            Effect.mapError((cause) =>
-              badRequest("The model is not valid.", "modelSelection", cause),
-            ),
-          );
-    if (modelSelection === null) {
-      return yield* badRequest("This project has no default model; choose one.", "modelSelection");
-    }
-    const workspaceStrategy: WorkspaceStrategy =
-      input.workspaceStrategy === undefined || input.workspaceStrategy === null
-        ? { type: "root" }
-        : yield* decodeWorkspaceStrategy(input.workspaceStrategy).pipe(
-            Effect.mapError((cause) =>
-              badRequest("The workspace is not valid.", "workspaceStrategy", cause),
-            ),
-          );
-    if (workspaceStrategy.type === "existing_worktree") {
-      const stat = yield* Effect.tryPromise({
-        try: () => NodeFSP.stat(workspaceStrategy.worktreePath),
-        catch: (cause) => badRequest("That checkout does not exist.", "workspaceStrategy", cause),
-      });
-      if (!stat.isDirectory()) {
-        return yield* badRequest("That checkout does not exist.", "workspaceStrategy");
-      }
-    }
-    const runtimeMode = yield* resolveRuntimeMode(defaults.runtimeMode, undefined, {
-      modelSelection,
-      supportedRuntimeModes: defaults.providers.find(
-        (provider) => provider.instanceId === modelSelection.instanceId,
-      )?.supportedRuntimeModes,
-    }).pipe(Effect.orElseSucceed(() => defaults.runtimeMode));
+    const { modelSelection, runtimeMode, workspaceStrategy } = yield* resolveLaunchChoices(
+      defaults,
+      input.modelSelection,
+      input.workspaceStrategy,
+      badRequest,
+    );
 
     const commandId = CommandId.make(`fork-inbox:${NodeCrypto.randomUUID()}`);
     const threadId = ThreadId.make(commandId);

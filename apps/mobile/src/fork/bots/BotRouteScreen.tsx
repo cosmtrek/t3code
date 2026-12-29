@@ -1,3 +1,5 @@
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
+import { plainPreview } from "@t3tools/fork-client/text";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import Animated from "react-native-reanimated";
@@ -40,7 +42,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { useMessages } from "gt-react-native";
+import { mSource, useMessages } from "gt-react-native";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/models";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
@@ -54,6 +56,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
+import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
 import { useAdaptiveWorkspaceLayout } from "../../features/layout/AdaptiveWorkspaceLayout";
@@ -91,6 +94,7 @@ import { BotMessageAttachments } from "./BotMessageAttachments";
 import { activateBotRender, emptyBotRenderPool, updateBotRenderPool } from "./botRenderPool";
 import { BotMessageRenders } from "./BotMessageRenders";
 import { ClampedRoutineReports } from "./ClampedRoutineReports";
+import { ContinueInThreadSheet, type ContinueInThreadTarget } from "./ContinueInThreadSheet";
 import { useBotThreadLinkStatus } from "./useBotThreadLinkStatus";
 import { botStep } from "./botStep";
 import { BotStepIcon } from "./BotStepIcon";
@@ -160,6 +164,8 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
+  const [continueTarget, setContinueTarget] = useState<ContinueInThreadTarget | null>(null);
+  const onContinue = connected && canOperate ? setContinueTarget : undefined;
   const listRef = useRef<LegendListRef>(null);
 
   const detail = useForkResource<BotChatView>(
@@ -333,6 +339,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
     workspacePath,
     contentMaxWidth,
     activeRenders: activeRenderPool.active,
+    onContinue,
   };
   const questions = data?.questions ?? [];
   const { height: windowHeight } = useWindowDimensions();
@@ -443,6 +450,7 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
                   workThreadId={workThreadId}
                   workspacePath={workspacePath}
                   openThread={openThread}
+                  onContinue={onContinue}
                   onRetry={connected && canOperate ? retry : undefined}
                   onCancel={connected && canOperate ? cancelWaiting : undefined}
                   onCite={cite}
@@ -533,6 +541,21 @@ function BotRoute(props: { readonly environmentId: EnvironmentId; readonly botId
         </KeyboardStickyView>
       </ScreenContent>
       <FilePreviewModal source={preview} onRequestClose={() => setPreview(null)} />
+      {continueTarget && data ? (
+        <ContinueInThreadSheet
+          key={continueTarget.messageId}
+          environmentId={environmentId}
+          botId={botId}
+          botName={data.bot.name}
+          target={continueTarget}
+          onClose={() => setContinueTarget(null)}
+          onStarted={(threadId, ownership) => {
+            setContinueTarget(null);
+            if (ownership === "bot") detail.refresh();
+            openThread(threadId);
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -623,6 +646,7 @@ function useMarkSeen(
 type BotReplyProps = {
   readonly botName: string;
   readonly textFirst?: boolean;
+  readonly onContinue?: ((target: ContinueInThreadTarget) => void) | undefined;
   readonly message: ShownBotMessage;
   readonly activeRenders: ReadonlySet<string>;
   readonly onActivateRender: (key: string) => void;
@@ -643,6 +667,7 @@ type ChatLineProps = BotReplyProps & {
 function ChatRow({
   row,
   openThread,
+  onContinue,
   ...lineProps
 }: Omit<ChatLineProps, "message"> & {
   readonly row: BotChatRow;
@@ -670,7 +695,42 @@ function ChatRow({
       />
     );
   if (row.kind === "routine") {
-    const hasReports = row.reports.length > 0;
+    const lastReport = row.reports.at(-1);
+    const workers = row.workers ?? [];
+    const worker = workers.length === 1 ? workers[0] : undefined;
+    const openAction = worker ? (
+      <BotCardAction
+        accessibilityLabel="Open thread"
+        icon="arrow.up.right.square"
+        onPress={() => openThread(worker.threadId)}
+      />
+    ) : workers.length > 1 ? (
+      <Menu
+        actions={[
+          ...workers.map((entry) => ({
+            id: entry.threadId,
+            title: `${entry.title || "Worker"} · ${formatCompactRelativeTime(entry.updatedAt, mSource)}`,
+          })),
+          ...(workThreadId === null ? [] : [{ id: workThreadId, title: "Bot work thread" }]),
+        ]}
+        onPressAction={({ nativeEvent }) => openThread(nativeEvent.event)}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open thread"
+          hitSlop={14}
+          className="size-5 items-center justify-center rounded-md active:opacity-50"
+        >
+          <SymbolView
+            name="arrow.up.right.square"
+            size={15}
+            tintColorClassName="accent-icon-muted"
+          />
+        </Pressable>
+      </Menu>
+    ) : (
+      viewThread
+    );
     const combinedText = row.reports
       .map((report) => report.text)
       .filter(Boolean)
@@ -684,21 +744,32 @@ function ChatRow({
         title={row.title}
         meta={note ? `${time} · ${note}` : time}
         headerActions={
-          hasReportText ? (
-            <>
+          <>
+            {hasReportText ? (
               <BotCardAction
                 icon="doc.on.doc"
                 accessibilityLabel="Copy report"
                 onPress={() => copyTextWithHaptic(combinedText)}
               />
-              {viewThread}
-            </>
-          ) : (
-            viewThread
-          )
+            ) : null}
+            {lastReport && onContinue ? (
+              <BotCardAction
+                icon="bubble.left.and.bubble.right"
+                accessibilityLabel="Continue in thread"
+                onPress={() =>
+                  onContinue({
+                    messageId: lastReport.id,
+                    contextLabel: row.title,
+                    preview: plainPreview(combinedText).replace(/\s+/g, " "),
+                  })
+                }
+              />
+            ) : null}
+            {openAction}
+          </>
         }
       >
-        {hasReports ? (
+        {lastReport ? (
           <ClampedRoutineReports>
             <View className="gap-3">
               {row.reports.map((report) => (
@@ -726,7 +797,7 @@ function ChatRow({
           {chatTime(row.message.createdAt)}
         </Text>
       ) : null}
-      <ChatLine {...lineProps} message={row.message} />
+      <ChatLine {...lineProps} message={row.message} onContinue={onContinue} />
     </View>
   );
 }
@@ -832,7 +903,7 @@ function UserChatLine(props: ChatLineProps) {
 }
 
 function BotReply(props: BotReplyProps) {
-  const { message } = props;
+  const { message, onContinue } = props;
   const renders = message.renders ?? [];
   if (message.text === "" && renders.length === 0) return null;
   const pages =
@@ -866,6 +937,33 @@ function BotReply(props: BotReplyProps) {
     <View className="gap-3">
       {props.textFirst ? markdown : pages}
       {props.textFirst ? pages : markdown}
+      {!props.textFirst && message.pending === undefined ? (
+        <View className="min-h-11 flex-row items-center gap-5">
+          {message.text.trim() ? (
+            <BotCardAction
+              icon="doc.on.doc"
+              accessibilityLabel="Copy reply"
+              onPress={() => copyTextWithHaptic(message.text)}
+            />
+          ) : null}
+          {onContinue ? (
+            <BotCardAction
+              icon="bubble.left.and.bubble.right"
+              accessibilityLabel="Continue in thread"
+              onPress={() =>
+                onContinue({
+                  messageId: message.id,
+                  contextLabel: "Reply",
+                  preview: plainPreview(message.text).replace(/\s+/g, " "),
+                })
+              }
+            />
+          ) : null}
+          <Text className="text-xs text-foreground-muted tabular-nums opacity-70">
+            {chatTime(message.createdAt)}
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 }

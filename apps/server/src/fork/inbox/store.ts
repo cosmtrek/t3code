@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import type { ThreadOrigin } from "@t3tools/fork-client/thread-origin";
 import type { Conversation } from "../channels/protocol.ts";
 
 export interface ConversationKey {
@@ -284,6 +285,9 @@ export class InboxStore extends Context.Service<
     readonly channelOfThread: (
       ...args: Parameters<InboxDatabase["channelOfThread"]>
     ) => Effect.Effect<ReturnType<InboxDatabase["channelOfThread"]>, InboxStoreError>;
+    readonly findOriginByThreadId: (
+      threadId: string,
+    ) => Effect.Effect<ReturnType<InboxDatabase["findOriginByThreadId"]>, InboxStoreError>;
     readonly addLink: (
       ...args: Parameters<InboxDatabase["addLink"]>
     ) => Effect.Effect<ReturnType<InboxDatabase["addLink"]>, InboxStoreError>;
@@ -547,6 +551,27 @@ class InboxDatabase {
     return row?.channel_id ?? null;
   }
 
+  findOriginByThreadId(threadId: string): Extract<ThreadOrigin, { kind: "inbox" }> | null {
+    const row = this.db
+      .prepare(
+        `SELECT d.channel_id, d.conversation_id, d.conversation_name, d.anchor_message_id
+         FROM links AS l JOIN delegations AS d ON d.id = l.delegation_id
+         WHERE l.thread_id = ?
+         ORDER BY l.detached_at IS NOT NULL, l.created_at DESC, l.delegation_id
+         LIMIT 1`,
+      )
+      .get(threadId);
+    return row === undefined
+      ? null
+      : {
+          kind: "inbox",
+          channelId: text(row, "channel_id"),
+          conversationId: text(row, "conversation_id"),
+          conversationName: nullableText(row, "conversation_name"),
+          messageId: text(row, "anchor_message_id"),
+        };
+  }
+
   addLink(link: Omit<Link, "detachedAt" | "detachedReason">) {
     this.db
       .prepare(
@@ -757,6 +782,13 @@ export const make = Effect.fn("InboxStore.make")(function* (filePath: string) {
           catch: (cause) =>
             new InboxStoreError({ operation: "channelOfThread", path: filePath, cause }),
         }),
+    ),
+    findOriginByThreadId: Effect.fn("InboxStore.findOriginByThreadId")((threadId: string) =>
+      Effect.try({
+        try: () => database.findOriginByThreadId(threadId),
+        catch: (cause) =>
+          new InboxStoreError({ operation: "findOriginByThreadId", path: filePath, cause }),
+      }),
     ),
     listOpenAgentLinks: Effect.fn("InboxStore.listOpenAgentLinks")(() =>
       Effect.try({

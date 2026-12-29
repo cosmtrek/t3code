@@ -31,6 +31,8 @@ export class BotOperationError extends Schema.TaggedError<
     "save-instructions",
     "set-runtime-mode",
     "launch-owned-thread",
+    "resolve-project-defaults",
+    "continue-in-thread",
     "send-to-owned-thread",
     "settle-owned-thread",
     "interrupt-turn",
@@ -52,6 +54,10 @@ const causeText = (cause: unknown) => (cause instanceof Error ? cause.message : 
 export const describeBotError = (error: BotOperationError | BotRejection): string => {
   if (error._tag === "BotRejection") return error.message;
   switch (error.stage) {
+    case "resolve-project-defaults":
+      return "Could not load this project’s thread defaults.";
+    case "continue-in-thread":
+      return "Could not complete the thread launch.";
     case "launch-owned-thread":
       return `The thread did not start: ${causeText(error.cause)}`;
     case "send-to-owned-thread":

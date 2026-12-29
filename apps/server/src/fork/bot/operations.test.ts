@@ -66,6 +66,7 @@ import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as Project from "../../project/ProjectService.ts";
@@ -130,6 +131,7 @@ import { BOT_USER_TURN_BUSY, hasPendingDirectUserTurn } from "./userTurn.ts";
 
 interface Shell {
   readonly latestRunId: string;
+  readonly latestRunStartedAt?: DateTime.Utc;
   readonly projectId?: ProjectId;
   readonly pendingGuestMessageCount?: number;
   readonly status: string;
@@ -391,6 +393,7 @@ const harness = (
       runStatus.set(runId, "running");
       return runId;
     };
+    const testConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-config-" });
     const renderLayer = withRenderer
       ? HtmlRender.layer.pipe(
           Layer.provideMerge(ThreadViewers.layer),
@@ -411,16 +414,13 @@ const harness = (
               ),
             ),
           ),
-          Layer.provide(ServerConfig.layerTest(process.cwd(), botsDir)),
+          Layer.provide(testConfig),
           Layer.provide(NodeServices.layer),
         )
       : Layer.mock(HtmlRender.HtmlRender)({});
     const widgets = Context.get(
       yield* Layer.build(
-        uiStoreLayer.pipe(
-          Layer.provide(ServerConfig.layerTest(process.cwd(), botsDir)),
-          Layer.provide(NodeServices.layer),
-        ),
+        uiStoreLayer.pipe(Layer.provide(testConfig), Layer.provide(NodeServices.layer)),
       ),
       UiStore,
     );
@@ -1629,6 +1629,54 @@ describe("bot chat attachments", () => {
 });
 
 describe("bot turns", () => {
+  it.effect("rejects a continuation whose Bot is deleted after reading the selected message", () =>
+    withHarness((h) =>
+      Effect.gen(function* () {
+        const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+        h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
+        const store = h.runtime.existingStore()!;
+        yield* store.addChat({
+          id: "report",
+          botId,
+          role: "bot",
+          text: "Report",
+          createdAt: "2026-12-18T10:00:00.000Z",
+        });
+        const sourceRead = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const readSource = store.conversationThroughMessage;
+        using _source = vi
+          .spyOn(store, "conversationThroughMessage")
+          .mockImplementation((...args) =>
+            readSource(...args).pipe(
+              Effect.tap(() =>
+                Deferred.succeed(sourceRead, undefined).pipe(
+                  Effect.andThen(Deferred.await(resume)),
+                ),
+              ),
+            ),
+          );
+        const continuation = yield* h.bot
+          .continueInThread({
+            botId,
+            projectId: "p1",
+            messageId: "report",
+            modelSelection: MODEL,
+            ownership: "bot",
+          })
+          .pipe(Effect.provide(ServerSettings.layerTest()), Effect.flip, Effect.forkChild);
+        yield* Deferred.await(sourceRead);
+        yield* h.bot.deleteBot({ botId });
+        yield* Deferred.succeed(resume, undefined);
+        expect(yield* Fiber.join(continuation)).toMatchObject({ code: "not_found" });
+        expect(yield* store.listItems(botId)).toEqual([]);
+        expect(yield* store.listThreads(botId)).toEqual([]);
+        expect(h.runtime.ownedThreads.size).toBe(0);
+        expect(h.runs).toHaveLength(0);
+      }),
+    ),
+  );
+
   it.effect("acknowledges a claimed attachment before launch completes", () =>
     withHarness((h) =>
       Effect.gen(function* () {
@@ -2620,6 +2668,91 @@ describe("bot turns", () => {
   );
 
   it.effect(
+    "delivers passive worker results to the next matching routine without moving workers",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          h.projects.push({ id: "p1", title: "Repo", workspaceRoot: "/repo" });
+          const store = h.runtime.existingStore()!;
+          const addRoutine = (title: string) =>
+            store.addRoutine(botId, {
+              title,
+              prompt: title,
+              schedule: { type: "every", minutes: 5 },
+              nextDueAt: null,
+            });
+          const routineId = yield* addRoutine("Digest");
+          const otherId = yield* addRoutine("Sweep");
+          const itemId = yield* store.addItem(botId, { title: "Investigation", note: "" }, "t0");
+
+          yield* h.bot.runRoutineNow({ botId, routineId });
+          const firing = (yield* store.chatPage(botId, 10)).chat[0]!;
+          const start = (destination: string, prompt: string) =>
+            h.bot.runTool({
+              bot: botId,
+              argv: ["thread", "start", "--project=Repo", destination, "--follow=routine", prompt],
+              stdin: "",
+            });
+          yield* start(`--routine=${routineId}`, "Digest worker");
+          const routineWorker = h.runs.at(-1)!;
+          yield* start(`--item=${itemId}`, "Item worker");
+          const itemWorker = h.runs.at(-1)!;
+          yield* endRun(h, botId, 0, null);
+
+          const packetsBeforeCompletion = h.packets.length;
+          const publish = vi.spyOn(h.runtime, "publish");
+          for (const [worker, reply] of [
+            [routineWorker, "Routine-only result"],
+            [itemWorker, "Item result"],
+          ] as const) {
+            h.replies.set(worker.runId, reply);
+            h.shells.set(worker.threadId, {
+              latestRunId: worker.runId,
+              title: reply,
+              status: "completed",
+            });
+            yield* followThreads(
+              Stream.make({
+                type: "run.updated",
+                threadId: worker.threadId,
+                payload: { id: worker.runId, status: "completed" },
+              } as never),
+            );
+          }
+          expect(publish).toHaveBeenCalledWith(botId, undefined);
+          expect(h.packets).toHaveLength(packetsBeforeCompletion);
+          expect((yield* store.queued(botId)).map((event) => event.passiveRoutineId)).toEqual([
+            routineId,
+            null,
+          ]);
+
+          yield* h.bot.runRoutineNow({ botId, routineId: otherId });
+          expect(h.packets.at(-1)).toContain("> Item result");
+          expect(h.packets.at(-1)).not.toContain("> Routine-only result");
+          yield* h.bot.finishRun(botId, h.runs.at(-1)!.runId, "completed");
+          yield* h.bot.runRoutineNow({ botId, routineId });
+          expect(h.packets.at(-1)).toContain("> Routine-only result");
+          h.replies.set(h.runs.at(-1)!.runId, "Report using the earlier result.");
+          yield* h.bot.finishRun(botId, h.runs.at(-1)!.runId, "completed");
+          const grouped = groupBotChat((yield* store.chatPage(botId, 20)).chat);
+          expect(
+            grouped.find((row) => row.kind === "routine" && row.id === firing.id),
+          ).toMatchObject({
+            workers: [
+              { threadId: routineWorker.threadId, runId: routineWorker.runId, status: "completed" },
+            ],
+          });
+          expect(grouped.at(-1)).toMatchObject({
+            kind: "routine",
+            reports: [{ text: "Report using the earlier result." }],
+          });
+          expect(grouped.at(-1)).not.toHaveProperty("workers.0");
+        }),
+      ),
+  );
+
+  it.effect(
     "claims only the event batch sent to the model, with waking events first in selection",
     () =>
       withHarness((h) =>
@@ -2646,6 +2779,117 @@ describe("bot turns", () => {
           expect(h.packets[1]).toContain(queued[29]!.text);
           expect(h.packets[1]).toContain(queued[30]!.text);
           expect(yield* store.queued(botId)).toEqual([]);
+        }),
+      ),
+  );
+
+  it.effect(
+    "caps profile workers after deduplication and deletion while keeping the packet workspace small",
+    () =>
+      withHarness((h) =>
+        Effect.gen(function* () {
+          const { botId } = yield* h.bot.createBot({ name: "Bot", modelSelection: MODEL });
+          const store = h.runtime.existingStore()!;
+          const routineId = yield* store.addRoutine(botId, {
+            title: "Digest",
+            prompt: "Summarize updates",
+            schedule: { type: "every", minutes: 5 },
+            nextDueAt: "2026-12-18T10:05:00.000Z",
+          });
+          yield* h.bot.setPaused({ botId, paused: true });
+          const at = "2026-12-18T10:00:00.000Z";
+          const worker = (index: number, second: number) => ({
+            threadId: `worker-${index}`,
+            runId: `run-${second}`,
+            status: "completed",
+            title: `Worker ${index}`,
+            updatedAt: `2026-12-18T10:00:0${second}.000Z`,
+          });
+          yield* store.addChat({
+            id: "firing",
+            botId,
+            role: "event",
+            text: 'Routine "Digest" triggered',
+            createdAt: at,
+            event: {
+              kind: "routine",
+              routineId,
+              workers: [
+                ...Array.from({ length: 7 }, (_, index) => worker(index, index)),
+                worker(2, 7),
+              ],
+            },
+          });
+          for (let index = 0; index < 7; index++) {
+            const ref = worker(index, index);
+            h.shells.set(ref.threadId, {
+              title: ref.title,
+              latestRunId: ref.runId,
+              status: "completed",
+              ...(index === 6 ? { deletedAt: DateTime.makeUnsafe(0) } : {}),
+            });
+          }
+          const profile = yield* h.bot.readProfile(new URLSearchParams({ botId }));
+          expect(profile.routines).toMatchObject([
+            {
+              id: routineId,
+              recentWorkers: [2, 5, 4, 3, 1].map((index) => ({ threadId: `worker-${index}` })),
+            },
+          ]);
+          const reused = worker(0, 0);
+          yield* store.addThread({
+            botId,
+            routineId,
+            threadId: reused.threadId,
+            itemId: null,
+            projectId: "project",
+            follow: "routine",
+            createdAt: at,
+          });
+          const reusedAt = "2026-12-18T10:00:10.000Z";
+          yield* store.updateThread(
+            reused.threadId,
+            {
+              lastRunKey: "run-new:running",
+              status: "running",
+            },
+            reusedAt,
+          );
+          h.shells.set(reused.threadId, {
+            latestRunId: "run-new",
+            status: "running",
+            title: "Reused worker",
+            latestRunStartedAt: DateTime.makeUnsafe(reusedAt),
+          });
+          const reusedProfile = yield* h.bot.readProfile(new URLSearchParams({ botId }));
+          expect(reusedProfile.routines).toMatchObject([
+            {
+              recentWorkers: [
+                {
+                  threadId: reused.threadId,
+                  runId: "run-new",
+                  status: "running",
+                  updatedAt: reusedAt,
+                },
+                ...[2, 5, 4, 3].map((index) => ({ threadId: `worker-${index}` })),
+              ],
+            },
+          ]);
+          const historical = yield* h.bot.readChatPage(
+            new URLSearchParams({ botId, aroundMessageId: "firing" }),
+          );
+          expect(historical.targetMessage).toMatchObject({
+            event: { workers: expect.arrayContaining([{ ...reused, title: "Reused worker" }]) },
+          });
+          expect((yield* h.bot.readWorkspace(botId, false)).routines).toEqual(
+            yield* store.listRoutines(botId),
+          );
+          yield* h.bot.runRoutineNow({ botId, routineId });
+          expect((yield* store.listRoutines(botId))[0]?.nextDueAt).toBe("2026-12-18T10:05:00.000Z");
+          expect((yield* store.chatPage(botId, 10)).chat.at(-1)?.event).toMatchObject({
+            kind: "routine",
+            routineId,
+          });
         }),
       ),
   );
@@ -2807,6 +3051,13 @@ describe("bot turns", () => {
             routineId: digest,
             routineMessageId: digestEventId,
           });
+          expect(
+            (yield* h.bot.readChatPage(
+              new URLSearchParams({ botId, aroundMessageId: digestEventId }),
+            )).targetMessage,
+          ).toMatchObject({
+            event: { routineId: digest, workers: [{ threadId: worker1.threadId }] },
+          });
           expect(groupBotChat(afterRun1, "last")).toMatchObject([
             {
               kind: "routine",
@@ -2850,10 +3101,32 @@ describe("bot turns", () => {
             { kind: "message", message: { role: "bot", text: "Disk is 40% used." } },
           ]);
 
+          const workerShell = h.shells.get(worker1.threadId)!;
+          h.shells.set(worker1.threadId, { ...workerShell, archived: true });
+          const readFiring = () =>
+            h.bot.readChatPage(new URLSearchParams({ botId, aroundMessageId: digestEventId }));
+          expect((yield* readFiring()).targetMessage).toMatchObject({
+            event: {
+              workers: [
+                {
+                  threadId: worker1.threadId,
+                  runId: worker1.runId,
+                  status: "completed",
+                  title: "Worker",
+                },
+              ],
+            },
+          });
+          h.shells.set(worker1.threadId, { ...workerShell, deletedAt: DateTime.makeUnsafe(0) });
+          expect((yield* readFiring()).targetMessage).toMatchObject({ event: { workers: [] } });
+          h.shells.set(worker1.threadId, workerShell);
+
           // Second firing of Digest chains via `thread send`, then ends with NO_REPLY -> marks quiet.
           yield* h.bot.runRoutineNow({ botId, routineId: digest });
           const run3 = h.runs.at(-1)!.runId;
+          const publish = vi.spyOn(h.runtime, "publish");
           yield* tool("thread", "send", worker1.threadId, "Check again");
+          expect(publish).toHaveBeenCalledWith(botId);
           const worker1FollowUp = h.runs.at(-1)!;
           yield* h.bot.finishRun(botId, run3, "completed");
           const afterRun3 = (yield* store.chatPage(botId, 25)).chat;

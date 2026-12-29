@@ -19,6 +19,7 @@ import {
   formatBotWorkspaceRunDuration,
   groupBotWorkspaceDone,
   isBotWorkspaceThreadWorking,
+  mergeRoutineWorkers,
   type BotWorkspaceCard,
   type BotWorkspaceThreadLiveState,
   type BotWorkspaceThreadStatus,
@@ -50,6 +51,7 @@ import { mSource } from "gt-react-native";
 import { STATUS_LABEL_BY_STATUS } from "../../features/threads/thread-list-items";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { cn } from "../../lib/cn";
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { useNowMinuteMs } from "../../lib/clock";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
@@ -57,6 +59,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { environmentThreadShells } from "../../state/threads";
 import { forkRequest } from "../forkApi";
 import { useForkResource } from "../useForkResource";
+import { ClampedRoutineReports } from "./ClampedRoutineReports";
 import { useListedBotName } from "./botListings";
 import {
   botWorkspaceErrorInSection,
@@ -630,52 +633,135 @@ function RoutinesSection({
           <WorkspaceError message={runError} />
         </WorkspaceRow>
       ) : null}
-      {routines.map(({ routine, threads }) => {
-        const next = routine.nextDueAt ? botWorkspaceNextTime(routine.nextDueAt) : "";
-        return (
-          <WorkspaceRow key={routine.id}>
-            <View className="flex-row items-center gap-1">
-              <View className="min-w-0 flex-1 gap-1">
-                <Text numberOfLines={1} className="text-base text-foreground">
-                  {routine.title}
-                </Text>
-                <Text numberOfLines={2} className="text-sm text-foreground-muted">
-                  {botScheduleLabel(routine.schedule)}
-                  {next ? ` · next ${next}` : ""}
-                </Text>
-              </View>
-              <Menu
-                actions={[
-                  { id: "run", title: "Run now", attributes: { disabled } },
-                  { id: "remove", title: "Delete", attributes: { disabled, destructive: true } },
-                ]}
-                onPressAction={({ nativeEvent }) => {
-                  if (nativeEvent.event === "run") onAction({ type: "run", routineId: routine.id });
-                  if (nativeEvent.event === "remove") confirmRemove(routine.id, routine.title);
-                }}
-              >
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Actions for ${routine.title}`}
-                  className="h-11 w-11 items-center justify-center"
-                >
-                  <SymbolView name="ellipsis" size={18} tintColorClassName="accent-icon" />
-                </Pressable>
-              </Menu>
-            </View>
-            {threads.map((thread) => (
-              <ThreadRow
-                key={thread.threadId}
-                thread={thread}
-                environmentId={environmentId}
-                liveState={liveStates.get(thread.threadId)}
-                onOpen={onOpenThread}
-              />
-            ))}
-          </WorkspaceRow>
-        );
-      })}
+      {routines.map((entry) => (
+        <RoutineRow
+          key={entry.routine.id}
+          entry={entry}
+          environmentId={environmentId}
+          liveStates={liveStates}
+          disabled={disabled}
+          onAction={onAction}
+          onRemove={confirmRemove}
+          onOpenThread={onOpenThread}
+        />
+      ))}
     </SettingsSection>
+  );
+}
+
+function RoutineRow({
+  entry: { routine, threads },
+  environmentId,
+  liveStates,
+  disabled,
+  onAction,
+  onRemove,
+  onOpenThread,
+}: Pick<TabProps, "disabled" | "onAction" | "onOpenThread"> & {
+  readonly entry: ReturnType<typeof botWorkspaceView>["routines"][number];
+  readonly environmentId: EnvironmentId;
+  readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
+  readonly onRemove: (routineId: number, title: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const next = routine.nextDueAt ? botWorkspaceNextTime(routine.nextDueAt) : "";
+  const runs = new Map(threads.map((thread) => [thread.threadId, thread] as const));
+  const shownThreads: ReadonlyArray<ThreadRowThread> = expanded
+    ? [
+        ...runs.values(),
+        ...mergeRoutineWorkers(routine.recentWorkers ?? [])
+          .filter(({ threadId }) => !runs.has(threadId))
+          .map((worker) => ({
+            ...worker,
+            title: worker.title || "Worker",
+            createdAt: worker.updatedAt,
+          })),
+      ].slice(0, 5)
+    : threads;
+  return (
+    <WorkspaceRow>
+      <View className="flex-row items-center gap-1">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          onPress={() => setExpanded(!expanded)}
+          className="min-h-11 min-w-0 flex-1 flex-row items-center gap-2 rounded-lg active:bg-row-hover"
+        >
+          <SymbolView
+            name={expanded ? "chevron.down" : "chevron.right"}
+            size={11}
+            tintColorClassName="accent-icon-muted"
+          />
+          <View className="min-w-0 flex-1 gap-1">
+            <Text numberOfLines={1} className="text-base text-foreground">
+              {routine.title}
+            </Text>
+            <Text numberOfLines={2} className="text-sm text-foreground-muted">
+              {botScheduleLabel(routine.schedule)}
+              {next ? ` · next ${next}` : ""}
+            </Text>
+          </View>
+        </Pressable>
+        <Menu
+          actions={[
+            { id: "run", title: "Run now", attributes: { disabled } },
+            { id: "remove", title: "Delete", attributes: { disabled, destructive: true } },
+          ]}
+          onPressAction={({ nativeEvent }) => {
+            if (nativeEvent.event === "run") onAction({ type: "run", routineId: routine.id });
+            if (nativeEvent.event === "remove") onRemove(routine.id, routine.title);
+          }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Actions for ${routine.title}`}
+            className="h-11 w-11 items-center justify-center"
+          >
+            <SymbolView name="ellipsis" size={18} tintColorClassName="accent-icon" />
+          </Pressable>
+        </Menu>
+      </View>
+      {expanded ? <RoutinePrompt key={routine.prompt} prompt={routine.prompt} /> : null}
+      {expanded && shownThreads.length > 0 ? (
+        <Text textRole="footnote" className="pt-2 font-t3-medium text-foreground-muted">
+          Recent runs
+        </Text>
+      ) : null}
+      {shownThreads.map((thread) => (
+        <ThreadRow
+          key={thread.threadId}
+          thread={thread}
+          environmentId={environmentId}
+          liveState={liveStates.get(thread.threadId)}
+          onOpen={onOpenThread}
+        />
+      ))}
+    </WorkspaceRow>
+  );
+}
+
+function RoutinePrompt({ prompt }: { readonly prompt: string }) {
+  return (
+    <View className="gap-1">
+      <View className="flex-row items-center justify-between">
+        <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+          Prompt
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Copy routine prompt"
+          onPress={() => copyTextWithHaptic(prompt)}
+          className="min-h-11 justify-center px-2 active:opacity-70"
+        >
+          <Text className="text-xs text-foreground-muted">Copy</Text>
+        </Pressable>
+      </View>
+      <ClampedRoutineReports>
+        <Text selectable className="text-xs text-foreground-muted">
+          {prompt}
+        </Text>
+      </ClampedRoutineReports>
+    </View>
   );
 }
 
@@ -1027,13 +1113,15 @@ function ThreadRunDuration({
   );
 }
 
+type ThreadRowThread = Pick<WorkspaceThread, "threadId" | "title" | "status" | "createdAt">;
+
 function ThreadRow({
   thread,
   environmentId,
   liveState,
   onOpen,
 }: {
-  readonly thread: WorkspaceThread;
+  readonly thread: ThreadRowThread;
   readonly environmentId: EnvironmentId;
   readonly liveState: BotWorkspaceThreadLiveState | undefined;
   readonly onOpen: (threadId: string) => void;

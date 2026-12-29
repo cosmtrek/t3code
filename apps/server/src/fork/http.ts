@@ -67,6 +67,7 @@ import * as Artifacts from "./inbox/artifacts.ts";
 import * as Inbox from "./inbox/operations.ts";
 import type * as BotStore from "./bot/store.ts";
 import type * as InboxStore from "./inbox/store.ts";
+import { resolveThreadOrigin } from "./threadOrigin.ts";
 
 const FORK_ROUTE_PREFIX = "/api/fork";
 const FORGES = `${FORK_ROUTE_PREFIX}/forges`;
@@ -855,6 +856,38 @@ const routes = (
       `${BOTS}/chat`,
       AuthOrchestrationReadScope,
       query.pipe(Effect.flatMap(bot.readChatPage)),
+    ),
+    route(
+      "GET",
+      `${BOTS}/continue-options`,
+      AuthOrchestrationReadScope,
+      query.pipe(Effect.flatMap(bot.continueOptions)),
+    ),
+    route(
+      "POST",
+      `${BOTS}/continue-in-thread`,
+      AuthOrchestrationOperateScope,
+      body.pipe(Effect.flatMap(bot.continueInThread)),
+    ),
+    route(
+      "GET",
+      `${FORK_ROUTE_PREFIX}/thread-origin`,
+      AuthOrchestrationReadScope,
+      query.pipe(
+        Effect.flatMap(
+          Effect.fnUntraced(function* (params) {
+            const threadId = params.get("threadId")?.trim();
+            if (!threadId) {
+              return yield* new ForkRequestError({
+                status: 400,
+                code: "bad_request",
+                detail: "Name a thread.",
+              });
+            }
+            return yield* resolveThreadOrigin(threadId);
+          }),
+        ),
+      ),
     ),
     route(
       "POST",

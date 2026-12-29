@@ -861,6 +861,32 @@ it("merges routine thread wakeup replies and quiet markers across turns via rout
     },
   ]);
 
+  const worker = {
+    threadId: "worker",
+    title: "First run",
+    updatedAt: routine1.createdAt,
+    runId: "old",
+    status: "completed",
+  };
+  const latest = { ...worker, title: "Second run", runId: "new", updatedAt: routine2.createdAt };
+  const first = {
+    ...routine1,
+    event: { kind: "routine" as const, routineId: 1, workers: [worker] },
+  };
+  const second = {
+    ...routine2,
+    event: { kind: "routine" as const, routineId: 1, workers: [latest] },
+  };
+  expect(groupBotChat([first, quietRun2, second, quietRun4], "last")).toMatchObject([
+    { kind: "routine", id: second.id, routineId: 1, workers: [latest], count: 2 },
+  ]);
+  expect(
+    groupBotChat(
+      [first, quietRun2, { ...second, event: { ...second.event, routineId: 2 } }, quietRun4],
+      "last",
+    ),
+  ).toHaveLength(2);
+
   // A wakeup turn that also answers a user message keeps its reply in the main chat.
   expect(
     groupBotChat([routine1, { ...wakeupReport, turnAnswersUser: true }], "last"),

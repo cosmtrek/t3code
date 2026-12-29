@@ -50,6 +50,10 @@
     "./inbox-draft": {
       "types": "./src/inboxDraft.ts",
       "import": "./src/inboxDraft.ts"
+    },
+    "./thread-origin": {
+      "types": "./src/threadOrigin.ts",
+      "import": "./src/threadOrigin.ts"
     }
   },
   "scripts": {

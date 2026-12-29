@@ -9,7 +9,12 @@ import * as NodeCrypto from "node:crypto";
 
 import { BOT_MEMORY_INDEX, botShortcutStatus, isBotThreadSettled } from "@t3tools/fork-client/bots";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
-import type { BotShortcutSummary, BotSummary, ReorderBotsInput } from "@t3tools/fork-client/bots";
+import type {
+  BotShortcutSummary,
+  BotSummary,
+  ReorderBotsInput,
+  RoutineWorkerRef,
+} from "@t3tools/fork-client/bots";
 import type { BotScope } from "@t3tools/fork-client/sse";
 import { plainPreview } from "@t3tools/fork-client/text";
 import { replaceThreadLinks, type ThreadLink } from "@t3tools/shared/threadLinks";
@@ -56,7 +61,6 @@ import { delegationIdFor } from "../inbox/derive.ts";
 import { InboxRuntime } from "../inbox/InboxRuntime.ts";
 import {
   delegationLock,
-  firstProviderDefault,
   FollowUpInput,
   InboxOperations,
   settleFromDelegate,
@@ -65,6 +69,8 @@ import { chatConfig, configuredChannels } from "./connectors/chat/chat.ts";
 import { BotOperationError, BotRejection } from "./errors.ts";
 import { memoryThreadTitle, requestMemory, writeMemoryInstructions } from "./memoryRuns.ts";
 import { makeToolOperations } from "./tools.ts";
+import { firstProviderDefault } from "../threadLaunchDefaults.ts";
+import * as Escalation from "./escalation.ts";
 import { BotRuntime } from "./BotRuntime.ts";
 import {
   attachmentLabels,
@@ -79,6 +85,7 @@ import {
 } from "./packet.ts";
 import { shellQuote } from "./shellQuote.ts";
 import { nextDueAt } from "./routines.ts";
+import { holdsCompletion } from "./userTurn.ts";
 import { briefFor, listInstances } from "./connectors/registry.ts";
 import {
   connectorSettings,
@@ -92,6 +99,7 @@ import {
   type NewChatMessage,
   type ConnectorSettings,
   type Turn,
+  type Routine,
   TERMINAL_RUN_STATUSES,
 } from "./store.ts";
 
@@ -525,12 +533,139 @@ const recentActivityOf = (runtime: BotRuntime["Service"], botId: string, since: 
   }));
 };
 
-const readWorkspaceFields = Effect.fn("ForkBot.readWorkspaceFields")(function* (botId: string) {
+const routineWorkerShells = Effect.fn("ForkBot.routineWorkerShells")(function* (
+  workers: ReadonlyArray<RoutineWorkerRef>,
+) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  return new Map(
+    yield* Effect.forEach(
+      new Set(workers.map(({ threadId }) => threadId)),
+      (id) =>
+        threads.getThreadShell(ThreadId.make(id)).pipe(
+          Effect.map((shell) => [id, shell] as const),
+          Effect.orElseSucceed(() => [id, undefined] as const),
+        ),
+      { concurrency: 8 },
+    ),
+  );
+});
+
+const visibleRoutineWorker = (
+  worker: RoutineWorkerRef,
+  shells: Effect.Success<ReturnType<typeof routineWorkerShells>>,
+  current?: RoutineWorkerRef | null,
+): RoutineWorkerRef | null => {
+  const live = current?.runId != null && current.runId !== worker.runId ? current : worker;
+  const shell = shells.get(worker.threadId);
+  if (shell === undefined) return live;
+  if (shell === null || shell.deletedAt != null) return null;
+  if (current != null) {
+    if (shell.latestRunId == null) return { ...live, title: shell.title };
+    const runAt =
+      shell.latestRunCompletedAt ??
+      shell.latestRunStartedAt ??
+      shell.latestRunRequestedAt ??
+      (shell.latestRunId !== worker.runId ? shell.updatedAt : undefined);
+    const updatedAt = runAt == null ? live.updatedAt : DateTime.formatIso(runAt);
+    return {
+      ...live,
+      title: shell.title,
+      runId: shell.latestRunId,
+      status:
+        shell.status === "completed" && holdsCompletion(shell) ? current.status : shell.status,
+      updatedAt:
+        shell.latestRunId === worker.runId && worker.updatedAt > updatedAt
+          ? worker.updatedAt
+          : updatedAt,
+    };
+  }
+  const latestRunAt =
+    shell.latestRunCompletedAt ??
+    shell.latestRunStartedAt ??
+    shell.latestRunRequestedAt ??
+    shell.updatedAt;
+  const liveUpdatedAt = latestRunAt == null ? worker.updatedAt : DateTime.formatIso(latestRunAt);
+  return {
+    ...worker,
+    title: shell.title,
+    ...(worker.runId === null || worker.runId === shell.latestRunId
+      ? {
+          status:
+            shell.status === "completed" && holdsCompletion(shell) ? worker.status : shell.status,
+          runId: shell.latestRunId,
+          updatedAt: liveUpdatedAt > worker.updatedAt ? liveUpdatedAt : worker.updatedAt,
+        }
+      : {}),
+  };
+};
+
+const enrichRoutineChat = Effect.fn("ForkBot.enrichRoutineChat")(function* <
+  Message extends ChatMessage,
+>(page: {
+  readonly chat: ReadonlyArray<Message>;
+  readonly targetMessage?: Message | null;
+  readonly hasOlder: boolean;
+  readonly beforeSeq: number | null;
+}) {
+  const shells = yield* routineWorkerShells(
+    [...page.chat, ...(page.targetMessage ? [page.targetMessage] : [])].flatMap(({ event }) =>
+      event?.kind === "routine" ? (event.workers ?? []) : [],
+    ),
+  );
+  const enrich = (message: Message) => {
+    const event = message.event;
+    if (event?.kind !== "routine" || event.workers === undefined) return message;
+    return {
+      ...message,
+      event: {
+        ...event,
+        workers: event.workers
+          .map((worker) => visibleRoutineWorker(worker, shells))
+          .filter((worker) => worker !== null),
+      },
+    };
+  };
+  return {
+    ...page,
+    chat: page.chat.map(enrich),
+    ...(page.targetMessage ? { targetMessage: enrich(page.targetMessage) } : {}),
+  };
+});
+
+const readWorkspaceFields = Effect.fn("ForkBot.readWorkspaceFields")(function* (
+  botId: string,
+  includeRecentWorkers = false,
+) {
   const runtime = yield* BotRuntime;
-  const memory = yield* (yield* runtime.store).getMemoryState(botId);
+  const store = yield* runtime.store;
+  const memory = yield* store.getMemoryState(botId);
+  const workspace = yield* readWorkspace(botId);
+  const workersByRoutine = new Map<number, RoutineWorkerRef[]>();
+  if (includeRecentWorkers && workspace.routines.length > 0) {
+    const candidates = yield* store.listRoutineWorkerCandidates(botId);
+    const shells = yield* routineWorkerShells(candidates.map(({ worker }) => worker));
+    const visible = candidates
+      .flatMap(({ routineId, worker, current }) => {
+        const resolved = visibleRoutineWorker(worker, shells, current);
+        return resolved === null ? [] : [{ routineId, worker: resolved }];
+      })
+      .sort((left, right) => right.worker.updatedAt.localeCompare(left.worker.updatedAt));
+    for (const { routineId, worker } of visible) {
+      const recent = workersByRoutine.get(routineId) ?? [];
+      if (recent.length >= 5) continue;
+      recent.push(worker);
+      workersByRoutine.set(routineId, recent);
+    }
+  }
   return {
     instructions: yield* runtime.files.readInstructions(runtime.botsDir, botId),
-    ...(yield* readWorkspace(botId)),
+    ...workspace,
+    routines: includeRecentWorkers
+      ? workspace.routines.map((routine) => ({
+          ...routine,
+          recentWorkers: workersByRoutine.get(routine.id) ?? [],
+        }))
+      : workspace.routines,
     memory: {
       ...(yield* runtime.files.memory.summary(runtime.botsDir, botId)),
       threadId: memory?.threadId ?? null,
@@ -566,7 +701,7 @@ const readChatFields = Effect.fn("ForkBot.readChatFields")(function* (
     workingSince: since,
     activity: activityOf(runtime, botId, since),
     recentActivity: recentActivityOf(runtime, botId, since),
-    ...(yield* store.chatPage(botId, CHAT_PAGE)),
+    ...(yield* store.chatPage(botId, CHAT_PAGE).pipe(Effect.flatMap(enrichRoutineChat))),
     questions: yield* store.openQuestions(botId),
     workspacePath: runtime.files.workspacePath(runtime.botsDir, botId),
   };
@@ -601,7 +736,7 @@ const readProfile = Effect.fn("ForkBot.readProfile")(function* (params: URLSearc
   const input = yield* decode(Schema.Struct({ botId: Schema.String }), Object.fromEntries(params));
   if (input.botId.trim() === "") return yield* badRequest("Name a bot.", "botId");
   const bot = yield* requireBot(input.botId);
-  return { bot: yield* profileHeader(bot), ...(yield* readWorkspaceFields(bot.id)) };
+  return { bot: yield* profileHeader(bot), ...(yield* readWorkspaceFields(bot.id, true)) };
 });
 
 const ChatPageInput = Schema.Struct({
@@ -629,17 +764,21 @@ const readChatPage = Effect.fn("ForkBot.readChatPage")(function* (params: URLSea
     input.limit === undefined ? CHAT_PAGE : Math.min(Number(input.limit), MAX_CHAT_PAGE);
   const store = yield* runtime.store;
   if (input.aroundMessageId !== undefined && input.aroundMessageId.trim() !== "") {
-    return yield* store.chatPageAroundMessage(
-      bot.id,
-      input.aroundMessageId,
-      Math.max(limit, MAX_CHAT_PAGE),
-      input.beforeSeq === undefined ? undefined : Number(input.beforeSeq),
-    );
+    return yield* store
+      .chatPageAroundMessage(
+        bot.id,
+        input.aroundMessageId,
+        Math.max(limit, MAX_CHAT_PAGE),
+        input.beforeSeq === undefined ? undefined : Number(input.beforeSeq),
+      )
+      .pipe(Effect.flatMap(enrichRoutineChat));
   }
   if (input.beforeSeq === undefined) {
     return yield* badRequest("Use a positive integer cursor.", "beforeSeq");
   }
-  return yield* store.chatPage(bot.id, limit, Number(input.beforeSeq));
+  return yield* store
+    .chatPage(bot.id, limit, Number(input.beforeSeq))
+    .pipe(Effect.flatMap(enrichRoutineChat));
 });
 
 const WorkspaceFileInput = Schema.Struct({
@@ -1207,9 +1346,13 @@ const wake = Effect.fn("ForkBot.wake")(function* (botId: string) {
         const wakingRoutineMessageIds = new Set(
           wakingEvents.map((event) => event.routineMessageId),
         );
+        const wakingRoutineIds = new Set(wakingEvents.map((event) => event.routineId));
         eligibleEvents = queued.filter(
           (event) =>
-            event.routineMessageId !== null && wakingRoutineMessageIds.has(event.routineMessageId),
+            (event.routineMessageId !== null &&
+              wakingRoutineMessageIds.has(event.routineMessageId)) ||
+            event.passiveRoutineId === null ||
+            (event.passiveRoutineId !== undefined && wakingRoutineIds.has(event.passiveRoutineId)),
         );
       }
       const prioritizedEvents = wakingEvents.slice(0, EVENT_LIMIT);
@@ -1642,9 +1785,17 @@ const notify = Effect.fn("ForkBot.notify")(function* (
   wakes: boolean,
   scope?: BotScope,
   routine?: { readonly messageId: string; readonly routineId: number },
+  passiveRoutineId?: number | null,
 ) {
   const runtime = yield* BotRuntime;
-  yield* (yield* runtime.store).enqueue(botId, text, wakes, yield* nowIso, routine);
+  yield* (yield* runtime.store).enqueue(
+    botId,
+    text,
+    wakes,
+    yield* nowIso,
+    routine,
+    passiveRoutineId,
+  );
   runtime.publish(botId, scope);
   if (wakes) yield* wake(botId);
 });
@@ -1672,14 +1823,14 @@ const fireDueRoutines = Effect.fn("ForkBot.fireDueRoutines")(function* (at?: Dat
   for (const routine of yield* store.listRoutines()) {
     if (routine.nextDueAt === null || Date.parse(routine.nextDueAt) > DateTime.toEpochMillis(now))
       continue;
-    yield* store.updateRoutine(routine.botId, routine.id, {
-      nextDueAt: nextDueAt(routine.schedule, now)?.pipe(DateTime.formatIso) ?? null,
-    });
     yield* fireRoutine(
-      routine.botId,
-      routine.id,
+      routine,
       DateTime.makeZonedUnsafe(routine.nextDueAt, { timeZone: now.zone }),
       now,
+      {
+        expected: routine.nextDueAt,
+        next: nextDueAt(routine.schedule, now)?.pipe(DateTime.formatIso) ?? null,
+      },
     );
   }
 });
@@ -1688,16 +1839,13 @@ const fireDueRoutines = Effect.fn("ForkBot.fireDueRoutines")(function* (at?: Dat
 const ROUTINE_EVENT_ID = "msg_routine";
 
 const fireRoutine = Effect.fn("ForkBot.fireRoutine")(function* (
-  botId: string,
-  routineId: number,
+  routine: Routine,
   dueAt: DateTime.Zoned,
   now: DateTime.Zoned,
-  manual = false,
+  cursor?: { readonly expected: string; readonly next: string | null },
 ) {
-  const routine = (yield* (yield* (yield* BotRuntime).store).listRoutines(botId)).find(
-    (candidate) => candidate.id === routineId,
-  );
-  if (routine === undefined) return false;
+  const { botId } = routine;
+  const manual = cursor === undefined;
   const late =
     DateTime.toEpochMillis(now) - DateTime.toEpochMillis(dueAt) > LATE_MS
       ? ` It was due at ${localTime(dueAt)} and starts late, at ${localTime(now)}.`
@@ -1709,7 +1857,8 @@ const fireRoutine = Effect.fn("ForkBot.fireRoutine")(function* (
   const why = manual
     ? `The user ran routine ${routine.id} "${routine.title}" by hand: run it now, even if it already ran today.`
     : `Routine ${routine.id} "${routine.title}" is due.${late}`;
-  yield* store.enqueue(botId, `${why} ${routine.prompt}`, true, at, {
+  const text = `${why} ${routine.prompt}`;
+  const firing = {
     routineId: routine.id,
     chat: {
       id: newId(ROUTINE_EVENT_ID),
@@ -1717,12 +1866,18 @@ const fireRoutine = Effect.fn("ForkBot.fireRoutine")(function* (
       role: "event",
       text: `Routine "${routine.title}" ${manual ? "run by hand" : "triggered"}`,
       createdAt: at,
-      event: { kind: "routine" },
+      event: { kind: "routine", routineId: routine.id },
     },
-  });
+  } satisfies { readonly routineId: number; readonly chat: NewChatMessage };
+  if (cursor === undefined) {
+    yield* store.enqueue(botId, text, true, at, firing);
+  } else if (
+    !(yield* store.enqueueDueRoutine(botId, text, at, firing, cursor.expected, cursor.next))
+  ) {
+    return;
+  }
   runtime.publish(botId, manual ? "chat" : undefined);
   yield* wake(botId);
-  return true;
 });
 
 const RunRoutineInput = Schema.Struct({ botId: Schema.String, routineId: Schema.Number });
@@ -1731,12 +1886,17 @@ const runRoutineNow = Effect.fn("ForkBot.runRoutineNow")(function* (input: unkno
   const decoded = yield* decode(RunRoutineInput, input);
   yield* requireBot(decoded.botId);
   const now = yield* DateTime.nowInCurrentZone.pipe(DateTime.withCurrentZoneLocal);
-  if (!(yield* fireRoutine(decoded.botId, decoded.routineId, now, now, true))) {
+  const store = yield* (yield* BotRuntime).store;
+  const routine = (yield* store.listRoutines(decoded.botId)).find(
+    ({ id }) => id === decoded.routineId,
+  );
+  if (routine === undefined) {
     return yield* new BotRejection({
       code: "not_found",
       message: "That routine does not exist.",
     });
   }
+  yield* fireRoutine(routine, now, now);
   return {};
 });
 
@@ -2488,6 +2648,8 @@ const make = Effect.gen(function* () {
   const tools = makeToolOperations(core, yield* HtmlRender.HtmlRender);
   return {
     ...core,
+    continueOptions: bind(Escalation.continueOptions),
+    continueInThread: bind(Escalation.continueInThread),
     authenticateTool: bind(tools.authenticateTool),
     runTool: bind(tools.runTool),
     answerQuestion: bind(tools.answerQuestion),

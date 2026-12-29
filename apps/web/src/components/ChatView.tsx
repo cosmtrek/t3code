@@ -213,6 +213,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { isElectron } from "../env";
+import { useForkThreadOrigin } from "../fork/useForkThreadOrigin";
 import { useActiveThreadRef } from "../hooks/useActiveThreadRef";
 import { formatAssistantCitationForComposer } from "../composer-logic";
 import {
@@ -3004,8 +3005,14 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     persistThreadSettingsForNextTurn,
   });
+  const forkOriginLink = useForkThreadOrigin(
+    environmentId,
+    activeThread?.id ?? null,
+    !embedded && origin === null && isServerThread && activeThread !== undefined,
+    activeThread?.title,
+  );
   const originLink = (() => {
-    if (origin === null) return null;
+    if (origin === null) return forkOriginLink;
     if (origin.kind === "workflow") {
       const { environmentId: env, runId: run, workflow, step } = origin.run;
       const title = `${workflow} · ${step}`;

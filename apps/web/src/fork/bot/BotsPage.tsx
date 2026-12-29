@@ -26,6 +26,7 @@ import {
   QuoteIcon,
   ExternalLinkIcon,
   MessageSquareIcon,
+  MessagesSquareIcon,
   FileTextIcon,
   InboxIcon,
   InfoIcon,
@@ -96,7 +97,7 @@ import {
   SettingsRow,
 } from "../../components/settings/settingsLayout";
 import { Input } from "../../components/ui/input";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import {
   Select,
   SelectItem,
@@ -124,6 +125,8 @@ import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
+import { textDirection } from "@t3tools/shared/textDirection";
+import { plainPreview } from "@t3tools/fork-client/text";
 import { getTriggerDisplayModelName } from "../../components/chat/providerIconUtils";
 import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
@@ -171,6 +174,8 @@ import type {
   BotWorkspaceCard,
   BotWorkspaceThreadLiveState,
   BotWorkspaceThreadStatus,
+  BotWorkspaceRoutine,
+  RoutineWorkerRef,
   BotPermission,
   BotQuestion,
   BotQuestionAnswer,
@@ -195,6 +200,7 @@ import {
   botRoutineNote,
   groupBotChat,
   groupBotWorkspaceDone,
+  mergeRoutineWorkers,
   pendingBotMessage,
   withPendingMessages,
 } from "@t3tools/fork-client/bots";
@@ -207,6 +213,7 @@ import { useBotListing } from "./botListings";
 import { useBotChatPaging } from "@t3tools/fork-client/useBotChatPaging";
 import { BotComposer, type BotComposerHandle } from "./BotComposer";
 import { BotAvatar } from "./BotAvatar";
+import { ContinueInThreadDialog, type BotContinuationTarget } from "./ContinueInThreadDialog";
 import { formatDayAwareTimestamp, formatShortTimestamp } from "../../timestampFormat";
 import { formatBotRoutineTime } from "./botSchedule";
 import { openFullBotThread } from "./botWorkspacePanelActions";
@@ -540,10 +547,14 @@ function BotRoutineCard({
   row,
   viewThread,
   onOpenInPanel,
+  onOpenThread,
+  onContinue,
   ...replyProps
 }: Omit<BotReplyProps, "message" | "showMeta"> & {
   readonly row: Extract<BotChatRow, { readonly kind: "routine" }>;
   readonly viewThread: ReactNode;
+  readonly onOpenThread: OpenBotThread;
+  readonly onContinue: (target: BotContinuationTarget) => void;
   readonly onOpenInPanel: (report: {
     readonly id: string;
     readonly title: string;
@@ -552,7 +563,7 @@ function BotRoutineCard({
     readonly reports: ReadonlyArray<BotReportPreview>;
   }) => void;
 }) {
-  const hasReports = row.reports.length > 0;
+  const lastReport = row.reports.at(-1);
   const note = botRoutineNote(row);
   const time = botCardTime(row.start, row.end);
   const meta = note ? `${time} · ${note}` : time;
@@ -573,8 +584,8 @@ function BotRoutineCard({
       title={row.title}
       meta={meta}
       headerActions={
-        canOpenReport ? (
-          <>
+        <>
+          {canOpenReport ? (
             <IconAction
               label="Open in panel"
               className="-my-1 [&_svg]:size-3.75!"
@@ -590,23 +601,38 @@ function BotRoutineCard({
             >
               <PanelRightOpenIcon />
             </IconAction>
-            {hasReportText ? (
-              <MessageCopyButton
-                text={combinedText}
-                label="Copy report"
-                size="icon-xs"
-                variant="ghost"
-                className="-my-1 [&_svg]:size-3.75!"
-              />
-            ) : null}
-            {viewThread}
-          </>
-        ) : (
-          viewThread
-        )
+          ) : null}
+          {hasReportText ? (
+            <MessageCopyButton
+              text={combinedText}
+              label="Copy report"
+              size="icon-xs"
+              variant="ghost"
+              className="-my-1 [&_svg]:size-3.75!"
+            />
+          ) : null}
+          {lastReport ? (
+            <ContinueThreadAction
+              onClick={() =>
+                onContinue({
+                  messageId: lastReport.id,
+                  contextLabel: row.title,
+                  preview: plainPreview(combinedText) || "Routine report",
+                })
+              }
+            />
+          ) : null}
+          <RoutineOpenThread
+            workers={row.workers ?? []}
+            environmentId={replyProps.environmentId}
+            workThreadId={replyProps.workThreadId}
+            onOpen={onOpenThread}
+            fallback={viewThread}
+          />
+        </>
       }
     >
-      {hasReports ? (
+      {lastReport ? (
         <Collapsed>
           <div className="flex min-w-0 flex-col gap-3">
             {row.reports.map((report) => (
@@ -690,6 +716,93 @@ function BotInboxCard({
   );
 }
 
+function ContinueThreadAction({ onClick }: { readonly onClick: () => void }) {
+  return (
+    <IconAction label="Continue in thread" onClick={onClick}>
+      <MessagesSquareIcon />
+    </IconAction>
+  );
+}
+
+function RoutineOpenThread({
+  workers,
+  environmentId,
+  workThreadId,
+  onOpen,
+  fallback,
+}: {
+  readonly workers: ReadonlyArray<RoutineWorkerRef>;
+  readonly environmentId: EnvironmentId;
+  readonly workThreadId: string | null;
+  readonly onOpen: OpenBotThread;
+  readonly fallback: ReactNode;
+}) {
+  const trigger = useSideThreadTrigger();
+  const open = (id: string) =>
+    trigger((intent) => onOpen(scopeThreadRef(environmentId, ThreadId.make(id)), intent));
+  if (workers.length === 0) return fallback;
+  const worker = workers[0];
+  if (workers.length === 1 && worker) {
+    return (
+      <IconAction label="Open thread" {...open(worker.threadId)}>
+        <ExternalLinkIcon />
+      </IconAction>
+    );
+  }
+  return (
+    <Menu>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <MenuTrigger
+              render={<Button size="icon-xs" variant="ghost-muted" aria-label="Open thread" />}
+            />
+          }
+        >
+          <ExternalLinkIcon />
+        </TooltipTrigger>
+        <TooltipPopup side="top">Open thread</TooltipPopup>
+      </Tooltip>
+      <MenuPopup align="end" className="w-[min(18rem,calc(100vw-2rem))]">
+        {workers.map((entry) => {
+          const status = routineWorkerStatus(entry);
+          const title = entry.title ?? "Worker";
+          return (
+            <MenuItem
+              key={entry.threadId}
+              aria-description={status.label}
+              {...open(entry.threadId)}
+            >
+              <span
+                aria-hidden
+                className={cn("size-1.5 shrink-0 rounded-full bg-current", status.className)}
+              />
+              <span
+                dir={textDirection(title)}
+                className={cn(
+                  "min-w-0 flex-1 truncate",
+                  status.finished && "text-muted-foreground",
+                )}
+              >
+                {title}
+              </span>
+              <span className="shrink-0 text-xs text-muted-foreground/70 tabular-nums">
+                {shortSince(entry.updatedAt)}
+              </span>
+            </MenuItem>
+          );
+        })}
+        {workThreadId !== null ? (
+          <>
+            <MenuSeparator />
+            <MenuItem {...open(workThreadId)}>Bot work thread</MenuItem>
+          </>
+        ) : null}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 export function BotChat({
   environmentId,
   botId,
@@ -717,6 +830,7 @@ export function BotChat({
     return observeResize(chatViewport, measure);
   }, [chatViewport]);
   const [pending, setPending] = useState<ReadonlyArray<PendingBotMessage>>([]);
+  const [continuation, setContinuation] = useState<BotContinuationTarget | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -1130,6 +1244,8 @@ export function BotChat({
                         row={row}
                         viewThread={viewThread}
                         onOpenInPanel={openRoutineReport}
+                        onOpenThread={openChatThread}
+                        onContinue={setContinuation}
                         environmentId={environmentId}
                         botId={botId}
                         workThreadId={workThreadId}
@@ -1155,6 +1271,7 @@ export function BotChat({
                           workThreadId={workThreadId}
                           cwd={cwd}
                           onOpenFileInPanel={openChatFile}
+                          onContinue={setContinuation}
                           onRetry={retryChatMessage}
                           onCancel={cancelChatMessage}
                         />
@@ -1234,6 +1351,20 @@ export function BotChat({
           </>
         )}
       </section>
+      {data && continuation ? (
+        <ContinueInThreadDialog
+          key={continuation.messageId}
+          environmentId={environmentId}
+          botId={botId}
+          botName={data.bot.name}
+          target={continuation}
+          onClose={() => setContinuation(null)}
+          onBotThreadStarted={() => {
+            void detail.refresh();
+            void profile.refresh();
+          }}
+        />
+      ) : null}
       {data && workspaceOpen ? (
         <BotWorkspacePanel
           files={files}
@@ -1556,6 +1687,7 @@ type BotReplyProps = {
   readonly cwd: string | undefined;
   readonly onOpenFileInPanel: (path: string, line?: number) => void;
   readonly showMeta?: boolean;
+  readonly onContinue?: (target: BotContinuationTarget) => void;
 };
 
 /** Drawn as a thread's timeline draws its messages, so the two read the same. */
@@ -1652,6 +1784,7 @@ function BotReply({
   showMeta,
   textFirst,
   hideRenderOpenInPanel,
+  onContinue,
 }: BotReplyProps) {
   const pages = message.renders?.map((render) => (
     <div key={render.attachmentId} className="html-preview-lane min-w-0">
@@ -1663,6 +1796,29 @@ function BotReply({
       />
     </div>
   ));
+  const hasContent = message.text !== "" || Boolean(message.attachments?.length || pages?.length);
+  const canContinue =
+    hasContent &&
+    message.role === "bot" &&
+    message.pending === undefined &&
+    onContinue !== undefined;
+  const meta =
+    showMeta && (message.text !== "" || canContinue) ? (
+      <MessageMeta
+        text={message.text}
+        createdAt={message.createdAt}
+        {...(canContinue
+          ? {
+              onContinue: () =>
+                onContinue({
+                  messageId: message.id,
+                  contextLabel: "Bot reply",
+                  preview: plainPreview(message.text) || "Attachment",
+                }),
+            }
+          : {})}
+      />
+    ) : null;
   const markdown =
     message.text === "" ? null : (
       <div className="flex flex-col gap-1.5">
@@ -1685,23 +1841,32 @@ function BotReply({
             className={BOT_MARKDOWN_RULE}
           />
         </div>
-        {showMeta ? <MessageMeta text={message.text} createdAt={message.createdAt} /> : null}
+        {meta}
       </div>
     );
   return (
     <div className="group flex min-w-0 flex-col gap-3 px-1">
       {textFirst ? markdown : pages}
       {textFirst ? pages : markdown}
+      {markdown === null ? meta : null}
     </div>
   );
 }
 
-/** Copy and the time, on hover as the timeline shows them; always shown on touch screens. */
-function MessageMeta({ text, createdAt }: { readonly text: string; readonly createdAt: string }) {
+function MessageMeta({
+  text,
+  createdAt,
+  onContinue,
+}: {
+  readonly text: string;
+  readonly createdAt: string;
+  readonly onContinue?: () => void;
+}) {
   const formatTimestamp = useFormatTimestamp();
   return (
     <div className="flex items-center gap-2 pe-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-      <MessageCopyButton text={text} variant="ghost" />
+      {text ? <MessageCopyButton text={text} variant="ghost" /> : null}
+      {onContinue ? <ContinueThreadAction onClick={onContinue} /> : null}
       <span className="text-xs text-muted-foreground/70 tabular-nums">
         {formatTimestamp(createdAt)}
       </span>
@@ -2018,77 +2183,19 @@ function WorkspaceContent({
             {routines.length === 0 ? (
               <p className="text-xs text-muted-foreground">Ask in chat to set a routine.</p>
             ) : null}
-            {routines.map(({ routine, threads }) => {
-              const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
-              return (
-                <div key={routine.id} className="flex flex-col gap-0.5">
-                  <div className="group/routine flex min-w-0 items-center gap-2 rounded-lg px-1 py-0.5 transition-colors duration-120 hover:bg-foreground/5">
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm">{routine.title}</div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {botScheduleLabel(routine.schedule)}
-                      </div>
-                    </div>
-                    <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end text-xs">
-                      <span className="col-start-1 row-start-1 text-muted-foreground/70 tabular-nums group-focus-within/routine:invisible group-hover/routine:invisible pointer-coarse:invisible">
-                        {next || "Scheduled"}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={pending !== null}
-                        onClick={() => runNow(routine.id)}
-                        className={cn(
-                          PILL,
-                          "col-start-1 row-start-1 -my-0.5 opacity-0 group-hover/routine:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
-                        )}
-                      >
-                        Run now
-                      </button>
-                    </span>
-                    <Menu>
-                      <MenuTrigger
-                        render={
-                          <Button
-                            size="icon-xs"
-                            variant="ghost-muted"
-                            aria-label={`Actions for ${routine.title}`}
-                            title={`Actions for ${routine.title}`}
-                            disabled={pending !== null}
-                          />
-                        }
-                      >
-                        <MoreHorizontalIcon />
-                      </MenuTrigger>
-                      <MenuPopup align="end">
-                        <MenuItem onClick={() => runNow(routine.id)}>
-                          <PlayIcon className="size-3.5" />
-                          Run now
-                        </MenuItem>
-                        <MenuItem
-                          variant="destructive"
-                          onClick={() => void removeRoutine(routine.id, routine.title)}
-                        >
-                          <Trash2Icon className="size-3.5" />
-                          Delete routine
-                        </MenuItem>
-                      </MenuPopup>
-                    </Menu>
-                  </div>
-                  {threads.length > 0 ? (
-                    <div className="-mx-2.5 flex flex-col">
-                      {threads.map((thread) => (
-                        <ThreadLink
-                          key={thread.threadId}
-                          thread={thread}
-                          liveState={liveStates.get(thread.threadId)}
-                          {...cardProps}
-                        />
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
+            {routines.map(({ routine, threads }) => (
+              <WorkspaceRoutineRow
+                key={routine.id}
+                routine={routine}
+                threads={threads}
+                environmentId={environmentId}
+                liveStates={liveStates}
+                onOpen={onOpenThread}
+                busy={pending !== null}
+                onRunNow={() => runNow(routine.id)}
+                onRemove={() => void removeRoutine(routine.id, routine.title)}
+              />
+            ))}
           </WorkspaceSection>
           {done.length > 0 ? (
             <WorkspaceSection
@@ -3214,6 +3321,206 @@ function WorkspaceCard({
   );
 }
 
+function WorkspaceRoutineRow({
+  routine,
+  threads,
+  environmentId,
+  liveStates,
+  onOpen,
+  busy,
+  onRunNow,
+  onRemove,
+}: {
+  readonly routine: BotWorkspaceRoutine;
+  readonly threads: BotWorkspace["threads"];
+  readonly environmentId: EnvironmentId;
+  readonly liveStates: ReadonlyMap<string, BotWorkspaceThreadLiveState>;
+  readonly onOpen: OpenBotThread;
+  readonly busy: boolean;
+  readonly onRunNow: () => void;
+  readonly onRemove: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const next = routine.nextDueAt ? formatBotRoutineTime(routine.nextDueAt) : "";
+  const visibleThreads = expanded ? threads.slice(0, 5) : threads;
+  const visibleIds = new Set(visibleThreads.map((thread) => thread.threadId));
+  const recentWorkers = expanded
+    ? mergeRoutineWorkers(routine.recentWorkers ?? [])
+        .filter((worker) => !visibleIds.has(worker.threadId))
+        .slice(0, 5 - visibleThreads.length)
+    : [];
+  return (
+    <div className="flex flex-col gap-0.5">
+      <div className="group/routine flex min-w-0 items-center gap-2 rounded-lg px-1 py-0.5 transition-colors duration-120 hover:bg-foreground/5">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        >
+          <ChevronRightIcon
+            aria-hidden
+            className={cn("size-3.5 shrink-0 text-muted-foreground/70", expanded && "rotate-90")}
+          />
+          <span className="min-w-0">
+            <span className="block truncate text-sm" dir={textDirection(routine.title)}>
+              {routine.title}
+            </span>
+            <span className="block truncate text-xs text-muted-foreground">
+              {botScheduleLabel(routine.schedule)}
+            </span>
+          </span>
+        </button>
+        <span className="grid shrink-0 grid-cols-1 grid-rows-1 items-center justify-items-end text-xs">
+          <span className="col-start-1 row-start-1 text-muted-foreground/70 tabular-nums group-focus-within/routine:invisible group-hover/routine:invisible pointer-coarse:invisible">
+            {next || "Scheduled"}
+          </span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={(event) => {
+              event.stopPropagation();
+              onRunNow();
+            }}
+            className={cn(
+              PILL,
+              "col-start-1 row-start-1 -my-0.5 opacity-0 group-hover/routine:opacity-100 group-focus-within/routine:opacity-100 pointer-coarse:opacity-100",
+            )}
+          >
+            Run now
+          </button>
+        </span>
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={`Actions for ${routine.title}`}
+                title={`Actions for ${routine.title}`}
+                onClick={(event) => event.stopPropagation()}
+                disabled={busy}
+              />
+            }
+          >
+            <MoreHorizontalIcon />
+          </MenuTrigger>
+          <MenuPopup align="end">
+            <MenuItem
+              onClick={(event) => {
+                event.stopPropagation();
+                onRunNow();
+              }}
+            >
+              <PlayIcon className="size-3.5" />
+              Run now
+            </MenuItem>
+            <MenuItem
+              variant="destructive"
+              onClick={(event) => {
+                event.stopPropagation();
+                onRemove();
+              }}
+            >
+              <Trash2Icon className="size-3.5" />
+              Delete routine
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
+      </div>
+      {expanded ? (
+        <div className="flex min-w-0 flex-col gap-1 px-1 py-1.5">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground/70">
+            Prompt
+            <MessageCopyButton
+              text={routine.prompt}
+              label="Copy prompt"
+              size="icon-xs"
+              variant="ghost"
+            />
+          </div>
+          <Collapsed>
+            <p
+              dir="auto"
+              className="text-xs whitespace-pre-wrap wrap-anywhere text-muted-foreground"
+            >
+              {routine.prompt}
+            </p>
+          </Collapsed>
+        </div>
+      ) : null}
+      {visibleThreads.length > 0 || recentWorkers.length > 0 ? (
+        <div className="-mx-2.5 flex flex-col">
+          {expanded ? (
+            <div className="px-3.5 pt-1 text-xs text-muted-foreground/70">Recent runs</div>
+          ) : null}
+          {visibleThreads.map((thread) => (
+            <ThreadLink
+              key={thread.threadId}
+              thread={thread}
+              liveState={liveStates.get(thread.threadId)}
+              environmentId={environmentId}
+              onOpen={onOpen}
+            />
+          ))}
+          {recentWorkers.map((worker) => (
+            <RoutineWorkerLink
+              key={worker.threadId}
+              worker={worker}
+              environmentId={environmentId}
+              onOpen={onOpen}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function routineWorkerStatus(worker: RoutineWorkerRef) {
+  const state =
+    worker.status === "rolled_back" ? "stopped" : botWorkspaceThreadState(worker.status);
+  return {
+    ...THREAD_STATUS[state === "finished" ? "ready" : state],
+    finished: state === "finished",
+  };
+}
+
+function RoutineWorkerLink({
+  worker,
+  environmentId,
+  onOpen,
+}: {
+  readonly worker: RoutineWorkerRef;
+  readonly environmentId: EnvironmentId;
+  readonly onOpen: OpenBotThread;
+}) {
+  const trigger = useSideThreadTrigger();
+  const status = routineWorkerStatus(worker);
+  const title = worker.title ?? "Worker";
+  const ref = scopeThreadRef(environmentId, ThreadId.make(worker.threadId));
+  return (
+    <button
+      type="button"
+      aria-description={status.label}
+      {...trigger((intent) => onOpen(ref, intent))}
+      className={cn(
+        CARD_ROW,
+        "w-full cursor-pointer text-start text-xs outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        status.finished && "text-muted-foreground",
+      )}
+    >
+      <status.icon aria-hidden className={cn("size-3.5 shrink-0", status.className)} />
+      <span dir={textDirection(title)} className="min-w-0 flex-1 truncate">
+        {title}
+      </span>
+      <span className="shrink-0 text-muted-foreground/70 tabular-nums">
+        {shortSince(worker.updatedAt)}
+      </span>
+    </button>
+  );
+}
+
 const THREAD_STATUS = {
   ...SIDEBAR_STATUS,
   active: { icon: CircleDotIcon, className: "text-info-foreground", label: "Working" },
@@ -3311,7 +3618,9 @@ function ThreadLink({
             />
           }
         >
-          <span className="min-w-0 flex-1 truncate">{thread.title ?? "Untitled thread"}</span>
+          <span dir={textDirection(thread.title ?? "")} className="min-w-0 flex-1 truncate">
+            {thread.title ?? "Untitled thread"}
+          </span>
         </TooltipTrigger>
         <TooltipPopup side="top">Wakes the bot {FOLLOW_LABELS[thread.follow]}</TooltipPopup>
       </Tooltip>
